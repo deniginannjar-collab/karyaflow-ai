@@ -3,6 +3,8 @@ package com.karyaflow.ai.ui.components
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
 import android.net.Uri
+import android.view.MotionEvent
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
@@ -12,7 +14,10 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,8 +28,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -103,6 +111,24 @@ internal fun isTrustedMetaAuthHost(url: String?): Boolean {
     return allowedDomains.any { domain -> host == domain || host.endsWith(".$domain") }
 }
 
+internal fun isLoginOrCaptchaUrl(url: String?): Boolean {
+    if (url.isNullOrBlank()) return false
+    val lower = url.lowercase()
+    return listOf(
+        "login",
+        "auth",
+        "signin",
+        "accounts",
+        "checkpoint",
+        "captcha",
+        "challenge",
+        "two_factor",
+        "2fa",
+        "facebook.com",
+        "instagram.com"
+    ).any { lower.contains(it) }
+}
+
 internal fun resolveReferenceUrisForScene(
     sceneIndex: Int,
     contentGoal: ContentGoal,
@@ -149,6 +175,9 @@ fun MetaAiWebViewPanel(
     var currentAutomationStatus by remember { mutableStateOf("Siap dijalankan di Meta AI") }
     var pageProgress by remember { mutableIntStateOf(0) }
     var activeSceneNumber by remember { mutableIntStateOf(1) }
+    var currentWebUrl by remember { mutableStateOf("https://www.meta.ai") }
+    var isControlsExpanded by remember { mutableStateOf(true) }
+    var userToggledControls by remember { mutableStateOf(false) }
 
     val hasModel = !modelPhotoUri.isNullOrBlank()
     val productCount = if (contentGoal == ContentGoal.SALES_AFFILIATE) productPhotoUris.size else 0
@@ -239,6 +268,7 @@ fun MetaAiWebViewPanel(
                     .background(PureWhite)
             ) {
                 MetaAiAutoWebView(
+                    modifier = Modifier.fillMaxSize(),
                     contentGoal = contentGoal,
                     isAutoPromptRunning = isAutoPromptRunning,
                     modelPhotoUri = modelPhotoUri,
@@ -247,6 +277,12 @@ fun MetaAiWebViewPanel(
                     metaAiLoginPassword = metaAiLoginPassword,
                     onWebViewReady = { webViewRef = it },
                     onLoadingProgress = { pageProgress = it },
+                    onUrlChanged = { newUrl ->
+                        currentWebUrl = newUrl
+                        if (!userToggledControls) {
+                            isControlsExpanded = !isLoginOrCaptchaUrl(newUrl)
+                        }
+                    },
                     onLoginAutoFilled = {
                         currentAutomationStatus = "Halaman login terdeteksi: Email & Password otomatis terisi. Ketuk tombol Log In (atau selesaikan 2FA)."
                     },
@@ -266,51 +302,100 @@ fun MetaAiWebViewPanel(
     if (isFullScreen) {
         Dialog(
             onDismissRequest = { onToggleFullScreen(false) },
-            properties = DialogProperties(usePlatformDefaultWidth = false)
+            properties = DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false
+            )
         ) {
             Surface(
                 modifier = Modifier.fillMaxSize(),
                 color = PureWhite
             ) {
                 Column(modifier = Modifier.fillMaxSize()) {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(NavyPrimary)
+                            .statusBarsPadding()
                             .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Meta AI Studio (Layar Penuh)",
-                                color = PureWhite,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp
-                            )
-                            Text(
-                                text = if (pageProgress in 1..99) {
-                                    "Memuat https://www.meta.ai ($pageProgress%)..."
-                                } else {
-                                    "Login sekali, cookie tersimpan otomatis."
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Meta AI Studio (Layar Penuh)",
+                                    color = PureWhite,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp
+                                )
+                                Text(
+                                    text = if (pageProgress in 1..99) {
+                                        "Memuat ${currentWebUrl.take(42)} ($pageProgress%)..."
+                                    } else {
+                                        "Login sekali, cookie tersimpan otomatis."
+                                    },
+                                    color = Color(0xFFD1D5DB),
+                                    fontSize = 11.sp,
+                                    maxLines = 1
+                                )
+                            }
+                            IconButton(onClick = { webViewRef?.reload() }) {
+                                Icon(
+                                    imageVector = Icons.Default.Refresh,
+                                    contentDescription = "Muat Ulang",
+                                    tint = PureWhite
+                                )
+                            }
+                            IconButton(onClick = { onToggleFullScreen(false) }) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Tutup Layar Penuh",
+                                    tint = PureWhite
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (isLoginOrCaptchaUrl(currentWebUrl) && !isControlsExpanded) {
+                                Text(
+                                    text = "Mode Login/Captcha: WebView diperluas ~90%",
+                                    color = AmberGold,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            } else {
+                                Spacer(modifier = Modifier.width(1.dp))
+                            }
+
+                            Surface(
+                                modifier = Modifier.clickable {
+                                    userToggledControls = true
+                                    isControlsExpanded = !isControlsExpanded
                                 },
-                                color = Color(0xFFD1D5DB),
-                                fontSize = 11.sp
-                            )
-                        }
-                        IconButton(onClick = { webViewRef?.reload() }) {
-                            Icon(
-                                imageVector = Icons.Default.Refresh,
-                                contentDescription = "Muat Ulang",
-                                tint = PureWhite
-                            )
-                        }
-                        IconButton(onClick = { onToggleFullScreen(false) }) {
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = "Tutup Layar Penuh",
-                                tint = PureWhite
-                            )
+                                shape = RoundedCornerShape(8.dp),
+                                color = Color(0x33FFFFFF),
+                                border = BorderStroke(1.dp, Color(0x55FFFFFF))
+                            ) {
+                                Text(
+                                    text = if (isControlsExpanded) {
+                                        "Sembunyikan Kontrol ▲"
+                                    } else {
+                                        "Tampilkan Kontrol ▼"
+                                    },
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                    color = PureWhite,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
                         }
                     }
 
@@ -322,151 +407,159 @@ fun MetaAiWebViewPanel(
                         )
                     }
 
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(Color(0xFFF9FAFB))
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        if (scenes.isNotEmpty()) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                scenes.forEach { scene ->
-                                    FilterChip(
-                                        selected = activeScene?.sceneIndex == scene.sceneIndex,
-                                        onClick = { activeSceneNumber = scene.sceneIndex },
-                                        label = { Text("Scene ${scene.sceneIndex}", fontSize = 11.sp) }
-                                    )
+                    AnimatedVisibility(visible = isControlsExpanded) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(Color(0xFFF9FAFB))
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (scenes.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    scenes.forEach { scene ->
+                                        FilterChip(
+                                            selected = activeScene?.sceneIndex == scene.sceneIndex,
+                                            onClick = { activeSceneNumber = scene.sceneIndex },
+                                            label = { Text("Scene ${scene.sceneIndex}", fontSize = 11.sp) }
+                                        )
+                                    }
                                 }
                             }
-                        }
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            OutlinedButton(
-                                onClick = { webViewRef?.reload() },
-                                shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Icon(
-                                    imageVector = Icons.Default.Refresh,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Muat Ulang", fontSize = 11.sp, maxLines = 1)
+                                OutlinedButton(
+                                    onClick = { webViewRef?.reload() },
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Refresh,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Muat Ulang", fontSize = 11.sp, maxLines = 1)
+                                }
+
+                                Button(
+                                    onClick = {
+                                        val target = activeScene
+                                        if (target != null) {
+                                            onCopyPromptText("Prompt Scene ${target.sceneIndex}", target.visualPrompt)
+                                            webViewRef?.evaluateJavascript(
+                                                buildPasteSingleSceneJs(
+                                                    scene = target,
+                                                    contentGoal = contentGoal,
+                                                    hasModelPhoto = hasModel,
+                                                    productPhotoCount = productCount
+                                                ),
+                                                null
+                                            )
+                                            currentAutomationStatus = "Prompt Scene ${target.sceneIndex} ditempel ke Meta AI & disalin ke Clipboard."
+                                        }
+                                    },
+                                    enabled = activeScene != null,
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = NavyPrimary)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.ContentPaste,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = "Tempel Prompt Scene ${activeScene?.sceneIndex ?: 1}",
+                                        fontSize = 11.sp,
+                                        maxLines = 1
+                                    )
+                                }
                             }
 
                             Button(
                                 onClick = {
-                                    val target = activeScene
-                                    if (target != null) {
-                                        onCopyPromptText("Prompt Scene ${target.sceneIndex}", target.visualPrompt)
-                                        webViewRef?.evaluateJavascript(
-                                            buildPasteSingleSceneJs(
-                                                scene = target,
-                                                contentGoal = contentGoal,
-                                                hasModelPhoto = hasModel,
-                                                productPhotoCount = productCount
-                                            ),
-                                            null
-                                        )
-                                        currentAutomationStatus = "Prompt Scene ${target.sceneIndex} ditempel ke Meta AI & disalin ke Clipboard."
-                                    }
+                                    onToggleAutoPrompt(true)
+                                    webViewRef?.evaluateJavascript(
+                                        buildAutoPromptAndObserverJs(
+                                            scenes = scenes,
+                                            contentGoal = contentGoal,
+                                            hasModelPhoto = hasModel,
+                                            productPhotoCount = productCount
+                                        ),
+                                        null
+                                    )
                                 },
-                                enabled = activeScene != null,
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = NavyPrimary)
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = AmberGold,
+                                    contentColor = DarkText
+                                )
                             ) {
-                                Icon(
-                                    imageVector = Icons.Default.ContentPaste,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
                                 Text(
-                                    text = "Tempel Prompt Scene ${activeScene?.sceneIndex ?: 1}",
-                                    fontSize = 11.sp,
-                                    maxLines = 1
+                                    text = "Jalankan Auto-Prompt (${scenes.size} Scene)",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
                                 )
                             }
                         }
-
-                        Button(
-                            onClick = {
-                                onToggleAutoPrompt(true)
-                                webViewRef?.evaluateJavascript(
-                                    buildAutoPromptAndObserverJs(
-                                        scenes = scenes,
-                                        contentGoal = contentGoal,
-                                        hasModelPhoto = hasModel,
-                                        productPhotoCount = productCount
-                                    ),
-                                    null
-                                )
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = AmberGold,
-                                contentColor = DarkText
-                            )
-                        ) {
-                            Text(
-                                text = "Jalankan Auto-Prompt (${scenes.size} Scene)",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
                     }
 
-                    Box(
+                    MetaAiAutoWebView(
                         modifier = Modifier
+                            .fillMaxSize()
                             .weight(1f)
-                            .fillMaxWidth()
-                            .background(PureWhite)
-                    ) {
-                        MetaAiAutoWebView(
-                            contentGoal = contentGoal,
-                            isAutoPromptRunning = isAutoPromptRunning,
-                            modelPhotoUri = modelPhotoUri,
-                            productPhotoUris = productPhotoUris,
-                            metaAiLoginEmail = metaAiLoginEmail,
-                            metaAiLoginPassword = metaAiLoginPassword,
-                            onWebViewReady = { webViewRef = it },
-                            onLoadingProgress = { pageProgress = it },
-                            onLoginAutoFilled = {
-                                currentAutomationStatus = "Halaman login terdeteksi: Email & Password otomatis terisi. Ketuk tombol Log In (atau selesaikan 2FA)."
-                            },
-                            onReferenceInjected = { sceneIdx, fileCount ->
-                                currentAutomationStatus = "Scene $sceneIdx: otomatis menyuntikkan $fileCount foto referensi..."
-                            },
-                            onOpenManualFilePicker = onOpenManualFilePicker,
-                            onVideoReady = { idx, url ->
-                                currentAutomationStatus = "Scene $idx siap diunduh!"
-                                onVideoReady(idx, url)
+                            .imePadding()
+                            .navigationBarsPadding()
+                            .background(PureWhite),
+                        contentGoal = contentGoal,
+                        isAutoPromptRunning = isAutoPromptRunning,
+                        modelPhotoUri = modelPhotoUri,
+                        productPhotoUris = productPhotoUris,
+                        metaAiLoginEmail = metaAiLoginEmail,
+                        metaAiLoginPassword = metaAiLoginPassword,
+                        onWebViewReady = { webViewRef = it },
+                        onLoadingProgress = { pageProgress = it },
+                        onUrlChanged = { newUrl ->
+                            currentWebUrl = newUrl
+                            if (!userToggledControls) {
+                                isControlsExpanded = !isLoginOrCaptchaUrl(newUrl)
                             }
-                        )
-                    }
+                        },
+                        onLoginAutoFilled = {
+                            currentAutomationStatus = "Halaman login terdeteksi: Email & Password otomatis terisi. Ketuk tombol Log In (atau selesaikan 2FA)."
+                        },
+                        onReferenceInjected = { sceneIdx, fileCount ->
+                            currentAutomationStatus = "Scene $sceneIdx: otomatis menyuntikkan $fileCount foto referensi..."
+                        },
+                        onOpenManualFilePicker = onOpenManualFilePicker,
+                        onVideoReady = { idx, url ->
+                            currentAutomationStatus = "Scene $idx siap diunduh!"
+                            onVideoReady(idx, url)
+                        }
+                    )
                 }
             }
         }
     }
 }
 
-@SuppressLint("SetJavaScriptEnabled")
+@SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
 @Composable
 fun MetaAiAutoWebView(
+    modifier: Modifier = Modifier.fillMaxSize(),
     contentGoal: ContentGoal,
     isAutoPromptRunning: Boolean,
     modelPhotoUri: String?,
@@ -475,6 +568,7 @@ fun MetaAiAutoWebView(
     metaAiLoginPassword: String,
     onWebViewReady: (WebView) -> Unit,
     onLoadingProgress: (Int) -> Unit,
+    onUrlChanged: (String) -> Unit,
     onLoginAutoFilled: () -> Unit,
     onReferenceInjected: (Int, Int) -> Unit,
     onOpenManualFilePicker: (ValueCallback<Array<Uri>>) -> Unit,
@@ -487,6 +581,7 @@ fun MetaAiAutoWebView(
     val latestMetaLoginEmail by rememberUpdatedState(metaAiLoginEmail)
     val latestMetaLoginPassword by rememberUpdatedState(metaAiLoginPassword)
     val latestOnLoadingProgress by rememberUpdatedState(onLoadingProgress)
+    val latestOnUrlChanged by rememberUpdatedState(onUrlChanged)
     val latestOnLoginAutoFilled by rememberUpdatedState(onLoginAutoFilled)
     val latestOnReferenceInjected by rememberUpdatedState(onReferenceInjected)
     val latestOnOpenManualFilePicker by rememberUpdatedState(onOpenManualFilePicker)
@@ -501,7 +596,7 @@ fun MetaAiAutoWebView(
     }
 
     AndroidView(
-        modifier = Modifier.fillMaxSize(),
+        modifier = modifier,
         factory = { context ->
             WebView(context).apply {
                 layoutParams = ViewGroup.LayoutParams(
@@ -509,6 +604,24 @@ fun MetaAiAutoWebView(
                     ViewGroup.LayoutParams.MATCH_PARENT
                 )
                 setBackgroundColor(android.graphics.Color.WHITE)
+
+                isNestedScrollingEnabled = true
+                isVerticalScrollBarEnabled = true
+                overScrollMode = View.OVER_SCROLL_ALWAYS
+                isFocusable = true
+                isFocusableInTouchMode = true
+
+                setOnTouchListener { view, event ->
+                    when (event.actionMasked) {
+                        MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
+                            view.parent?.requestDisallowInterceptTouchEvent(true)
+                        }
+                        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                            view.parent?.requestDisallowInterceptTouchEvent(false)
+                        }
+                    }
+                    false
+                }
 
                 val cookieManager = CookieManager.getInstance()
                 cookieManager.setAcceptCookie(true)
@@ -524,6 +637,9 @@ fun MetaAiAutoWebView(
                 settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                 settings.useWideViewPort = true
                 settings.loadWithOverviewMode = true
+                settings.setSupportZoom(true)
+                settings.builtInZoomControls = true
+                settings.displayZoomControls = false
                 settings.allowFileAccess = true
                 settings.allowContentAccess = true
 
@@ -599,12 +715,18 @@ fun MetaAiAutoWebView(
                     override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                         super.onPageStarted(view, url, favicon)
                         latestOnLoadingProgress(15)
+                        if (!url.isNullOrBlank()) {
+                            latestOnUrlChanged(url)
+                        }
                     }
 
                     override fun onPageFinished(view: WebView?, url: String?) {
                         super.onPageFinished(view, url)
                         latestOnLoadingProgress(100)
                         cookieManager.flush()
+                        if (!url.isNullOrBlank()) {
+                            latestOnUrlChanged(url)
+                        }
 
                         if (view != null &&
                             latestMetaLoginEmail.isNotBlank() &&
