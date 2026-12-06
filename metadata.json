@@ -1,0 +1,6 @@
+{
+  "name": "KARYAFLOW AI",
+  "description": "Studio Konten Otomatis • Karyawan AI Harian — Native Android Kotlin & Jetpack Compose 8-step daily video studio.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
