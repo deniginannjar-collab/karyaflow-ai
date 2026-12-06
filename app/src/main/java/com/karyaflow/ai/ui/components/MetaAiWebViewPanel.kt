@@ -1,6 +1,8 @@
 package com.karyaflow.ai.ui.components
 
 import android.annotation.SuppressLint
+import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.view.MotionEvent
@@ -14,6 +16,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -40,6 +43,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Stop
@@ -64,6 +68,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -129,6 +134,23 @@ internal fun isLoginOrCaptchaUrl(url: String?): Boolean {
     ).any { lower.contains(it) }
 }
 
+private fun openMetaAiInChrome(context: Context) {
+    val metaUri = Uri.parse("https://www.meta.ai")
+    runCatching {
+        CustomTabsIntent.Builder()
+            .setShowTitle(true)
+            .build()
+            .launchUrl(context, metaUri)
+    }.onFailure {
+        runCatching {
+            val fallbackIntent = Intent(Intent.ACTION_VIEW, metaUri).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(fallbackIntent)
+        }
+    }
+}
+
 internal fun resolveReferenceUrisForScene(
     sceneIndex: Int,
     contentGoal: ContentGoal,
@@ -171,6 +193,7 @@ fun MetaAiWebViewPanel(
     onOpenManualFilePicker: (ValueCallback<Array<Uri>>) -> Unit,
     onCopyPromptText: (String, String) -> Unit = { _, _ -> }
 ) {
+    val context = LocalContext.current
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var currentAutomationStatus by remember { mutableStateOf("Siap dijalankan di Meta AI") }
     var pageProgress by remember { mutableIntStateOf(0) }
@@ -178,6 +201,7 @@ fun MetaAiWebViewPanel(
     var currentWebUrl by remember { mutableStateOf("https://www.meta.ai") }
     var isControlsExpanded by remember { mutableStateOf(true) }
     var userToggledControls by remember { mutableStateOf(false) }
+    var isZoomed70 by remember { mutableStateOf(false) }
 
     val hasModel = !modelPhotoUri.isNullOrBlank()
     val productCount = if (contentGoal == ContentGoal.SALES_AFFILIATE) productPhotoUris.size else 0
@@ -198,7 +222,18 @@ fun MetaAiWebViewPanel(
             ) {
                 Icon(Icons.Default.Fullscreen, contentDescription = null)
                 Text(
-                    text = " Mode Layar Penuh (Login Meta AI)",
+                    text = " Layar Penuh",
+                    fontSize = 12.sp,
+                    maxLines = 1
+                )
+            }
+            OutlinedButton(
+                onClick = { openMetaAiInChrome(context) },
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Icon(Icons.Default.OpenInBrowser, contentDescription = null, modifier = Modifier.size(16.dp))
+                Text(
+                    text = " Login via Chrome",
                     fontSize = 12.sp,
                     maxLines = 1
                 )
@@ -271,6 +306,7 @@ fun MetaAiWebViewPanel(
                     modifier = Modifier.fillMaxSize(),
                     contentGoal = contentGoal,
                     isAutoPromptRunning = isAutoPromptRunning,
+                    isZoomed70 = isZoomed70,
                     modelPhotoUri = modelPhotoUri,
                     productPhotoUris = productPhotoUris,
                     metaAiLoginEmail = metaAiLoginEmail,
@@ -323,56 +359,135 @@ fun MetaAiWebViewPanel(
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = "Meta AI Studio (Layar Penuh)",
                                     color = PureWhite,
                                     fontWeight = FontWeight.Bold,
-                                    fontSize = 14.sp
+                                    fontSize = 13.sp,
+                                    maxLines = 1
                                 )
                                 Text(
                                     text = if (pageProgress in 1..99) {
-                                        "Memuat ${currentWebUrl.take(42)} ($pageProgress%)..."
+                                        "Memuat ${currentWebUrl.take(36)} ($pageProgress%)..."
                                     } else {
                                         "Login sekali, cookie tersimpan otomatis."
                                     },
                                     color = Color(0xFFD1D5DB),
-                                    fontSize = 11.sp,
+                                    fontSize = 10.sp,
                                     maxLines = 1
                                 )
                             }
-                            IconButton(onClick = { webViewRef?.reload() }) {
+                            Surface(
+                                modifier = Modifier.clickable {
+                                    val nextZoom = !isZoomed70
+                                    isZoomed70 = nextZoom
+                                    webViewRef?.let { wv ->
+                                        if (nextZoom) {
+                                            wv.setInitialScale(70)
+                                            repeat(3) { wv.zoomOut() }
+                                            wv.evaluateJavascript("document.body.style.zoom='0.7';", null)
+                                        } else {
+                                            wv.setInitialScale(0)
+                                            repeat(3) { wv.zoomIn() }
+                                            wv.evaluateJavascript("document.body.style.zoom='1.0';", null)
+                                        }
+                                    }
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (isZoomed70) AmberGold else Color(0x33FFFFFF),
+                                border = BorderStroke(1.dp, if (isZoomed70) AmberGold else Color(0x55FFFFFF))
+                            ) {
+                                Text(
+                                    text = if (isZoomed70) "Normal 100%" else "Zoom 70%",
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                    color = if (isZoomed70) DarkText else PureWhite,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
+                            }
+                            IconButton(
+                                onClick = { webViewRef?.reload() },
+                                modifier = Modifier.size(36.dp)
+                            ) {
                                 Icon(
                                     imageVector = Icons.Default.Refresh,
                                     contentDescription = "Muat Ulang",
-                                    tint = PureWhite
+                                    tint = PureWhite,
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
-                            IconButton(onClick = { onToggleFullScreen(false) }) {
+                            IconButton(
+                                onClick = { onToggleFullScreen(false) },
+                                modifier = Modifier.size(36.dp)
+                            ) {
                                 Icon(
                                     imageVector = Icons.Default.Close,
                                     contentDescription = "Tutup Layar Penuh",
-                                    tint = PureWhite
+                                    tint = PureWhite,
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
                         }
 
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            if (isLoginOrCaptchaUrl(currentWebUrl) && !isControlsExpanded) {
+                            Surface(
+                                modifier = Modifier.clickable {
+                                    webViewRef?.let { wv ->
+                                        wv.pageDown(true)
+                                        wv.evaluateJavascript(
+                                            "(function(){ window.scrollBy(0, 300); document.querySelectorAll('div, iframe').forEach(function(el){ el.scrollTop += 300; }); })();",
+                                            null
+                                        )
+                                    }
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                color = AmberGold
+                            ) {
                                 Text(
-                                    text = "Mode Login/Captcha: WebView diperluas ~90%",
-                                    color = AmberGold,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.SemiBold
+                                    text = "▼ Gulir Bawah",
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    color = DarkText,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
                                 )
-                            } else {
-                                Spacer(modifier = Modifier.width(1.dp))
+                            }
+
+                            Surface(
+                                modifier = Modifier.clickable { openMetaAiInChrome(context) },
+                                shape = RoundedCornerShape(8.dp),
+                                color = Color(0x33FFFFFF),
+                                border = BorderStroke(1.dp, Color(0x55FFFFFF))
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.OpenInBrowser,
+                                        contentDescription = null,
+                                        tint = PureWhite,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Text(
+                                        text = "Buka di Chrome",
+                                        color = PureWhite,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1
+                                    )
+                                }
                             }
 
                             Surface(
@@ -390,10 +505,11 @@ fun MetaAiWebViewPanel(
                                     } else {
                                         "Tampilkan Kontrol ▼"
                                     },
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                                     color = PureWhite,
                                     fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
                                 )
                             }
                         }
@@ -526,6 +642,7 @@ fun MetaAiWebViewPanel(
                             .background(PureWhite),
                         contentGoal = contentGoal,
                         isAutoPromptRunning = isAutoPromptRunning,
+                        isZoomed70 = isZoomed70,
                         modelPhotoUri = modelPhotoUri,
                         productPhotoUris = productPhotoUris,
                         metaAiLoginEmail = metaAiLoginEmail,
@@ -562,6 +679,7 @@ fun MetaAiAutoWebView(
     modifier: Modifier = Modifier.fillMaxSize(),
     contentGoal: ContentGoal,
     isAutoPromptRunning: Boolean,
+    isZoomed70: Boolean = false,
     modelPhotoUri: String?,
     productPhotoUris: List<String>,
     metaAiLoginEmail: String,
@@ -576,6 +694,7 @@ fun MetaAiAutoWebView(
 ) {
     val latestContentGoal by rememberUpdatedState(contentGoal)
     val latestAutoPromptRunning by rememberUpdatedState(isAutoPromptRunning)
+    val latestIsZoomed70 by rememberUpdatedState(isZoomed70)
     val latestModelPhotoUri by rememberUpdatedState(modelPhotoUri)
     val latestProductPhotoUris by rememberUpdatedState(productPhotoUris)
     val latestMetaLoginEmail by rememberUpdatedState(metaAiLoginEmail)
@@ -726,6 +845,10 @@ fun MetaAiAutoWebView(
                         cookieManager.flush()
                         if (!url.isNullOrBlank()) {
                             latestOnUrlChanged(url)
+                        }
+
+                        if (view != null && latestIsZoomed70) {
+                            view.evaluateJavascript("document.body.style.zoom='0.7';", null)
                         }
 
                         if (view != null &&

@@ -229,6 +229,7 @@ export default function App() {
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [isFullScreenMeta, setIsFullScreenMeta] = useState(false);
   const [showMetaControls, setShowMetaControls] = useState(true);
+  const [isZoomed70, setIsZoomed70] = useState(false);
   const [activeMetaScene, setActiveMetaScene] = useState(1);
   const [metaProgress, setMetaProgress] = useState(0);
   const [autoRunning, setAutoRunning] = useState(false);
@@ -2019,16 +2020,27 @@ export default function App() {
                         </div>
 
                         <div className="space-y-2 rounded-xl border border-[#E5E7EB] p-3">
-                          <div className="flex items-center justify-between text-xs font-bold text-[#111827]">
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-[#111827]">
                             <span>Meta AI WebView & Auto-Downloader</span>
-                            <button
-                              type="button"
-                              onClick={() => setIsFullScreenMeta(true)}
-                              className="inline-flex min-h-[36px] items-center gap-1 text-[#0A2558] hover:underline"
-                            >
-                              <Maximize2 className="h-3.5 w-3.5" />
-                              <span>Mode Layar Penuh</span>
-                            </button>
+                            <div className="flex items-center gap-3">
+                              <a
+                                href="https://www.meta.ai"
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex min-h-[36px] items-center gap-1 text-[#0A2558] hover:underline"
+                              >
+                                <ExternalLink className="h-3.5 w-3.5" />
+                                <span>Login via Chrome</span>
+                              </a>
+                              <button
+                                type="button"
+                                onClick={() => setIsFullScreenMeta(true)}
+                                className="inline-flex min-h-[36px] items-center gap-1 text-[#0A2558] hover:underline"
+                              >
+                                <Maximize2 className="h-3.5 w-3.5" />
+                                <span>Mode Layar Penuh</span>
+                              </button>
+                            </div>
                           </div>
 
                           <button
@@ -2442,6 +2454,37 @@ export default function App() {
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setIsZoomed70((prev) => !prev)}
+                className={`flex min-h-[36px] items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-bold transition-colors ${
+                  isZoomed70
+                    ? "bg-[#F59E0B] text-[#111827]"
+                    : "border border-white/30 bg-white/10 text-white hover:bg-white/20"
+                }`}
+              >
+                <span>{isZoomed70 ? "Normal 100%" : "Zoom 70%"}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setStatusMsg(
+                    "Di Android APK, tombol ▼ Gulir Bawah menjalankan webView.pageDown(true) & window.scrollBy(0, 300) pada seluruh div/iframe agar tombol Verifikasi reCAPTCHA langsung terjangkau."
+                  )
+                }
+                className="flex min-h-[36px] items-center gap-1 rounded-lg bg-[#F59E0B] px-2.5 py-1 text-[11px] font-bold text-[#111827] hover:bg-[#D97706]"
+              >
+                <span>▼ Gulir Bawah</span>
+              </button>
+              <a
+                href="https://www.meta.ai"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex min-h-[36px] items-center gap-1 rounded-lg border border-white/30 bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-white/20"
+              >
+                <ExternalLink className="h-3 w-3" />
+                <span>Buka di Chrome</span>
+              </a>
               <button
                 type="button"
                 onClick={() => setShowMetaControls((prev) => !prev)}
