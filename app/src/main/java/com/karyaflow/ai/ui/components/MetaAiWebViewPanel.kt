@@ -16,6 +16,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Toast
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
@@ -58,6 +59,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -87,7 +89,9 @@ import org.json.JSONObject
 class AndroidVideoBridge(
     private val onPrepareSceneUploadCallback: (Int) -> Unit,
     private val onVideoReadyCallback: (Int, String) -> Unit,
-    private val onLoginAutoFilledCallback: () -> Unit = {}
+    private val onLoginAutoFilledCallback: () -> Unit = {},
+    private val onMetaAiReadyForAutoStartCallback: () -> Unit = {},
+    private val onMetaAiLoginRequiredCallback: () -> Unit = {}
 ) {
     @JavascriptInterface
     fun onPrepareSceneUpload(sceneIndex: Int) {
@@ -104,6 +108,16 @@ class AndroidVideoBridge(
     @JavascriptInterface
     fun onLoginAutoFilled() {
         onLoginAutoFilledCallback()
+    }
+
+    @JavascriptInterface
+    fun onMetaAiReadyForAutoStart() {
+        onMetaAiReadyForAutoStartCallback()
+    }
+
+    @JavascriptInterface
+    fun onMetaAiLoginRequired() {
+        onMetaAiLoginRequiredCallback()
     }
 }
 
@@ -183,11 +197,13 @@ fun MetaAiWebViewPanel(
     contentGoal: ContentGoal,
     isFullScreen: Boolean,
     isAutoPromptRunning: Boolean,
+    autoStartProduction: Boolean = false,
     modelPhotoUri: String? = null,
     productPhotoUris: List<String> = emptyList(),
     metaAiLoginEmail: String = "",
     metaAiLoginPassword: String = "",
     onToggleFullScreen: (Boolean) -> Unit,
+    onConsumeAutoStartProduction: () -> Unit = {},
     onToggleAutoPrompt: (Boolean) -> Unit,
     onVideoReady: (Int, String) -> Unit,
     onOpenManualFilePicker: (ValueCallback<Array<Uri>>) -> Unit,
@@ -202,10 +218,45 @@ fun MetaAiWebViewPanel(
     var isControlsExpanded by remember { mutableStateOf(true) }
     var userToggledControls by remember { mutableStateOf(false) }
     var isZoomed70 by remember { mutableStateOf(false) }
+    var hasShownLoginToastForCycle by remember { mutableStateOf(false) }
+
+    LaunchedEffect(autoStartProduction) {
+        if (autoStartProduction) {
+            hasShownLoginToastForCycle = false
+        }
+    }
 
     val hasModel = !modelPhotoUri.isNullOrBlank()
     val productCount = if (contentGoal == ContentGoal.SALES_AFFILIATE) productPhotoUris.size else 0
     val activeScene = scenes.firstOrNull { it.sceneIndex == activeSceneNumber } ?: scenes.firstOrNull()
+
+    val startAutoPromptSequence = {
+        val targetWebView = webViewRef
+        if (targetWebView != null && scenes.isNotEmpty()) {
+            onToggleAutoPrompt(true)
+            currentAutomationStatus = buildString {
+                append("Mengirim ${scenes.size} prompt (5 detik/scene)")
+                if (hasModel) append(" • Model (Scene 1,2,6)")
+                if (productCount > 0) append(" • $productCount Foto Produk (Scene 3–6)")
+                append("...")
+            }
+            targetWebView.evaluateJavascript(
+                buildAutoPromptAndObserverJs(
+                    scenes = scenes,
+                    contentGoal = contentGoal,
+                    hasModelPhoto = hasModel,
+                    productPhotoCount = productCount
+                ),
+                null
+            )
+        }
+    }
+
+    val stopAutoPromptSequence = {
+        onToggleAutoPrompt(false)
+        currentAutomationStatus = "Auto-prompt dihentikan."
+        webViewRef?.evaluateJavascript("window.__karyaflowStop = true;", null)
+    }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -242,28 +293,11 @@ fun MetaAiWebViewPanel(
 
         Button(
             onClick = {
-                val nextRunning = !isAutoPromptRunning
-                onToggleAutoPrompt(nextRunning)
-                val targetWebView = webViewRef
-                if (nextRunning && targetWebView != null && scenes.isNotEmpty()) {
-                    currentAutomationStatus = buildString {
-                        append("Mengirim ${scenes.size} prompt (5 detik/scene)")
-                        if (hasModel) append(" • Model (Scene 1,2,6)")
-                        if (productCount > 0) append(" • $productCount Foto Produk (Scene 3–6)")
-                        append("...")
-                    }
-                    targetWebView.evaluateJavascript(
-                        buildAutoPromptAndObserverJs(
-                            scenes = scenes,
-                            contentGoal = contentGoal,
-                            hasModelPhoto = hasModel,
-                            productPhotoCount = productCount
-                        ),
-                        null
-                    )
+                if (isAutoPromptRunning) {
+                    stopAutoPromptSequence()
                 } else {
-                    currentAutomationStatus = "Auto-prompt dihentikan."
-                    targetWebView?.evaluateJavascript("window.__karyaflowStop = true;", null)
+                    onConsumeAutoStartProduction()
+                    startAutoPromptSequence()
                 }
             },
             modifier = Modifier.fillMaxWidth(),
@@ -306,6 +340,7 @@ fun MetaAiWebViewPanel(
                     modifier = Modifier.fillMaxSize(),
                     contentGoal = contentGoal,
                     isAutoPromptRunning = isAutoPromptRunning,
+                    autoStartProduction = autoStartProduction,
                     isZoomed70 = isZoomed70,
                     modelPhotoUri = modelPhotoUri,
                     productPhotoUris = productPhotoUris,
@@ -321,6 +356,23 @@ fun MetaAiWebViewPanel(
                     },
                     onLoginAutoFilled = {
                         currentAutomationStatus = "Halaman login terdeteksi: Email & Password otomatis terisi. Ketuk tombol Log In (atau selesaikan 2FA)."
+                    },
+                    onMetaAiReadyForAutoStart = {
+                        if (autoStartProduction) {
+                            onConsumeAutoStartProduction()
+                            startAutoPromptSequence()
+                        }
+                    },
+                    onMetaAiLoginRequired = {
+                        if (autoStartProduction && !hasShownLoginToastForCycle) {
+                            hasShownLoginToastForCycle = true
+                            Toast.makeText(
+                                context,
+                                "Silakan selesaikan login Meta AI sekali saja, setelah itu auto-prompt akan berjalan otomatis.",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                        currentAutomationStatus = "Menunggu login Meta AI selesai — auto-prompt berjalan otomatis begitu masuk beranda Meta AI."
                     },
                     onReferenceInjected = { sceneIdx, fileCount ->
                         currentAutomationStatus = "Scene $sceneIdx: otomatis menyuntikkan $fileCount foto referensi..."
@@ -605,27 +657,27 @@ fun MetaAiWebViewPanel(
 
                             Button(
                                 onClick = {
-                                    onToggleAutoPrompt(true)
-                                    webViewRef?.evaluateJavascript(
-                                        buildAutoPromptAndObserverJs(
-                                            scenes = scenes,
-                                            contentGoal = contentGoal,
-                                            hasModelPhoto = hasModel,
-                                            productPhotoCount = productCount
-                                        ),
-                                        null
-                                    )
+                                    if (isAutoPromptRunning) {
+                                        stopAutoPromptSequence()
+                                    } else {
+                                        onConsumeAutoStartProduction()
+                                        startAutoPromptSequence()
+                                    }
                                 },
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(10.dp),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = AmberGold,
-                                    contentColor = DarkText
+                                    containerColor = if (isAutoPromptRunning) Color(0xFFDC2626) else AmberGold,
+                                    contentColor = if (isAutoPromptRunning) PureWhite else DarkText
                                 )
                             ) {
                                 Text(
-                                    text = "Jalankan Auto-Prompt (${scenes.size} Scene)",
+                                    text = if (isAutoPromptRunning) {
+                                        "Hentikan Auto-Prompt"
+                                    } else {
+                                        "Jalankan Auto-Prompt (${scenes.size} Scene)"
+                                    },
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -642,6 +694,7 @@ fun MetaAiWebViewPanel(
                             .background(PureWhite),
                         contentGoal = contentGoal,
                         isAutoPromptRunning = isAutoPromptRunning,
+                        autoStartProduction = autoStartProduction,
                         isZoomed70 = isZoomed70,
                         modelPhotoUri = modelPhotoUri,
                         productPhotoUris = productPhotoUris,
@@ -657,6 +710,23 @@ fun MetaAiWebViewPanel(
                         },
                         onLoginAutoFilled = {
                             currentAutomationStatus = "Halaman login terdeteksi: Email & Password otomatis terisi. Ketuk tombol Log In (atau selesaikan 2FA)."
+                        },
+                        onMetaAiReadyForAutoStart = {
+                            if (autoStartProduction) {
+                                onConsumeAutoStartProduction()
+                                startAutoPromptSequence()
+                            }
+                        },
+                        onMetaAiLoginRequired = {
+                            if (autoStartProduction && !hasShownLoginToastForCycle) {
+                                hasShownLoginToastForCycle = true
+                                Toast.makeText(
+                                    context,
+                                    "Silakan selesaikan login Meta AI sekali saja, setelah itu auto-prompt akan berjalan otomatis.",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                            currentAutomationStatus = "Menunggu login Meta AI selesai — auto-prompt berjalan otomatis begitu masuk beranda Meta AI."
                         },
                         onReferenceInjected = { sceneIdx, fileCount ->
                             currentAutomationStatus = "Scene $sceneIdx: otomatis menyuntikkan $fileCount foto referensi..."
@@ -679,6 +749,7 @@ fun MetaAiAutoWebView(
     modifier: Modifier = Modifier.fillMaxSize(),
     contentGoal: ContentGoal,
     isAutoPromptRunning: Boolean,
+    autoStartProduction: Boolean = false,
     isZoomed70: Boolean = false,
     modelPhotoUri: String?,
     productPhotoUris: List<String>,
@@ -688,12 +759,15 @@ fun MetaAiAutoWebView(
     onLoadingProgress: (Int) -> Unit,
     onUrlChanged: (String) -> Unit,
     onLoginAutoFilled: () -> Unit,
+    onMetaAiReadyForAutoStart: () -> Unit = {},
+    onMetaAiLoginRequired: () -> Unit = {},
     onReferenceInjected: (Int, Int) -> Unit,
     onOpenManualFilePicker: (ValueCallback<Array<Uri>>) -> Unit,
     onVideoReady: (Int, String) -> Unit
 ) {
     val latestContentGoal by rememberUpdatedState(contentGoal)
     val latestAutoPromptRunning by rememberUpdatedState(isAutoPromptRunning)
+    val latestAutoStartProduction by rememberUpdatedState(autoStartProduction)
     val latestIsZoomed70 by rememberUpdatedState(isZoomed70)
     val latestModelPhotoUri by rememberUpdatedState(modelPhotoUri)
     val latestProductPhotoUris by rememberUpdatedState(productPhotoUris)
@@ -702,6 +776,8 @@ fun MetaAiAutoWebView(
     val latestOnLoadingProgress by rememberUpdatedState(onLoadingProgress)
     val latestOnUrlChanged by rememberUpdatedState(onUrlChanged)
     val latestOnLoginAutoFilled by rememberUpdatedState(onLoginAutoFilled)
+    val latestOnMetaAiReadyForAutoStart by rememberUpdatedState(onMetaAiReadyForAutoStart)
+    val latestOnMetaAiLoginRequired by rememberUpdatedState(onMetaAiLoginRequired)
     val latestOnReferenceInjected by rememberUpdatedState(onReferenceInjected)
     val latestOnOpenManualFilePicker by rememberUpdatedState(onOpenManualFilePicker)
     val latestOnVideoReady by rememberUpdatedState(onVideoReady)
@@ -781,6 +857,12 @@ fun MetaAiAutoWebView(
                         },
                         onLoginAutoFilledCallback = {
                             post { latestOnLoginAutoFilled() }
+                        },
+                        onMetaAiReadyForAutoStartCallback = {
+                            post { latestOnMetaAiReadyForAutoStart() }
+                        },
+                        onMetaAiLoginRequiredCallback = {
+                            post { latestOnMetaAiLoginRequired() }
                         }
                     ),
                     "AndroidVideoBridge"
@@ -861,6 +943,17 @@ fun MetaAiAutoWebView(
                                     email = latestMetaLoginEmail,
                                     password = latestMetaLoginPassword
                                 ),
+                                null
+                            )
+                        }
+
+                        if (view != null &&
+                            latestAutoStartProduction &&
+                            !latestAutoPromptRunning &&
+                            isTrustedMetaAuthHost(url)
+                        ) {
+                            view.evaluateJavascript(
+                                buildCheckMetaAiReadyOrLoginJs(),
                                 null
                             )
                         }
@@ -982,30 +1075,98 @@ private fun buildAutoPromptAndObserverJs(
                 return false;
             }
 
+            function isUsableComposer(el) {
+                if (!el) return false;
+                if (el.id && el.id.toLowerCase().indexOf('recaptcha') !== -1) return false;
+                if (el.name === 'g-recaptcha-response') return false;
+                return el.offsetParent !== null;
+            }
+
             function findPromptInput() {
-                return document.querySelector('textarea') ||
-                    document.querySelector('[contenteditable="true"][role="textbox"]') ||
-                    document.querySelector('input[type="text"]');
+                const selectors = [
+                    '[contenteditable="true"][role="textbox"]',
+                    '[contenteditable="true"]',
+                    'textarea',
+                    '[aria-label*="Meta AI" i]',
+                    'input[type="text"]'
+                ];
+                for (let i = 0; i < selectors.length; i++) {
+                    const list = document.querySelectorAll(selectors[i]);
+                    for (let j = 0; j < list.length; j++) {
+                        if (isUsableComposer(list[j])) return list[j];
+                    }
+                }
+                return null;
             }
 
             function setNativeValue(el, value) {
+                if (!el) return;
                 if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
                     const proto = el.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
                     const setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
+                    el.focus();
                     setter.call(el, value);
                     el.dispatchEvent(new Event('input', { bubbles: true }));
+                    el.dispatchEvent(new Event('change', { bubbles: true }));
                 } else {
                     el.focus();
-                    el.textContent = value;
-                    el.dispatchEvent(new InputEvent('input', { bubbles: true, data: value }));
+                    try {
+                        const selection = window.getSelection();
+                        const range = document.createRange();
+                        range.selectNodeContents(el);
+                        selection.removeAllRanges();
+                        selection.addRange(range);
+                        document.execCommand('delete', false, null);
+                    } catch (e) {}
+                    let inserted = false;
+                    try {
+                        inserted = document.execCommand('insertText', false, value);
+                    } catch (e) {}
+                    if (!inserted || !(el.textContent || '').trim()) {
+                        el.textContent = value;
+                    }
+                    el.dispatchEvent(new InputEvent('input', {
+                        bubbles: true,
+                        cancelable: true,
+                        data: value,
+                        inputType: 'insertText'
+                    }));
                 }
             }
 
             function submitPrompt(el) {
-                const sendBtn = document.querySelector('button[aria-label*="Send" i], button[aria-label*="Submit" i], button[type="submit"]');
-                if (sendBtn && !sendBtn.disabled) {
+                const sendSelectors = [
+                    'button[aria-label*="Send" i]',
+                    'button[aria-label*="Submit" i]',
+                    'button[aria-label*="Kirim" i]',
+                    'button[aria-label*="Arrow" i]',
+                    '[role="button"][aria-label*="Send" i]',
+                    'button[type="submit"]'
+                ];
+                let sendBtn = null;
+                for (let i = 0; i < sendSelectors.length; i++) {
+                    const candidate = document.querySelector(sendSelectors[i]);
+                    if (candidate && candidate.offsetParent !== null && !candidate.disabled && candidate.getAttribute('aria-disabled') !== 'true') {
+                        sendBtn = candidate;
+                        break;
+                    }
+                }
+                if (!sendBtn && el) {
+                    const scope = el.closest('form') || el.parentElement?.parentElement || document;
+                    const btns = scope.querySelectorAll('button, [role="button"]');
+                    for (let j = btns.length - 1; j >= 0; j--) {
+                        const b = btns[j];
+                        const aria = (b.getAttribute('aria-label') || '').toLowerCase();
+                        const isAttach = aria.indexOf('image') !== -1 || aria.indexOf('photo') !== -1 || aria.indexOf('attach') !== -1 || aria.indexOf('upload') !== -1 || aria.indexOf('mic') !== -1 || aria.indexOf('voice') !== -1;
+                        if (!isAttach && b.offsetParent !== null && !b.disabled && b.getAttribute('aria-disabled') !== 'true') {
+                            sendBtn = b;
+                            break;
+                        }
+                    }
+                }
+                if (sendBtn) {
                     sendBtn.click();
-                } else {
+                } else if (el) {
                     el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
                 }
             }
@@ -1072,22 +1233,127 @@ private fun buildPasteSingleSceneJs(
             if (window.AndroidVideoBridge && window.AndroidVideoBridge.onPrepareSceneUpload) {
                 window.AndroidVideoBridge.onPrepareSceneUpload(data.sceneIndex);
             }
-            const input = document.querySelector('textarea') ||
-                document.querySelector('[contenteditable="true"][role="textbox"]') ||
-                document.querySelector('input[type="text"]');
+            const selectors = [
+                '[contenteditable="true"][role="textbox"]',
+                '[contenteditable="true"]',
+                'textarea',
+                '[aria-label*="Meta AI" i]',
+                'input[type="text"]'
+            ];
+            let input = null;
+            for (let i = 0; i < selectors.length && !input; i++) {
+                const list = document.querySelectorAll(selectors[i]);
+                for (let j = 0; j < list.length; j++) {
+                    const cand = list[j];
+                    if (cand && cand.offsetParent !== null && cand.name !== 'g-recaptcha-response' && !(cand.id && cand.id.toLowerCase().indexOf('recaptcha') !== -1)) {
+                        input = cand;
+                        break;
+                    }
+                }
+            }
             if (!input) return false;
             if (input.tagName === 'TEXTAREA' || input.tagName === 'INPUT') {
                 const proto = input.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
                 const setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
+                input.focus();
                 setter.call(input, data.prompt);
                 input.dispatchEvent(new Event('input', { bubbles: true }));
+                input.dispatchEvent(new Event('change', { bubbles: true }));
             } else {
                 input.focus();
-                input.textContent = data.prompt;
-                input.dispatchEvent(new InputEvent('input', { bubbles: true, data: data.prompt }));
+                try {
+                    const selection = window.getSelection();
+                    const range = document.createRange();
+                    range.selectNodeContents(input);
+                    selection.removeAllRanges();
+                    selection.addRange(range);
+                    document.execCommand('delete', false, null);
+                } catch (e) {}
+                let inserted = false;
+                try {
+                    inserted = document.execCommand('insertText', false, data.prompt);
+                } catch (e) {}
+                if (!inserted || !(input.textContent || '').trim()) {
+                    input.textContent = data.prompt;
+                }
+                input.dispatchEvent(new InputEvent('input', {
+                    bubbles: true,
+                    cancelable: true,
+                    data: data.prompt,
+                    inputType: 'insertText'
+                }));
             }
             input.focus();
             return true;
+        })();
+    """.trimIndent()
+}
+
+private fun buildCheckMetaAiReadyOrLoginJs(): String {
+    return """
+        (function() {
+            if (window.__karyaflowAutoCheckPending) return;
+            window.__karyaflowAutoCheckPending = true;
+
+            function isLoginOrCaptcha() {
+                const href = (window.location.href || '').toLowerCase();
+                const keywords = ['login', 'auth', 'signin', 'accounts', 'checkpoint', 'captcha', 'challenge', 'two_factor', '2fa', 'facebook.com', 'instagram.com'];
+                for (let i = 0; i < keywords.length; i++) {
+                    if (href.indexOf(keywords[i]) !== -1) return true;
+                }
+                if (document.querySelector('input[type="password"]')) return true;
+                if (document.querySelector('iframe[src*="recaptcha" i], iframe[src*="captcha" i]')) return true;
+                return false;
+            }
+
+            function findMetaAiComposer() {
+                const selectors = [
+                    '[contenteditable="true"]',
+                    '[aria-label*="Meta AI" i]',
+                    'textarea:not([id*="recaptcha" i]):not([name="g-recaptcha-response"])'
+                ];
+                for (let i = 0; i < selectors.length; i++) {
+                    const list = document.querySelectorAll(selectors[i]);
+                    for (let j = 0; j < list.length; j++) {
+                        const el = list[j];
+                        if (el && el.offsetParent !== null) return el;
+                    }
+                }
+                return null;
+            }
+
+            function evaluateState() {
+                if (isLoginOrCaptcha()) {
+                    window.__karyaflowAutoCheckPending = false;
+                    if (window.AndroidVideoBridge && window.AndroidVideoBridge.onMetaAiLoginRequired) {
+                        window.AndroidVideoBridge.onMetaAiLoginRequired();
+                    }
+                    return;
+                }
+                if (findMetaAiComposer()) {
+                    setTimeout(function() {
+                        window.__karyaflowAutoCheckPending = false;
+                        if (!isLoginOrCaptcha() && findMetaAiComposer()) {
+                            if (window.AndroidVideoBridge && window.AndroidVideoBridge.onMetaAiReadyForAutoStart) {
+                                window.AndroidVideoBridge.onMetaAiReadyForAutoStart();
+                            }
+                        } else if (window.AndroidVideoBridge && window.AndroidVideoBridge.onMetaAiLoginRequired) {
+                            window.AndroidVideoBridge.onMetaAiLoginRequired();
+                        }
+                    }, 1500);
+                } else {
+                    window.__karyaflowAutoCheckPending = false;
+                    if (window.AndroidVideoBridge && window.AndroidVideoBridge.onMetaAiLoginRequired) {
+                        window.AndroidVideoBridge.onMetaAiLoginRequired();
+                    }
+                }
+            }
+
+            if (isLoginOrCaptcha() || findMetaAiComposer()) {
+                evaluateState();
+            } else {
+                setTimeout(evaluateState, 900);
+            }
         })();
     """.trimIndent()
 }

@@ -170,6 +170,7 @@ class MainActivity : ComponentActivity() {
                     onRemoveProductPhoto = viewModel::removeProductPhotoUri,
                     onClearAllProductPhotos = viewModel::clearAllProductPhotos,
                     onToggleFullScreenMetaAi = viewModel::setMetaAiFullScreen,
+                    onConsumeAutoStartProduction = viewModel::consumeAutoStartProduction,
                     onToggleAutoPrompt = viewModel::setAutoPromptRunning,
                     onSaveMetaAiLoginCredentials = viewModel::saveMetaAiLoginCredentials,
                     onClearMetaAiLoginCredentials = viewModel::clearMetaAiLoginCredentials,

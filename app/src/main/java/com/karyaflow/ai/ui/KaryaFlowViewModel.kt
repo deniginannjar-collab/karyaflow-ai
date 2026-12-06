@@ -59,6 +59,7 @@ data class KaryaFlowUiState(
     val errorMessage: String? = null,
     val statusBanner: String? = null,
     val autoPromptRunning: Boolean = false,
+    val autoStartProduction: Boolean = false,
     val isMetaAiFullScreen: Boolean = false,
     val modelPhotoUri: String? = null,
     val productPhotoUris: List<String> = emptyList(),
@@ -148,6 +149,7 @@ class KaryaFlowViewModel(
             errorMessage = local.errorMessage,
             statusBanner = local.statusBanner,
             autoPromptRunning = local.autoPromptRunning,
+            autoStartProduction = local.autoStartProduction,
             isMetaAiFullScreen = local.isMetaAiFullScreen,
             modelPhotoUri = local.modelPhotoUri,
             productPhotoUris = local.productPhotoUris,
@@ -463,7 +465,9 @@ class KaryaFlowViewModel(
                         it.copy(
                             isLoading = false,
                             manualStepOverride = WorkflowStep.PRODUKSI,
-                            statusBanner = "Naskah disetujui! Paket produksi Meta AI siap dijalankan."
+                            autoStartProduction = true,
+                            isMetaAiFullScreen = true,
+                            statusBanner = "Naskah disetujui! Membuka Meta AI Studio & menyiapkan auto-prompt 6 Scene otomatis..."
                         )
                     }
                 },
@@ -481,6 +485,10 @@ class KaryaFlowViewModel(
 
     fun setMetaAiFullScreen(fullScreen: Boolean) {
         localControlState.update { it.copy(isMetaAiFullScreen = fullScreen) }
+    }
+
+    fun consumeAutoStartProduction() {
+        localControlState.update { it.copy(autoStartProduction = false) }
     }
 
     fun setAutoPromptRunning(running: Boolean) {
@@ -952,6 +960,7 @@ class KaryaFlowViewModel(
         val errorMessage: String? = null,
         val statusBanner: String? = null,
         val autoPromptRunning: Boolean = false,
+        val autoStartProduction: Boolean = false,
         val isMetaAiFullScreen: Boolean = false,
         val modelPhotoUri: String? = null,
         val productPhotoUris: List<String> = emptyList(),

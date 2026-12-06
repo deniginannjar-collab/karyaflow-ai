@@ -526,7 +526,11 @@ export default function App() {
         finalVideoFileName: null,
         activeStep: 5,
       }));
-      setStatusMsg("Paket produksi 6 Scene × 5 detik (30 detik) siap dijalankan.");
+      setIsFullScreenMeta(true);
+      setStatusMsg("Naskah disetujui! Membuka Meta AI Studio & menjalankan Auto-Prompt 6 Scene otomatis...");
+      setTimeout(() => {
+        runAutoPromptWithScenes(scenes);
+      }, 650);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Gagal membuat paket produksi.");
     } finally {
@@ -603,18 +607,18 @@ export default function App() {
     }
   }
 
-  function handleRunAutoPromptSimulation() {
-    if (state.scenes.length === 0) return;
+  function runAutoPromptWithScenes(targetScenes: ScenePrompt[]) {
+    if (targetScenes.length === 0) return;
     const hasModel = modelPhoto !== null;
     const hasProduct = state.contentGoal === "sales_affiliate" && productPhotos.length > 0;
     setAutoRunning(true);
     setState((prev) => ({ ...prev, downloadedScenes: [], finalVideoFileName: null }));
     setStatusMsg(
-      `Auto-Prompt aktif: mengirim 6 prompt (5s asli)${hasModel ? " • Model (Scene 1,2,6)" : ""}${
+      `Auto-Prompt aktif: mengirim ${targetScenes.length} prompt (5s asli)${hasModel ? " • Model (Scene 1,2,6)" : ""}${
         hasProduct ? ` • ${productPhotos.length} Foto Produk (Scene 3–6)` : ""
       }...`
     );
-    state.scenes.forEach((scene, idx) => {
+    targetScenes.forEach((scene, idx) => {
       setTimeout(() => {
         const sceneInjectionInfo =
           scene.sceneIndex <= 2 && hasModel
@@ -637,18 +641,22 @@ export default function App() {
           ),
         }));
 
-        if (idx < state.scenes.length - 1) {
+        if (idx < targetScenes.length - 1) {
           setStatusMsg(
             `Scene ${scene.sceneIndex} selesai (${sceneInjectionInfo}) → unduh karyaflow_scene_${scene.sceneIndex}.mp4...`
           );
         } else {
           setAutoRunning(false);
           setStatusMsg(
-            `Semua ${state.scenes.length} klip asli (5 detik/klip) tersimpan sebagai karyaflow_scene_1..6.mp4 di Movies/KARYAFLOW_AI/. Klik Gabungkan Media3 untuk membuat video utuh 30 detik.`
+            `Semua ${targetScenes.length} klip asli (5 detik/klip) tersimpan sebagai karyaflow_scene_1..6.mp4 di Movies/KARYAFLOW_AI/. Klik Gabungkan Media3 untuk membuat video utuh 30 detik.`
           );
         }
       }, (idx + 1) * 550);
     });
+  }
+
+  function handleRunAutoPromptSimulation() {
+    runAutoPromptWithScenes(state.scenes);
   }
 
   function handleMergeFinal30sSimulation() {
@@ -2543,36 +2551,54 @@ export default function App() {
                     </button>
                   ))}
                 </div>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const target =
-                      state.scenes.find((s) => s.sceneIndex === activeMetaScene) ?? state.scenes[0];
-                    if (!target) return;
-                    const ok = await copyCaptionSafely(target.visualPrompt);
-                    setStatusMsg(
-                      ok
-                        ? `Prompt Scene ${target.sceneIndex} ditempel & disalin ke Clipboard! Siap ditempel ke meta.ai.`
-                        : `Prompt Scene ${target.sceneIndex} siap dipakai di meta.ai.`
-                    );
-                  }}
-                  className="flex min-h-[36px] items-center gap-1.5 rounded-lg bg-[#0A2558] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#0D3275]"
-                >
-                  <Copy className="h-3.5 w-3.5" />
-                  <span>Tempel Prompt Scene {activeMetaScene}</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleRunAutoPromptSimulation}
+                    disabled={autoRunning}
+                    className="flex min-h-[36px] items-center gap-1.5 rounded-lg bg-[#F59E0B] px-3 py-1.5 text-xs font-bold text-[#111827] hover:bg-[#D97706] disabled:opacity-60"
+                  >
+                    <Play className="h-3.5 w-3.5" />
+                    <span>
+                      {autoRunning
+                        ? "Auto-Prompt Berjalan..."
+                        : `Jalankan Auto-Prompt (${state.scenes.length} Scene)`}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const target =
+                        state.scenes.find((s) => s.sceneIndex === activeMetaScene) ?? state.scenes[0];
+                      if (!target) return;
+                      const ok = await copyCaptionSafely(target.visualPrompt);
+                      setStatusMsg(
+                        ok
+                          ? `Prompt Scene ${target.sceneIndex} ditempel & disalin ke Clipboard! Siap ditempel ke meta.ai.`
+                          : `Prompt Scene ${target.sceneIndex} siap dipakai di meta.ai.`
+                      );
+                    }}
+                    className="flex min-h-[36px] items-center gap-1.5 rounded-lg bg-[#0A2558] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#0D3275]"
+                  >
+                    <Copy className="h-3.5 w-3.5" />
+                    <span>Tempel Prompt Scene {activeMetaScene}</span>
+                  </button>
+                </div>
               </div>
             </div>
           )}
 
           <div className="flex flex-1 flex-col items-center justify-center gap-4 bg-[#F3F4F6] p-6 text-center">
+            <div className="max-w-md rounded-xl border border-blue-200 bg-blue-50 px-4 py-2.5 text-xs font-medium text-[#0A2558]">
+              Zero-Click Auto-Start Aktif: di APK Android, menekan <strong>Setuju Naskah</strong> langsung membuka layar penuh Meta AI Studio. Jika kotak input <span className="font-mono">[contenteditable=&quot;true&quot;]</span> terdeteksi, 6 prompt langsung dikirim otomatis via <span className="font-mono">execCommand(&apos;insertText&apos;)</span> setelah jeda 1,5 detik; jika halaman login muncul, Toast pengingat tampil dan auto-prompt lanjut otomatis setelah login.
+            </div>
             {metaLoginEmail && metaLoginPassword && (
               <div className="max-w-md rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-medium text-[#065F46]">
                 Auto-Fill Login Meta AI Aktif (lokal): saat halaman login Meta / Facebook / Instagram muncul di WebView Android, kolom email & password otomatis terisi sehingga kamu tinggal menekan tombol Log In (atau selesaikan 2FA) dan sesi tersimpan permanen via <span className="font-mono">CookieManager.flush()</span>.
               </div>
             )}
             <p className="max-w-md text-sm text-[#4B5563]">
-              Browser keamanan memblokir meta.ai di dalam iframe web. Pada APK Android KARYAFLOW AI, `MetaAiWebViewPanel.kt` menjalankan WebView asli berlayar penuh (Chrome User-Agent tanpa `; wv`, `CookieManager`, Auto-Fill Login lokal, `MutationObserver`, tombol Muat Ulang, & Tempel Prompt Scene Aktif).
+              Browser keamanan memblokir meta.ai di dalam iframe web. Pada APK Android KARYAFLOW AI (v1.0.3), `MetaAiWebViewPanel.kt` menjalankan WebView asli berlayar penuh (Chrome User-Agent tanpa `; wv`, `CookieManager`, Auto-Fill Login lokal, Zero-Click Auto-Start 1,5s, `MutationObserver`, & tombol cadangan manual).
             </p>
             <a
               href="https://www.meta.ai"
