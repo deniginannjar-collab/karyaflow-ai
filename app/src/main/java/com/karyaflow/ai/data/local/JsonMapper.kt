@@ -53,6 +53,7 @@ object JsonMapper {
             put("cta", script.cta)
             put("selfCritiqueNote", script.selfCritiqueNote)
             put("estimatedSeconds", script.estimatedSeconds)
+            put("scenes", JSONArray(scenesToJson(script.scenes)))
         }.toString()
     }
 
@@ -60,12 +61,15 @@ object JsonMapper {
         if (json.isNullOrBlank()) return null
         return runCatching {
             val obj = JSONObject(json)
+            val scenesArr = obj.optJSONArray("scenes")
+            val parsedScenes = if (scenesArr != null) jsonToScenes(scenesArr.toString()) else emptyList()
             VideoScript(
                 hook = obj.optString("hook", ""),
                 body = obj.optString("body", ""),
                 cta = obj.optString("cta", ""),
                 selfCritiqueNote = obj.optString("selfCritiqueNote", ""),
-                estimatedSeconds = obj.optInt("estimatedSeconds", 30)
+                estimatedSeconds = obj.optInt("estimatedSeconds", 30),
+                scenes = parsedScenes
             )
         }.getOrNull()
     }
@@ -81,6 +85,7 @@ object JsonMapper {
                     put("durationSec", scene.durationSec)
                     put("roleLabel", scene.roleLabel)
                     put("referenceType", scene.referenceType)
+                    put("timeWindow", scene.timeWindow)
                 }
             )
         }
@@ -94,19 +99,28 @@ object JsonMapper {
             buildList {
                 for (i in 0 until arr.length()) {
                     val obj = arr.getJSONObject(i)
+                    val sceneNum = obj.optInt("sceneIndex", i + 1)
+                    val defaultWindow = defaultTimeWindow(sceneNum)
                     add(
                         ScenePrompt(
-                            sceneIndex = obj.optInt("sceneIndex", i + 1),
+                            sceneIndex = sceneNum,
                             visualPrompt = obj.optString("visualPrompt", ""),
                             voiceOverLine = obj.optString("voiceOverLine", ""),
                             durationSec = obj.optInt("durationSec", 5),
                             roleLabel = obj.optString("roleLabel", ""),
-                            referenceType = obj.optString("referenceType", "")
+                            referenceType = obj.optString("referenceType", ""),
+                            timeWindow = obj.optString("timeWindow", "").ifBlank { defaultWindow }
                         )
                     )
                 }
             }
         }.getOrDefault(emptyList())
+    }
+
+    private fun defaultTimeWindow(sceneIndex: Int): String {
+        val start = ((sceneIndex - 1).coerceAtLeast(0)) * 5
+        val end = start + 5
+        return String.format("00:%02d - 00:%02d", start, end)
     }
 
     fun clipsToJson(clips: List<DownloadedClip>): String {

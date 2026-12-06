@@ -2,6 +2,8 @@ package com.karyaflow.ai.data.local
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.security.crypto.EncryptedSharedPreferences
+import androidx.security.crypto.MasterKeys
 import com.karyaflow.ai.domain.model.ContentGoal
 import com.karyaflow.ai.domain.model.NichePreset
 import com.karyaflow.ai.domain.model.SalesProductBrief
@@ -9,8 +11,25 @@ import com.karyaflow.ai.domain.model.ScheduleSlot
 import com.karyaflow.ai.domain.model.ScheduleSlotStatus
 
 class PreferencesStore(context: Context) {
+    private val appContext = context.applicationContext
+
     private val prefs: SharedPreferences =
-        context.applicationContext.getSharedPreferences("karyaflow_prefs", Context.MODE_PRIVATE)
+        appContext.getSharedPreferences("karyaflow_prefs", Context.MODE_PRIVATE)
+
+    private val securePrefs: SharedPreferences by lazy {
+        runCatching {
+            val masterKeyAlias = MasterKeys.getOrCreate(MasterKeys.AES256_GCM_SPEC)
+            EncryptedSharedPreferences.create(
+                "karyaflow_secure_prefs",
+                masterKeyAlias,
+                appContext,
+                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+            )
+        }.getOrElse {
+            appContext.getSharedPreferences("karyaflow_secure_fallback", Context.MODE_PRIVATE)
+        }
+    }
 
     var selectedNichePreset: String
         get() = prefs.getString(KEY_NICHE_PRESET, NichePreset.TECH.label) ?: NichePreset.TECH.label
@@ -128,6 +147,28 @@ class PreferencesStore(context: Context) {
         )
     }
 
+    var metaAiLoginEmail: String
+        get() = securePrefs.getString(KEY_META_LOGIN_EMAIL, "") ?: ""
+        set(value) = securePrefs.edit().putString(KEY_META_LOGIN_EMAIL, value.trim()).apply()
+
+    var metaAiLoginPassword: String
+        get() = securePrefs.getString(KEY_META_LOGIN_PASSWORD, "") ?: ""
+        set(value) = securePrefs.edit().putString(KEY_META_LOGIN_PASSWORD, value).apply()
+
+    fun saveMetaAiLoginCredentials(email: String, password: String) {
+        securePrefs.edit()
+            .putString(KEY_META_LOGIN_EMAIL, email.trim())
+            .putString(KEY_META_LOGIN_PASSWORD, password)
+            .apply()
+    }
+
+    fun clearMetaAiLoginCredentials() {
+        securePrefs.edit()
+            .remove(KEY_META_LOGIN_EMAIL)
+            .remove(KEY_META_LOGIN_PASSWORD)
+            .apply()
+    }
+
     companion object {
         private const val KEY_NICHE_PRESET = "niche_preset"
         private const val KEY_CUSTOM_NICHE = "custom_niche"
@@ -146,5 +187,7 @@ class PreferencesStore(context: Context) {
         private const val KEY_SLOT_STATUS_PREFIX = "slot_status_"
         private const val KEY_SLOT_LAST_PREFIX = "slot_last_"
         private const val KEY_SLOT_WEBHOOK_PREFIX = "slot_webhook_"
+        private const val KEY_META_LOGIN_EMAIL = "meta_ai_login_email"
+        private const val KEY_META_LOGIN_PASSWORD = "meta_ai_login_password"
     }
 }

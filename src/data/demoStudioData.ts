@@ -24,17 +24,36 @@ export interface VideoScript {
   cta: string;
   selfCritiqueNote: string;
   estimatedSeconds: number;
+  scenes?: ScenePrompt[];
 }
 
 export type SceneReferenceType = "MODEL" | "PRODUCT" | "MODEL_AND_PRODUCT" | "";
 
 export interface ScenePrompt {
   sceneIndex: number;
+  timeWindow?: string;
   visualPrompt: string;
   voiceOverLine: string;
   durationSec: number;
   roleLabel?: string;
   referenceType?: SceneReferenceType;
+}
+
+export function defaultTimeWindow(sceneIndex: number): string {
+  switch (sceneIndex) {
+    case 1:
+      return "00:00 - 00:05";
+    case 2:
+      return "00:05 - 00:10";
+    case 3:
+      return "00:10 - 00:15";
+    case 4:
+      return "00:15 - 00:20";
+    case 5:
+      return "00:20 - 00:25";
+    default:
+      return "00:25 - 00:30";
+  }
 }
 
 export interface CaptionOption {
@@ -183,28 +202,42 @@ export function buildDemoScript(
   idea: VideoIdea,
   revisionNote?: string,
   contentGoal: ContentGoal = "education_viral",
-  salesBrief?: SalesProductBrief
+  salesBrief?: SalesProductBrief,
+  refs?: ProductionReferenceSummary
 ): VideoScript {
-  const rev = revisionNote?.trim() ? ` [Revisi: ${revisionNote.trim()}]` : "";
-  if (contentGoal === "sales_affiliate") {
-    const product = salesBrief?.productName.trim() || `Produk Unggulan ${niche}`;
-    const benefit = salesBrief?.mainBenefitPromo.trim() || "proses cepat, praktis, dan bergaransi resmi";
-    const problem = salesBrief?.targetProblem.trim() || "masalah harian yang bikin boros waktu";
-    return {
-      hook: idea.hookAngle,
-      body: `Kalau kamu sering mengalami ${problem}, stop pakai cara lama. Pakai ${product}—solusi praktis dengan ${benefit}. Cara pakainya simpel, hasilnya langsung kelihatan rapi, hemat waktu, dan terasa bedanya sejak hari pertama.${rev}`,
-      cta: "Klik Keranjang Kuning sekarang atau chat WA di bio mumpung promo masih aktif!",
-      selfCritiqueNote: `AI Copywriter: Naskah dipadatkan tepat 30 detik (6 Scene × 5 detik: Scene 1 Hook, Scene 2–5 Isi/Demo ${product}, Scene 6 CTA Keras).`,
-      estimatedSeconds: 30,
-    };
-  }
+  const rev = revisionNote?.trim() ? ` (${revisionNote.trim()})` : "";
+  const isSales = contentGoal === "sales_affiliate";
+  const product = salesBrief?.productName.trim() || `Produk Unggulan ${niche}`;
+  const problem = salesBrief?.targetProblem.trim() || "masalah harian yang bikin boros waktu";
 
-  return {
-    hook: idea.hookAngle,
-    body: `Banyak orang di topik ${niche} masih memakai cara lama yang makan waktu. Pertama, kenali titik masalah utamanya. Kedua, terapkan langkah ringkasnya langsung. Ketiga, lihat bukti perubahannya dalam hitungan detik agar hasil lebih konsisten.${rev}`,
-    cta: "Follow dan simpan video ini, lalu tulis pendapatmu di komentar!",
-    selfCritiqueNote: "AI Editor: Ritme naskah dikunci tepat 30 detik untuk 6 Scene × 5 detik (Scene 1 Hook, Scene 2–5 Isi/Demo, Scene 6 CTA).",
+  const draftHook = isSales
+    ? `${idea.hookAngle} Kalau kamu sering kesal gara-gara ${problem}, tonton video singkat ini sampai selesai.`
+    : `${idea.hookAngle} Banyak orang belum sadar kalau kebiasaan kecil di topik ${niche} ini sering bikin rugi.`;
+
+  const draftCta = isSales
+    ? "Mumpung promo hari ini masih aktif dan stoknya aman, buruan klik Keranjang Kuning atau hubungi link bio sekarang!"
+    : "Simpan video ini sekarang biar nggak lupa, tekan follow, lalu tulis di komentar poin mana yang mau kamu coba!";
+
+  const selfCritiqueNote = isSales
+    ? `AI Copywriter: Naskah lengkap 6 Scene × 5 detik = 30 detik dengan dialog VO 11–16 kata per adegan & prompt visual Meta AI fotorealistik (${product}).`
+    : "AI Editor: Naskah lengkap 6 Scene × 5 detik = 30 detik; setiap adegan memiliki dialog VO natural 11–16 kata dan prompt B-Roll sinematik.";
+
+  const baseScript: VideoScript = {
+    hook: draftHook,
+    body: "",
+    cta: draftCta,
+    selfCritiqueNote,
     estimatedSeconds: 30,
+  };
+
+  const scenes = buildDemoScenes(niche, idea, baseScript, contentGoal, salesBrief, refs, rev);
+  return {
+    hook: scenes[0].voiceOverLine,
+    body: scenes.slice(1, 5).map((s) => s.voiceOverLine).join(" "),
+    cta: scenes[5].voiceOverLine,
+    selfCritiqueNote,
+    estimatedSeconds: 30,
+    scenes,
   };
 }
 
@@ -253,7 +286,8 @@ export function buildDemoScenes(
   script: VideoScript,
   contentGoal: ContentGoal = "education_viral",
   salesBrief?: SalesProductBrief,
-  refs?: ProductionReferenceSummary
+  refs?: ProductionReferenceSummary,
+  revisionTail = ""
 ): ScenePrompt[] {
   const hasModelPhoto = Boolean(refs?.hasModelPhoto);
   const productPhotoCount = refs?.productPhotoCount ?? 0;
@@ -267,68 +301,82 @@ export function buildDemoScenes(
     : "";
 
   if (contentGoal === "sales_affiliate") {
-    const product = salesBrief?.productName.trim() || "featured consumer product";
-    const benefit = salesBrief?.mainBenefitPromo.trim() || "fast guaranteed result";
-    const problem = salesBrief?.targetProblem.trim() || "daily issue with a device at home";
+    const productId = salesBrief?.productName.trim() || `Produk Unggulan ${niche}`;
+    const benefitId = salesBrief?.mainBenefitPromo.trim() || "proses cepat, praktis, dan bergaransi resmi";
+    const problemId = salesBrief?.targetProblem.trim() || "masalah harian yang bikin boros waktu";
+
+    const productEn = salesBrief?.productName.trim() || "featured consumer product";
+    const benefitEn = salesBrief?.mainBenefitPromo.trim() || "fast guaranteed result";
+    const problemEn = salesBrief?.targetProblem.trim() || "daily issue with a device at home";
     return [
       {
         sceneIndex: 1,
-        roleLabel: "Hook (0–5d)",
+        timeWindow: "00:00 - 00:05",
+        roleLabel: "Hook",
         referenceType: resolveSceneReferenceType(1, contentGoal, hasModelPhoto, productPhotoCount),
         visualPrompt: ensurePhotorealisticPrompt(
-          `Vertical 9:16 aspect ratio, ${modelIdentityLock}candid B-roll action of a person looking at a smartphone screen with a surprised and frustrated expression while experiencing problem: ${problem}, not speaking to camera, no talking head, no lip-sync`
+          `Vertical 9:16 aspect ratio, ${modelIdentityLock}candid B-roll action of a person looking at a smartphone screen with a surprised and frustrated expression while experiencing problem: ${problemEn}, not speaking to camera, no talking head, no lip-sync`
         ),
-        voiceOverLine: script.hook,
+        voiceOverLine:
+          script.hook.trim() ||
+          `Masih sering pusing gara-gara ${problemId} tiap hari? Coba deh lihat cara paling gampang buat beresin masalah ini.`,
         durationSec: 5,
       },
       {
         sceneIndex: 2,
-        roleLabel: "Isi / Demo 1 (5–10d)",
+        timeWindow: "00:05 - 00:10",
+        roleLabel: "Masalah & Solusi",
         referenceType: resolveSceneReferenceType(2, contentGoal, hasModelPhoto, productPhotoCount),
         visualPrompt: ensurePhotorealisticPrompt(
-          `Vertical 9:16 aspect ratio, ${modelIdentityLock}candid B-roll of the same person picking up and inspecting ${product} naturally indoors, not speaking to camera, no talking head, no lip-sync`
+          `Vertical 9:16 aspect ratio, ${modelIdentityLock}candid B-roll of the same person picking up and inspecting ${productEn} naturally indoors, not speaking to camera, no talking head, no lip-sync`
         ),
-        voiceOverLine: `Stop pakai cara lama—saatnya beralih ke ${product}.`,
+        voiceOverLine: `Stop buang tenaga pakai cara lama yang ribet, sekarang kamu bisa langsung andalkan ${productId} setiap hari.${revisionTail}`,
         durationSec: 5,
       },
       {
         sceneIndex: 3,
-        roleLabel: "Isi / Demo 2 (10–15d)",
+        timeWindow: "00:10 - 00:15",
+        roleLabel: "Demonstrasi Produk",
         referenceType: resolveSceneReferenceType(3, contentGoal, hasModelPhoto, productPhotoCount),
         visualPrompt: ensurePhotorealisticPrompt(
-          `Vertical 9:16 aspect ratio, ${productLock}candid close-up B-roll demonstrating key feature of ${product} highlighting ${benefit} during real everyday use, focused hands in motion, no talking head, no lip-sync`
+          `Vertical 9:16 aspect ratio, ${productLock}candid close-up B-roll demonstrating key feature of ${productEn} highlighting ${benefitEn} during real everyday use, focused hands in motion, no talking head, no lip-sync`
         ),
-        voiceOverLine: `Keunggulan utamanya: ${benefit}.`,
+        voiceOverLine: `Yang bikin banyak orang langsung suka karena punya keunggulan nyata yaitu ${benefitId} tanpa harus keluar biaya besar.`,
         durationSec: 5,
       },
       {
         sceneIndex: 4,
-        roleLabel: "Isi / Demo 3 (15–20d)",
+        timeWindow: "00:15 - 00:20",
+        roleLabel: "Bukti Nyata",
         referenceType: resolveSceneReferenceType(4, contentGoal, hasModelPhoto, productPhotoCount),
         visualPrompt: ensurePhotorealisticPrompt(
-          `Vertical 9:16 aspect ratio, ${productLock}natural before-and-after B-roll comparison showing ${product} solving ${problem} smoothly and cleanly on a sunlit table, person focused on task without speaking to camera`
+          `Vertical 9:16 aspect ratio, ${productLock}natural before-and-after B-roll comparison showing ${productEn} solving ${problemEn} smoothly and cleanly on a sunlit table, person focused on task without speaking to camera`
         ),
-        voiceOverLine: "Cara pakainya simpel dan hasilnya langsung kelihatan rapi.",
+        voiceOverLine: "Coba lihat perbedaannya sebelum dan sesudah dipakai, cara pakainya super simpel dan hasilnya langsung kelihatan rapi banget.",
         durationSec: 5,
       },
       {
         sceneIndex: 5,
-        roleLabel: "Isi / Demo 4 (20–25d)",
+        timeWindow: "00:20 - 00:25",
+        roleLabel: "Hasil Harian",
         referenceType: resolveSceneReferenceType(5, contentGoal, hasModelPhoto, productPhotoCount),
         visualPrompt: ensurePhotorealisticPrompt(
-          `Vertical 9:16 aspect ratio, ${productLock}everyday candid B-roll showing comfortable stress-free daily use of ${product} at home, warm natural window daylight, no talking head, no lip-sync`
+          `Vertical 9:16 aspect ratio, ${productLock}everyday candid B-roll showing comfortable stress-free daily use of ${productEn} at home, warm natural window daylight, no talking head, no lip-sync`
         ),
-        voiceOverLine: "Hemat waktu, praktis, dan langsung terasa bedanya sejak hari pertama.",
+        voiceOverLine: "Aktivitas harian jadi jauh lebih hemat waktu, lebih tenang, dan kualitasnya beneran terasa sejak pemakaian hari pertama.",
         durationSec: 5,
       },
       {
         sceneIndex: 6,
-        roleLabel: "CTA (25–30d)",
+        timeWindow: "00:25 - 00:30",
+        roleLabel: "CTA",
         referenceType: resolveSceneReferenceType(6, contentGoal, hasModelPhoto, productPhotoCount),
         visualPrompt: ensurePhotorealisticPrompt(
-          `Vertical 9:16 aspect ratio, ${modelIdentityLock}${productLock}candid lifestyle B-roll of the satisfied character smiling warmly and convincingly while holding ${product} comfortably by a window, mouth closed without talking to camera, no lip-sync`
+          `Vertical 9:16 aspect ratio, ${modelIdentityLock}${productLock}candid lifestyle B-roll of the satisfied character smiling warmly and convincingly while holding ${productEn} comfortably by a window, mouth closed without talking to camera, no lip-sync`
         ),
-        voiceOverLine: script.cta,
+        voiceOverLine:
+          script.cta.trim() ||
+          "Mumpung promo hari ini masih aktif dan stoknya aman, buruan klik Keranjang Kuning atau hubungi link bio sekarang!",
         durationSec: 5,
       },
     ];
@@ -337,62 +385,72 @@ export function buildDemoScenes(
   return [
     {
       sceneIndex: 1,
-      roleLabel: "Hook (0–5d)",
+      timeWindow: "00:00 - 00:05",
+      roleLabel: "Hook",
       referenceType: resolveSceneReferenceType(1, contentGoal, hasModelPhoto, productPhotoCount),
       visualPrompt: ensurePhotorealisticPrompt(
         `Vertical 9:16 aspect ratio, ${modelIdentityLock}candid B-roll of a person reacting with genuine surprise while looking down at a glowing smartphone screen on a wooden desk in an Indonesian home, not talking to camera, no talking head, no lip-sync, topic: ${idea.title}`
       ),
-      voiceOverLine: script.hook,
+      voiceOverLine:
+        script.hook.trim() ||
+        `Pernah nggak kamu merasa hasil di topik ${niche} masih mentok padahal sudah coba macam-macam cara setiap hari?`,
       durationSec: 5,
     },
     {
       sceneIndex: 2,
-      roleLabel: "Isi / Demo 1 (5–10d)",
+      timeWindow: "00:05 - 00:10",
+      roleLabel: "Masalah Umum",
       referenceType: resolveSceneReferenceType(2, contentGoal, hasModelPhoto, productPhotoCount),
       visualPrompt: ensurePhotorealisticPrompt(
         `Vertical 9:16 aspect ratio, ${modelIdentityLock}candid B-roll of the same person pausing during a busy daily routine related to ${niche} and noticing a common mistake, natural indoor daylight, no talking head, no lip-sync`
       ),
-      voiceOverLine: `Banyak orang di topik ${niche} masih memakai cara lama yang makan waktu.`,
+      voiceOverLine: `Faktanya banyak pemula di topik ${niche} masih terjebak kebiasaan lama yang bikin tenaga habis tapi hasilnya lambat.${revisionTail}`,
       durationSec: 5,
     },
     {
       sceneIndex: 3,
-      roleLabel: "Isi / Demo 2 (10–15d)",
+      timeWindow: "00:10 - 00:15",
+      roleLabel: "Langkah 1",
       referenceType: resolveSceneReferenceType(3, contentGoal, hasModelPhoto, productPhotoCount),
       visualPrompt: ensurePhotorealisticPrompt(
         `Vertical 9:16 aspect ratio, natural over-the-shoulder B-roll showing hands demonstrating the first practical step for ${niche} at a sunlit wooden desk, no talking head, no lip-sync`
       ),
-      voiceOverLine: "Pertama, kenali titik masalah utamanya sebelum mulai.",
+      voiceOverLine: "Langkah pertama yang wajib kamu ubah adalah mengenali akar masalahnya dulu sebelum asal meniru trik yang lagi ramai.",
       durationSec: 5,
     },
     {
       sceneIndex: 4,
-      roleLabel: "Isi / Demo 3 (15–20d)",
+      timeWindow: "00:15 - 00:20",
+      roleLabel: "Langkah 2",
       referenceType: resolveSceneReferenceType(4, contentGoal, hasModelPhoto, productPhotoCount),
       visualPrompt: ensurePhotorealisticPrompt(
         `Vertical 9:16 aspect ratio, close-up candid B-roll of fingers tapping a smartphone and adjusting settings cleanly in real-world Indonesian room lighting, focused action without speaking to camera`
       ),
-      voiceOverLine: "Kedua, terapkan langkah ringkasnya langsung tanpa ribet.",
+      voiceOverLine: "Kedua, langsung terapkan satu pengaturan inti yang paling berpengaruh supaya proses harianmu jadi jauh lebih cepat dan ringan.",
       durationSec: 5,
     },
     {
       sceneIndex: 5,
-      roleLabel: "Isi / Demo 4 (20–25d)",
+      timeWindow: "00:20 - 00:25",
+      roleLabel: "Hasil Nyata",
       referenceType: resolveSceneReferenceType(5, contentGoal, hasModelPhoto, productPhotoCount),
       visualPrompt: ensurePhotorealisticPrompt(
         `Vertical 9:16 aspect ratio, candid B-roll showing clear visible improvement and smooth workflow results in daily Indonesian life, relaxed natural motion, no talking head, no lip-sync`
       ),
-      voiceOverLine: "Ketiga, lihat bukti perubahannya dalam hitungan detik agar lebih konsisten.",
+      voiceOverLine: "Kalau dilakukan konsisten seminggu saja, perubahan hasilnya langsung kelihatan jelas dan kerjaanmu terasa jauh lebih santai.",
       durationSec: 5,
     },
     {
       sceneIndex: 6,
-      roleLabel: "CTA (25–30d)",
+      timeWindow: "00:25 - 00:30",
+      roleLabel: "CTA",
       referenceType: resolveSceneReferenceType(6, contentGoal, hasModelPhoto, productPhotoCount),
       visualPrompt: ensurePhotorealisticPrompt(
         `Vertical 9:16 aspect ratio, ${modelIdentityLock}candid B-roll of the satisfied person smiling warmly and nodding convincingly while holding a smartphone or notebook by a sunlit window, mouth closed without talking to camera, no lip-sync`
       ),
-      voiceOverLine: script.cta,
+      voiceOverLine:
+        script.cta.trim() ||
+        "Simpan video ini sekarang biar nggak lupa, tekan follow, lalu tulis di komentar poin mana yang mau kamu coba!",
       durationSec: 5,
     },
   ];

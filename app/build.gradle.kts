@@ -92,6 +92,7 @@ dependencies {
 
     implementation(libs.androidx.documentfile)
     implementation(libs.androidx.work.runtime.ktx)
+    implementation(libs.androidx.security.crypto)
     implementation(libs.google.material)
     implementation(libs.okhttp)
     implementation(libs.kotlinx.coroutines.android)

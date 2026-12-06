@@ -69,7 +69,9 @@ data class KaryaFlowUiState(
     val canScheduleExactAlarms: Boolean = true,
     val webhookUrl: String = "",
     val scheduleSlots: List<ScheduleSlotStatus> = emptyList(),
-    val captionAutoCopied: Boolean = false
+    val captionAutoCopied: Boolean = false,
+    val metaAiLoginEmail: String = "",
+    val metaAiLoginPassword: String = ""
 )
 
 class KaryaFlowViewModel(
@@ -97,7 +99,9 @@ class KaryaFlowViewModel(
             scheduleAutoUploadEnabled = prefs.scheduleAutoUploadEnabled,
             canScheduleExactAlarms = scheduleManager.canScheduleExactAlarms(),
             webhookUrl = prefs.webhookUrl,
-            scheduleSlots = prefs.getAllSlotStatuses()
+            scheduleSlots = prefs.getAllSlotStatuses(),
+            metaAiLoginEmail = prefs.metaAiLoginEmail,
+            metaAiLoginPassword = prefs.metaAiLoginPassword
         )
     )
 
@@ -154,7 +158,9 @@ class KaryaFlowViewModel(
             canScheduleExactAlarms = local.canScheduleExactAlarms,
             webhookUrl = local.webhookUrl,
             scheduleSlots = local.scheduleSlots,
-            captionAutoCopied = local.captionAutoCopied
+            captionAutoCopied = local.captionAutoCopied,
+            metaAiLoginEmail = local.metaAiLoginEmail,
+            metaAiLoginPassword = local.metaAiLoginPassword
         )
     }.stateIn(
         scope = viewModelScope,
@@ -176,7 +182,9 @@ class KaryaFlowViewModel(
             scheduleAutoUploadEnabled = prefs.scheduleAutoUploadEnabled,
             canScheduleExactAlarms = scheduleManager.canScheduleExactAlarms(),
             webhookUrl = prefs.webhookUrl,
-            scheduleSlots = prefs.getAllSlotStatuses()
+            scheduleSlots = prefs.getAllSlotStatuses(),
+            metaAiLoginEmail = prefs.metaAiLoginEmail,
+            metaAiLoginPassword = prefs.metaAiLoginPassword
         )
     )
 
@@ -399,6 +407,43 @@ class KaryaFlowViewModel(
         }
     }
 
+    fun updateScriptScene(sceneIndex: Int, voiceOverLine: String, visualPrompt: String) {
+        val project = uiState.value.currentProject ?: return
+        val currentScript = uiState.value.script ?: return
+        if (currentScript.scenes.isEmpty()) return
+
+        val updatedScenes = currentScript.scenes.map { sc ->
+            if (sc.sceneIndex == sceneIndex) {
+                sc.copy(voiceOverLine = voiceOverLine, visualPrompt = visualPrompt)
+            } else {
+                sc
+            }
+        }
+        val updatedScript = currentScript.copy(
+            hook = updatedScenes.firstOrNull()?.voiceOverLine ?: currentScript.hook,
+            body = updatedScenes.drop(1).take(4).joinToString(" ") { it.voiceOverLine },
+            cta = updatedScenes.lastOrNull()?.voiceOverLine ?: currentScript.cta,
+            scenes = updatedScenes
+        )
+
+        viewModelScope.launch {
+            repository.updateScriptInProject(project, updatedScript)
+        }
+    }
+
+    fun copyPromptToClipboard(label: String, promptText: String) {
+        val copied = videoManager.copyToClipboard(promptText)
+        localControlState.update {
+            it.copy(
+                statusBanner = if (copied) {
+                    "$label berhasil disalin ke Clipboard HP!"
+                } else {
+                    "Gagal menyalin $label ke Clipboard."
+                }
+            )
+        }
+    }
+
     fun approveScript() {
         val project = uiState.value.currentProject ?: return
         val idea = uiState.value.selectedIdea ?: return
@@ -440,6 +485,36 @@ class KaryaFlowViewModel(
 
     fun setAutoPromptRunning(running: Boolean) {
         localControlState.update { it.copy(autoPromptRunning = running) }
+    }
+
+    fun saveMetaAiLoginCredentials(email: String, password: String) {
+        val trimmedEmail = email.trim()
+        if (trimmedEmail.isBlank() || password.isBlank()) {
+            localControlState.update {
+                it.copy(errorMessage = "Isi Email / Username dan Password terlebih dahulu sebelum menyimpan di HP.")
+            }
+            return
+        }
+        prefs.saveMetaAiLoginCredentials(trimmedEmail, password)
+        localControlState.update {
+            it.copy(
+                metaAiLoginEmail = trimmedEmail,
+                metaAiLoginPassword = password,
+                errorMessage = null,
+                statusBanner = "Akun Auto-Login Meta AI tersimpan terenkripsi secara lokal di HP. Siap auto-fill saat halaman login Meta / FB / IG muncul."
+            )
+        }
+    }
+
+    fun clearMetaAiLoginCredentials() {
+        prefs.clearMetaAiLoginCredentials()
+        localControlState.update {
+            it.copy(
+                metaAiLoginEmail = "",
+                metaAiLoginPassword = "",
+                statusBanner = "Data akun Auto-Login Meta AI dihapus dari penyimpanan lokal HP."
+            )
+        }
     }
 
     fun setModelPhotoUri(uri: String) {
@@ -885,7 +960,9 @@ class KaryaFlowViewModel(
         val canScheduleExactAlarms: Boolean = true,
         val webhookUrl: String = "",
         val scheduleSlots: List<ScheduleSlotStatus> = emptyList(),
-        val captionAutoCopied: Boolean = false
+        val captionAutoCopied: Boolean = false,
+        val metaAiLoginEmail: String = "",
+        val metaAiLoginPassword: String = ""
     )
 
     class Factory(

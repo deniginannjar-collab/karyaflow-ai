@@ -142,28 +142,94 @@ Konteks analisa sebelumnya: ${typeof insightContext === "string" && insightConte
 Balas HANYA dalam JSON array of objects:
 [{"id":"idea_1","title":"Judul singkat","hookAngle":"Hook 3 detik pertama","angleTag":"Problem-Agitate-Solve / Edukasi"}]`;
   } else if (action === "script") {
+    const modelDirective = hasModelPhoto
+      ? `Pada Scene 1, 2, dan 6, WAJIB sertakan di visualPrompt: "Keep the exact same face, hairstyle, skin tone, and character identity matching the attached Model reference photo".`
+      : `Gunakan deskripsi manusia Indonesia nyata yang natural & fotorealistik pada Scene 1, 2, dan 6.`;
+    const productDirective =
+      isSales && productPhotoCount > 0
+        ? `Pada Scene 3, 4, 5, dan 6, WAJIB sertakan di visualPrompt: "Keep the exact shape, color, texture, label, and packaging 100% identical to the attached real Product reference photo(s) without distortion".`
+        : "";
+
     const formulaDirective = isSales
       ? `MODE: KONTEN JUALAN (PRODUK & AFFILIATE).
 Produk: "${productName}" | Keunggulan/Promo: "${benefitPromo}" | Masalah: "${targetProblem}".
-WAJIB gunakan formula copywriting jualan berdurasi tepat 30 detik (6 Scene × 5 detik):
-- Scene 1 Hook Masalah (0-5 dtk)
-- Scene 2-5 Isi/Demonstrasi Produk (5-25 dtk)
-- Scene 6 CTA Keras (25-30 dtk): "Klik Keranjang Kuning / Hubungi WA Sekarang".`
+WAJIB gunakan formula copywriting jualan TEPAT 30 DETIK (6 Scene × 5 detik):
+- Scene 1 (00:00 - 00:05) Hook: Sentuh langsung masalah "${targetProblem}".
+- Scene 2 (00:05 - 00:10) Masalah & Solusi: Perkenalkan "${productName}".
+- Scene 3 (00:10 - 00:15) Demonstrasi Produk: Tunjukkan aksi/fitur nyata "${productName}".
+- Scene 4 (00:15 - 00:20) Bukti Nyata: Highlight keunggulan "${benefitPromo}".
+- Scene 5 (00:20 - 00:25) Hasil Harian: Nyaman dipakai sehari-hari.
+- Scene 6 (00:25 - 00:30) CTA: "Klik Keranjang Kuning sekarang atau chat WA di bio mumpung promo masih aktif!".`
       : `MODE: KONTEN BIASA (EDUKASI & VIRAL).
-WAJIB gunakan formula berdurasi tepat 30 detik (6 Scene × 5 detik):
-- Scene 1 Hook (0-5 dtk)
-- Scene 2-5 Isi/Demonstrasi (5-25 dtk)
-- Scene 6 CTA Follow & Komentar (25-30 dtk).`;
+WAJIB gunakan formula TEPAT 30 DETIK (6 Scene × 5 detik):
+- Scene 1 (00:00 - 00:05) Hook: Kalimat pembuka memancing rasa penasaran.
+- Scene 2 (00:05 - 00:10) Masalah Umum: Kebiasaan keliru di "${safeNiche}".
+- Scene 3 (00:10 - 00:15) Langkah 1: Penjelasan praktis pertama.
+- Scene 4 (00:15 - 00:20) Langkah 2: Detail teknik/fakta penting.
+- Scene 5 (00:20 - 00:25) Hasil Nyata: Dampak positif harian.
+- Scene 6 (00:25 - 00:30) CTA: Ajakan Follow, Simpan, dan Komentar.`;
 
-    prompt = `Kamu adalah Penulis Naskah + Editor Self-Critique AI untuk video pendek TEPAT 30 DETIK (6 Scene × 5 detik, rasio 9:16).
+    prompt = `Kamu adalah Penulis Naskah, Sutradara Visual, + Editor Self-Critique AI untuk video pendek TEPAT 30 DETIK (6 Scene × 5 detik, rasio 9:16).
 Niche: "${safeNiche}"
 Judul: "${idea?.title ?? ""}"
 Hook: "${idea?.hookAngle ?? ""}"
 ${formulaDirective}
+${modelDirective}
+${productDirective}
 Catatan revisi: ${revisionNote ? revisionNote : "Tidak ada."}
-Balas HANYA dalam JSON object:
-{"hook":"...","body":"...","cta":"...","selfCritiqueNote":"...","estimatedSeconds":30}`;
+
+ATURAN WAJIB SETIAP SCENE (1..6):
+1. Wajib hasilkan TEPAT 6 objek dalam array "scenes".
+2. "timeWindow": wajib tepat "00:00 - 00:05", "00:05 - 00:10", "00:10 - 00:15", "00:15 - 00:20", "00:20 - 00:25", "00:25 - 00:30".
+3. "voiceOverLine": WAJIB dialog / narasi Voice Over Bahasa Indonesia siap diucapkan pengisi suara (MINIMAL 10–15 kata per scene, DILARANG KOSONG atau hanya deskripsi aksi).
+4. "visualPrompt": WAJIB prompt sinematik Bahasa Inggris rasio 9:16 bergaya B-Roll (NO talking head, NO lip-sync) dimulai dengan "Vertical 9:16 aspect ratio" + "${PHOTOREALISTIC_KEYWORDS}".
+
+Balas HANYA dalam JSON object valid:
+{"hook":"...","body":"...","cta":"...","selfCritiqueNote":"...","estimatedSeconds":30,"scenes":[{"sceneIndex":1,"timeWindow":"00:00 - 00:05","roleLabel":"Hook","voiceOverLine":"Dialog VO Bahasa Indonesia minimal 10-15 kata...","visualPrompt":"Vertical 9:16 aspect ratio, ..., ${PHOTOREALISTIC_KEYWORDS}"}]}`;
   } else if (action === "production") {
+    if (Array.isArray(script?.scenes) && script.scenes.length === 6) {
+      const defaultTimes = [
+        "00:00 - 00:05",
+        "00:05 - 00:10",
+        "00:10 - 00:15",
+        "00:15 - 00:20",
+        "00:20 - 00:25",
+        "00:25 - 00:30",
+      ];
+      const defaultRoles = ["Hook", "Masalah & Solusi", "Demonstrasi", "Bukti Nyata", "Hasil Harian", "CTA"];
+      const hasProduct = isSales && productPhotoCount > 0;
+      const preserved = script.scenes.map((item: Record<string, unknown>, idx: number) => {
+        const sceneIndex = idx + 1;
+        let referenceType: "MODEL" | "PRODUCT" | "MODEL_AND_PRODUCT" | "" = "";
+        if (sceneIndex === 1 || sceneIndex === 2) {
+          referenceType = hasModelPhoto ? "MODEL" : "";
+        } else if (sceneIndex >= 3 && sceneIndex <= 5) {
+          referenceType = hasProduct ? "PRODUCT" : "";
+        } else if (sceneIndex === 6) {
+          if (hasModelPhoto && hasProduct) referenceType = "MODEL_AND_PRODUCT";
+          else if (hasModelPhoto) referenceType = "MODEL";
+          else if (hasProduct) referenceType = "PRODUCT";
+        }
+        return {
+          ...item,
+          sceneIndex,
+          timeWindow:
+            typeof item?.timeWindow === "string" && item.timeWindow.trim()
+              ? item.timeWindow.trim()
+              : defaultTimes[idx],
+          durationSec: 5,
+          roleLabel:
+            typeof item?.roleLabel === "string" && item.roleLabel.trim()
+              ? item.roleLabel.trim()
+              : defaultRoles[idx],
+          referenceType,
+          visualPrompt: ensurePhotorealisticPrompt(String(item?.visualPrompt ?? "")),
+        };
+      });
+      res.json({ data: preserved });
+      return;
+    }
+
     const modelDirective = hasModelPhoto
       ? `REFERENSI FOTO MODEL DIUNGGAH:
 - Pada Scene 1, Scene 2 (Hook), dan Scene 6 (CTA), WAJIB sertakan instruksi Bahasa Inggris: "Keep the exact same face, hairstyle, skin tone, and character identity matching the attached Model reference photo" agar wajah karakter konsisten 100%.`
@@ -178,19 +244,19 @@ Balas HANYA dalam JSON object:
 
     const visualDirective = isSales
       ? `MODE: KONTEN JUALAN (PRODUK & AFFILIATE) — WAJIB 6 SCENE × 5 DETIK = 30 DETIK UTUH.
-- Scene 1 (Hook 0-5d): orang mengalami masalah "${targetProblem}" dengan ekspresi kaget/kesal melihat HP.
-- Scene 2 (Isi/Demo 1 · 5-10d): karakter melihat dan memegang produk "${productName}".
-- Scene 3 (Isi/Demo 2 · 10-15d): close-up produk "${productName}" menonjolkan keunggulan "${benefitPromo}".
-- Scene 4 (Isi/Demo 3 · 15-20d): perbandingan nyata sebelum vs sesudah memakai "${productName}".
-- Scene 5 (Isi/Demo 4 · 20-25d): produk "${productName}" digunakan dalam aktivitas sehari-hari yang nyaman.
-- Scene 6 (CTA 25-30d): karakter yang sama tersenyum puas dan meyakinkan sambil memegang produk (tanpa bicara ke kamera).`
+- Scene 1 (00:00 - 00:05 · Hook): orang mengalami masalah "${targetProblem}" dengan ekspresi kaget/kesal melihat HP.
+- Scene 2 (00:05 - 00:10 · Masalah & Solusi): karakter melihat dan memegang produk "${productName}".
+- Scene 3 (00:10 - 00:15 · Demonstrasi Produk): close-up produk "${productName}" menonjolkan keunggulan "${benefitPromo}".
+- Scene 4 (00:15 - 00:20 · Bukti Nyata): perbandingan nyata sebelum vs sesudah memakai "${productName}".
+- Scene 5 (00:20 - 00:25 · Hasil Harian): produk "${productName}" digunakan dalam aktivitas sehari-hari yang nyaman.
+- Scene 6 (00:25 - 00:30 · CTA): karakter yang sama tersenyum puas dan meyakinkan sambil memegang produk (tanpa bicara ke kamera).`
       : `MODE: KONTEN BIASA (EDUKASI & VIRAL) — WAJIB 6 SCENE × 5 DETIK = 30 DETIK UTUH.
-- Scene 1 (Hook 0-5d): ekspresi kaget/penasaran melihat layar HP terkait "${safeNiche}".
-- Scene 2 (Isi/Demo 1 · 5-10d): karakter yang sama memperhatikan kondisi masalah di "${safeNiche}".
-- Scene 3 (Isi/Demo 2 · 10-15d): langkah praktis pertama dalam aktivitas nyata.
-- Scene 4 (Isi/Demo 3 · 15-20d): close-up detail proses/bukti nyata di dunia asli.
-- Scene 5 (Isi/Demo 4 · 20-25d): hasil perubahan positif yang terlihat jelas.
-- Scene 6 (CTA 25-30d): karakter yang sama tersenyum puas dan meyakinkan sambil memegang HP/catatan (tanpa bicara ke kamera).`;
+- Scene 1 (00:00 - 00:05 · Hook): ekspresi kaget/penasaran melihat layar HP terkait "${safeNiche}".
+- Scene 2 (00:05 - 00:10 · Masalah Umum): karakter yang sama memperhatikan kondisi masalah di "${safeNiche}".
+- Scene 3 (00:10 - 00:15 · Langkah 1): langkah praktis pertama dalam aktivitas nyata.
+- Scene 4 (00:15 - 00:20 · Langkah 2): close-up detail proses/bukti nyata di dunia asli.
+- Scene 5 (00:20 - 00:25 · Hasil Nyata): hasil perubahan positif yang terlihat jelas.
+- Scene 6 (00:25 - 00:30 · CTA): karakter yang sama tersenyum puas dan meyakinkan sambil memegang HP/catatan (tanpa bicara ke kamera).`;
 
     prompt = `Buat TEPAT 6 adegan video vertikal 9:16 (masing-masing 5 detik, total 30 detik utuh tanpa slow-motion/looping) untuk Meta AI berdasarkan naskah ini.
 Niche: "${safeNiche}", Judul: "${idea?.title ?? ""}", Hook: "${script?.hook ?? ""}", Body: "${script?.body ?? ""}", CTA: "${script?.cta ?? ""}".
@@ -199,12 +265,13 @@ ${modelDirective}
 ${productDirective}
 
 ATURAN WAJIB VISUAL PROMPT:
-1. JUMLAH & DURASI: Wajib tepat 6 scene (sceneIndex 1..6), masing-masing durationSec = 5. Scene 1 = Hook, Scene 2-5 = Isi/Demonstrasi, Scene 6 = CTA.
+1. JUMLAH & DURASI: Wajib tepat 6 scene (sceneIndex 1..6), masing-masing durationSec = 5.
 2. HINDARI LIP-SYNC KAKU (GAYA B-ROLL CINEMATIC): Audio memakai Voice Over TTS terpisah 30 detik, jadi karakter DILARANG berbicara langsung menghadap kamera (no talking head, no lip-sync). Arahkan karakter melakukan aksi nyata natural sesuai naskah.
-3. KATA KUNCI WAJIB: Setiap "visualPrompt" dalam Bahasa Inggris WAJIB dimulai dengan "Vertical 9:16 aspect ratio" dan WAJIB menyertakan persis kata kunci ini: "${PHOTOREALISTIC_KEYWORDS}".
+3. DIALOG VO WAJIB LENGKAP: Setiap "voiceOverLine" wajib minimal 10–15 kata Bahasa Indonesia siap diucapkan pengisi suara.
+4. KATA KUNCI WAJIB: Setiap "visualPrompt" dalam Bahasa Inggris WAJIB dimulai dengan "Vertical 9:16 aspect ratio" dan WAJIB menyertakan persis kata kunci ini: "${PHOTOREALISTIC_KEYWORDS}".
 
 Balas HANYA dalam JSON array (TEPAT 6 item):
-[{"sceneIndex":1,"roleLabel":"Hook (0-5d)","visualPrompt":"Vertical 9:16 aspect ratio, ..., ${PHOTOREALISTIC_KEYWORDS}","voiceOverLine":"Kalimat VO 5 detik Bahasa Indonesia","durationSec":5}]`;
+[{"sceneIndex":1,"timeWindow":"00:00 - 00:05","roleLabel":"Hook","visualPrompt":"Vertical 9:16 aspect ratio, ..., ${PHOTOREALISTIC_KEYWORDS}","voiceOverLine":"Kalimat ucapan VO 5 detik Bahasa Indonesia minimal 10-15 kata...","durationSec":5}]`;
   } else if (action === "captions") {
     const captionDirective = isSales
       ? `MODE: KONTEN JUALAN (PRODUK & AFFILIATE).
@@ -231,40 +298,81 @@ Balas HANYA dalam JSON array (TEPAT 1 item terbaik):
     });
     const text = (response.text ?? "").trim();
     const parsed = JSON.parse(text);
-    const defaultRoles = [
-      "Hook (0–5d)",
-      "Isi / Demo 1 (5–10d)",
-      "Isi / Demo 2 (10–15d)",
-      "Isi / Demo 3 (15–20d)",
-      "Isi / Demo 4 (20–25d)",
-      "CTA (25–30d)",
+    const defaultTimes = [
+      "00:00 - 00:05",
+      "00:05 - 00:10",
+      "00:10 - 00:15",
+      "00:15 - 00:20",
+      "00:20 - 00:25",
+      "00:25 - 00:30",
     ];
+    const defaultRoles = ["Hook", "Masalah & Solusi", "Demonstrasi", "Bukti Nyata", "Hasil Harian", "CTA"];
+    const resolveRefType = (sceneIndex: number): "MODEL" | "PRODUCT" | "MODEL_AND_PRODUCT" | "" => {
+      const hasProduct = isSales && productPhotoCount > 0;
+      if (sceneIndex === 1 || sceneIndex === 2) return hasModelPhoto ? "MODEL" : "";
+      if (sceneIndex >= 3 && sceneIndex <= 5) return hasProduct ? "PRODUCT" : "";
+      if (sceneIndex === 6) {
+        if (hasModelPhoto && hasProduct) return "MODEL_AND_PRODUCT";
+        if (hasModelPhoto) return "MODEL";
+        if (hasProduct) return "PRODUCT";
+      }
+      return "";
+    };
+
     let normalized = parsed;
     if (action === "script" && parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      normalized = { ...parsed, estimatedSeconds: 30 };
+      const rawScenes = Array.isArray(parsed.scenes) ? parsed.scenes.slice(0, 6) : [];
+      const normalizedScenes = rawScenes.map((item: Record<string, unknown>, idx: number) => {
+        const sceneIndex = idx + 1;
+        return {
+          sceneIndex,
+          timeWindow:
+            typeof item?.timeWindow === "string" && item.timeWindow.trim()
+              ? item.timeWindow.trim()
+              : defaultTimes[idx],
+          roleLabel:
+            typeof item?.roleLabel === "string" && item.roleLabel.trim()
+              ? item.roleLabel.trim()
+              : defaultRoles[idx],
+          voiceOverLine: String(item?.voiceOverLine ?? "").trim(),
+          visualPrompt: ensurePhotorealisticPrompt(String(item?.visualPrompt ?? "")),
+          durationSec: 5,
+          referenceType: resolveRefType(sceneIndex),
+        };
+      });
+      normalized = {
+        ...parsed,
+        hook:
+          typeof parsed.hook === "string" && parsed.hook.trim()
+            ? parsed.hook.trim()
+            : normalizedScenes[0]?.voiceOverLine ?? "",
+        body:
+          typeof parsed.body === "string" && parsed.body.trim()
+            ? parsed.body.trim()
+            : normalizedScenes.slice(1, 5).map((s: { voiceOverLine: string }) => s.voiceOverLine).join(" "),
+        cta:
+          typeof parsed.cta === "string" && parsed.cta.trim()
+            ? parsed.cta.trim()
+            : normalizedScenes[normalizedScenes.length - 1]?.voiceOverLine ?? "",
+        estimatedSeconds: 30,
+        scenes: normalizedScenes,
+      };
     } else if (action === "production" && Array.isArray(parsed)) {
       normalized = parsed.slice(0, 6).map((item, idx) => {
         const sceneIndex = idx + 1;
-        const hasProduct = isSales && productPhotoCount > 0;
-        let referenceType: "MODEL" | "PRODUCT" | "MODEL_AND_PRODUCT" | "" = "";
-        if (sceneIndex === 1 || sceneIndex === 2) {
-          referenceType = hasModelPhoto ? "MODEL" : "";
-        } else if (sceneIndex >= 3 && sceneIndex <= 5) {
-          referenceType = hasProduct ? "PRODUCT" : "";
-        } else if (sceneIndex === 6) {
-          if (hasModelPhoto && hasProduct) referenceType = "MODEL_AND_PRODUCT";
-          else if (hasModelPhoto) referenceType = "MODEL";
-          else if (hasProduct) referenceType = "PRODUCT";
-        }
         return {
           ...item,
           sceneIndex,
+          timeWindow:
+            typeof item?.timeWindow === "string" && item.timeWindow.trim()
+              ? item.timeWindow.trim()
+              : defaultTimes[idx],
           durationSec: 5,
           roleLabel:
             typeof item?.roleLabel === "string" && item.roleLabel.trim()
               ? item.roleLabel.trim()
               : defaultRoles[idx],
-          referenceType,
+          referenceType: resolveRefType(sceneIndex),
           visualPrompt: ensurePhotorealisticPrompt(String(item?.visualPrompt ?? "")),
         };
       });

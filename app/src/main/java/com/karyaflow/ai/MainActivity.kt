@@ -157,8 +157,10 @@ class MainActivity : ComponentActivity() {
                     onStartDailyCycle = viewModel::startDailyCycle,
                     onSelectWorkflowStep = viewModel::selectWorkflowStep,
                     onSelectIdea = viewModel::selectIdea,
+                    onUpdateScriptScene = viewModel::updateScriptScene,
                     onApproveScript = viewModel::approveScript,
                     onRegenerateScript = viewModel::regenerateScript,
+                    onCopyPromptText = viewModel::copyPromptToClipboard,
                     onSpeakVo = voiceOverPlayer::speak,
                     onStopVo = voiceOverPlayer::stop,
                     onShareSrt = viewModel::shareSrtSubtitle,
@@ -169,6 +171,8 @@ class MainActivity : ComponentActivity() {
                     onClearAllProductPhotos = viewModel::clearAllProductPhotos,
                     onToggleFullScreenMetaAi = viewModel::setMetaAiFullScreen,
                     onToggleAutoPrompt = viewModel::setAutoPromptRunning,
+                    onSaveMetaAiLoginCredentials = viewModel::saveMetaAiLoginCredentials,
+                    onClearMetaAiLoginCredentials = viewModel::clearMetaAiLoginCredentials,
                     onVideoReadyFromWebView = viewModel::handleMetaAiVideoReady,
                     onOpenManualWebViewFilePicker = { callback ->
                         pendingWebViewFileCallback?.onReceiveValue(null)

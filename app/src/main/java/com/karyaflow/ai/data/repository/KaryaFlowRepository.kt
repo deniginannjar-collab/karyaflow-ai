@@ -59,13 +59,17 @@ class KaryaFlowRepository(
         idea: VideoIdea,
         revisionNote: String? = null
     ): Result<ContentProjectEntity> {
+        val hasModel = !preferencesStore.modelPhotoUri.isNullOrBlank()
+        val productCount = preferencesStore.productPhotoUris.size
         val scriptResult = geminiService.generateAndPolishScript(
             niche = project.niche,
             contentGoal = preferencesStore.contentGoal,
             salesBrief = preferencesStore.getSalesBrief(),
             idea = idea,
             revisionNote = revisionNote,
-            useDemoMode = preferencesStore.isDemoMode
+            useDemoMode = preferencesStore.isDemoMode,
+            hasModelPhoto = hasModel,
+            productPhotoCount = productCount
         )
         return scriptResult.map { script ->
             val updated = project.copy(
@@ -78,6 +82,18 @@ class KaryaFlowRepository(
             projectDao.updateProject(updated)
             updated
         }
+    }
+
+    suspend fun updateScriptInProject(
+        project: ContentProjectEntity,
+        updatedScript: VideoScript
+    ): ContentProjectEntity {
+        val updated = project.copy(
+            scriptJson = JsonMapper.scriptToJson(updatedScript),
+            updatedAt = System.currentTimeMillis()
+        )
+        projectDao.updateProject(updated)
+        return updated
     }
 
     suspend fun approveScriptAndGenerateProduction(
@@ -96,7 +112,11 @@ class KaryaFlowRepository(
             productPhotoCount = preferencesStore.productPhotoUris.size
         )
         return prodResult.map { (scenes, srt) ->
-            val fullVo = "${script.hook}\n\n${script.body}\n\n${script.cta}"
+            val fullVo = if (scenes.isNotEmpty()) {
+                scenes.joinToString("\n\n") { it.voiceOverLine }
+            } else {
+                "${script.hook}\n\n${script.body}\n\n${script.cta}"
+            }
             val updated = project.copy(
                 isScriptApproved = true,
                 currentStep = 5,

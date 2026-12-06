@@ -33,7 +33,8 @@ data class VideoScript(
     val body: String,
     val cta: String,
     val selfCritiqueNote: String,
-    val estimatedSeconds: Int = 30
+    val estimatedSeconds: Int = 30,
+    val scenes: List<ScenePrompt> = emptyList()
 )
 
 data class ScenePrompt(
@@ -42,7 +43,8 @@ data class ScenePrompt(
     val voiceOverLine: String,
     val durationSec: Int = 5,
     val roleLabel: String = "",
-    val referenceType: String = ""
+    val referenceType: String = "",
+    val timeWindow: String = ""
 )
 
 data class DownloadedClip(

@@ -2,6 +2,7 @@ package com.karyaflow.ai.ui.components
 
 import android.net.Uri
 import android.webkit.ValueCallback
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -24,11 +26,16 @@ import androidx.compose.material.icons.filled.Alarm
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -37,6 +44,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -55,6 +63,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.documentfile.provider.DocumentFile
@@ -81,13 +91,17 @@ fun WorkspaceBottomPanel(
     isSpeakingVo: Boolean,
     onStartCycle: () -> Unit,
     onSelectIdea: (VideoIdea) -> Unit,
+    onUpdateScriptScene: (Int, String, String) -> Unit,
     onApproveScript: () -> Unit,
     onRegenerateScript: (String) -> Unit,
+    onCopyPromptText: (String, String) -> Unit,
     onSpeakVo: (String) -> Unit,
     onStopVo: () -> Unit,
     onShareSrt: () -> Unit,
     onToggleFullScreenMetaAi: (Boolean) -> Unit,
     onToggleAutoPrompt: (Boolean) -> Unit,
+    onSaveMetaAiLoginCredentials: (String, String) -> Unit,
+    onClearMetaAiLoginCredentials: () -> Unit,
     onVideoReadyFromWebView: (Int, String) -> Unit,
     onOpenManualWebViewFilePicker: (ValueCallback<Array<Uri>>) -> Unit,
     onToggleAutoDriveBackup: (Boolean) -> Unit,
@@ -133,6 +147,7 @@ fun WorkspaceBottomPanel(
                 WorkflowStep.NASKAH, WorkflowStep.CEK_NASKAH -> {
                     ScriptCheckWorkspaceSection(
                         state = state,
+                        onUpdateScriptScene = onUpdateScriptScene,
                         onApproveScript = onApproveScript,
                         onRegenerateScript = onRegenerateScript
                     )
@@ -142,11 +157,14 @@ fun WorkspaceBottomPanel(
                     ProductionWorkspaceSection(
                         state = state,
                         isSpeakingVo = isSpeakingVo,
+                        onCopyPromptText = onCopyPromptText,
                         onSpeakVo = onSpeakVo,
                         onStopVo = onStopVo,
                         onShareSrt = onShareSrt,
                         onToggleFullScreenMetaAi = onToggleFullScreenMetaAi,
                         onToggleAutoPrompt = onToggleAutoPrompt,
+                        onSaveMetaAiLoginCredentials = onSaveMetaAiLoginCredentials,
+                        onClearMetaAiLoginCredentials = onClearMetaAiLoginCredentials,
                         onVideoReadyFromWebView = onVideoReadyFromWebView,
                         onOpenManualWebViewFilePicker = onOpenManualWebViewFilePicker,
                         onToggleAutoDriveBackup = onToggleAutoDriveBackup,
@@ -333,6 +351,7 @@ private fun IdeasWorkspaceSection(
 @Composable
 private fun ScriptCheckWorkspaceSection(
     state: KaryaFlowUiState,
+    onUpdateScriptScene: (Int, String, String) -> Unit,
     onApproveScript: () -> Unit,
     onRegenerateScript: (String) -> Unit
 ) {
@@ -348,26 +367,149 @@ private fun ScriptCheckWorkspaceSection(
 
     var revisionNote by remember { mutableStateOf("") }
 
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = SoftLightGray,
-        border = BorderStroke(1.dp, SubtleBorder)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+    Text(
+        text = "Naskah Lengkap 6 Scene × 5 Detik = 30 Detik (Bisa Dibaca & Diedit Sebelum Setuju):",
+        fontSize = 12.sp,
+        fontWeight = FontWeight.Bold,
+        color = NavyPrimary
+    )
+
+    if (script.scenes.isNotEmpty()) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            script.scenes.forEach { scene ->
+                val timeLabel = scene.timeWindow.ifBlank {
+                    val startSec = (scene.sceneIndex - 1) * 5
+                    val endSec = scene.sceneIndex * 5
+                    String.format("00:%02d - 00:%02d", startSec, endSec)
+                }
+                val roleLabel = scene.roleLabel.ifBlank { "Adegan ${scene.sceneIndex}" }
+                val refLabel = when (scene.referenceType) {
+                    "MODEL" -> "Ref: Foto Model"
+                    "PRODUCT" -> "Ref: Foto Produk"
+                    "MODEL_AND_PRODUCT" -> "Ref: Model + Produk"
+                    else -> "B-Roll Realistis"
+                }
+                val wordCount = scene.voiceOverLine
+                    .trim()
+                    .split(Regex("\\s+"))
+                    .count { it.isNotBlank() }
+
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = SoftLightGray,
+                    border = BorderStroke(1.dp, SubtleBorder)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Scene ${scene.sceneIndex} ($timeLabel) — $roleLabel",
+                                modifier = Modifier.weight(1f),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = NavyPrimary
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = if (scene.referenceType.isNotBlank()) Color(0xFFDBEAFE) else GrayBadge
+                            ) {
+                                Text(
+                                    text = refLabel,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (scene.referenceType.isNotBlank()) NavyPrimary else MutedText
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Dialog / Narasi VO (Indonesia):",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = DarkText
+                            )
+                            Text(
+                                text = "$wordCount kata",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (wordCount >= 10) EmeraldSuccess else AmberGold
+                            )
+                        }
+
+                        OutlinedTextField(
+                            value = scene.voiceOverLine,
+                            onValueChange = { newVo ->
+                                onUpdateScriptScene(scene.sceneIndex, newVo, scene.visualPrompt)
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            minLines = 2,
+                            shape = RoundedCornerShape(10.dp),
+                            textStyle = androidx.compose.ui.text.TextStyle(
+                                fontSize = 12.sp,
+                                color = DarkText
+                            )
+                        )
+
+                        Text(
+                            text = "Prompt Visual Meta AI (Inggris):",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = DarkText
+                        )
+
+                        OutlinedTextField(
+                            value = scene.visualPrompt,
+                            onValueChange = { newPrompt ->
+                                onUpdateScriptScene(scene.sceneIndex, scene.voiceOverLine, newPrompt)
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            minLines = 3,
+                            shape = RoundedCornerShape(10.dp),
+                            textStyle = androidx.compose.ui.text.TextStyle(
+                                fontSize = 11.sp,
+                                color = DarkText
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    } else {
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = SoftLightGray,
+            border = BorderStroke(1.dp, SubtleBorder)
         ) {
-            Text(
-                text = "Durasi Target: 30 detik utuh (6 Scene × 5 detik · 9:16)",
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = NavyPrimary
-            )
-            ScriptBlock(label = "SCENE 1 · HOOK (0–5 dtk)", content = script.hook)
-            ScriptBlock(label = "SCENE 2–5 · ISI / DEMO (5–25 dtk)", content = script.body)
-            ScriptBlock(label = "SCENE 6 · CTA (25–30 dtk)", content = script.cta)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Durasi Target: 30 detik utuh (6 Scene × 5 detik · 9:16)",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = NavyPrimary
+                )
+                ScriptBlock(label = "SCENE 1 · HOOK (0–5 dtk)", content = script.hook)
+                ScriptBlock(label = "SCENE 2–5 · ISI / DEMO (5–25 dtk)", content = script.body)
+                ScriptBlock(label = "SCENE 6 · CTA (25–30 dtk)", content = script.cta)
+            }
         }
     }
 
@@ -449,11 +591,14 @@ private fun ScriptBlock(label: String, content: String) {
 private fun ProductionWorkspaceSection(
     state: KaryaFlowUiState,
     isSpeakingVo: Boolean,
+    onCopyPromptText: (String, String) -> Unit,
     onSpeakVo: (String) -> Unit,
     onStopVo: () -> Unit,
     onShareSrt: () -> Unit,
     onToggleFullScreenMetaAi: (Boolean) -> Unit,
     onToggleAutoPrompt: (Boolean) -> Unit,
+    onSaveMetaAiLoginCredentials: (String, String) -> Unit,
+    onClearMetaAiLoginCredentials: () -> Unit,
     onVideoReadyFromWebView: (Int, String) -> Unit,
     onOpenManualWebViewFilePicker: (ValueCallback<Array<Uri>>) -> Unit,
     onToggleAutoDriveBackup: (Boolean) -> Unit,
@@ -473,14 +618,44 @@ private fun ProductionWorkspaceSection(
     }
 
     Text(
-        text = "1. Prompt Adegan Visual (6 Scene × 5 Detik = 30 Detik, 9:16)",
+        text = "1. Daftar Prompt Siap Salin (6 Scene × 5 Detik = 30 Detik, 9:16)",
         fontSize = 13.sp,
         fontWeight = FontWeight.Bold,
         color = DarkText
     )
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    OutlinedButton(
+        onClick = {
+            val allText = state.scenes.joinToString("\n\n") { scene ->
+                val timeLabel = scene.timeWindow.ifBlank {
+                    String.format("00:%02d - 00:%02d", (scene.sceneIndex - 1) * 5, scene.sceneIndex * 5)
+                }
+                val roleText = if (scene.roleLabel.isNotBlank()) " — ${scene.roleLabel}" else ""
+                "Scene ${scene.sceneIndex} ($timeLabel)$roleText\n[VO]: ${scene.voiceOverLine}\n[Prompt Meta AI]: ${scene.visualPrompt}"
+            }
+            onCopyPromptText("Semua Prompt (6 Scene)", allText)
+        },
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp)
+    ) {
+        Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+        Spacer(modifier = Modifier.width(6.dp))
+        Text("Salin Semua Prompt (6 Scene)", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         state.scenes.forEach { scene ->
+            val timeLabel = scene.timeWindow.ifBlank {
+                String.format("00:%02d - 00:%02d", (scene.sceneIndex - 1) * 5, scene.sceneIndex * 5)
+            }
+            val roleText = if (scene.roleLabel.isNotBlank()) " — ${scene.roleLabel}" else ""
+            val refLabel = when (scene.referenceType) {
+                "MODEL" -> "Ref: Foto Model"
+                "PRODUCT" -> "Ref: Foto Produk Asli"
+                "MODEL_AND_PRODUCT" -> "Ref: Foto Model + Produk"
+                else -> "Photorealistic Otomatis"
+            }
+
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = SoftLightGray,
@@ -489,23 +664,17 @@ private fun ProductionWorkspaceSection(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    val roleText = if (scene.roleLabel.isNotBlank()) " • ${scene.roleLabel}" else ""
-                    val refLabel = when (scene.referenceType) {
-                        "MODEL" -> "Ref: Foto Model"
-                        "PRODUCT" -> "Ref: Foto Produk Asli"
-                        "MODEL_AND_PRODUCT" -> "Ref: Foto Model + Produk"
-                        else -> "Photorealistic Otomatis"
-                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Scene ${scene.sceneIndex}$roleText (${scene.durationSec}s)",
+                            text = "Scene ${scene.sceneIndex} ($timeLabel)$roleText",
+                            modifier = Modifier.weight(1f),
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             color = NavyPrimary
@@ -523,8 +692,35 @@ private fun ProductionWorkspaceSection(
                             )
                         }
                     }
-                    Text(text = scene.visualPrompt, fontSize = 12.sp, color = DarkText)
-                    Text(text = "VO: ${scene.voiceOverLine}", fontSize = 11.sp, color = MutedText)
+
+                    Text(
+                        text = "Dialog / Narasi VO: ${scene.voiceOverLine}",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = DarkText
+                    )
+
+                    Text(
+                        text = "Prompt Meta AI: ${scene.visualPrompt}",
+                        fontSize = 11.sp,
+                        color = MutedText
+                    )
+
+                    OutlinedButton(
+                        onClick = {
+                            onCopyPromptText("Prompt Scene ${scene.sceneIndex}", scene.visualPrompt)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                            horizontal = 10.dp,
+                            vertical = 6.dp
+                        )
+                    ) {
+                        Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Salin Prompt", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
         }
@@ -671,6 +867,13 @@ private fun ProductionWorkspaceSection(
         color = DarkText
     )
 
+    MetaAiAutoLoginCard(
+        savedEmail = state.metaAiLoginEmail,
+        savedPassword = state.metaAiLoginPassword,
+        onSaveCredentials = onSaveMetaAiLoginCredentials,
+        onClearCredentials = onClearMetaAiLoginCredentials
+    )
+
     MetaAiWebViewPanel(
         scenes = state.scenes,
         contentGoal = state.contentGoal,
@@ -678,10 +881,13 @@ private fun ProductionWorkspaceSection(
         isAutoPromptRunning = state.autoPromptRunning,
         modelPhotoUri = state.modelPhotoUri,
         productPhotoUris = state.productPhotoUris,
+        metaAiLoginEmail = state.metaAiLoginEmail,
+        metaAiLoginPassword = state.metaAiLoginPassword,
         onToggleFullScreen = onToggleFullScreenMetaAi,
         onToggleAutoPrompt = onToggleAutoPrompt,
         onVideoReady = onVideoReadyFromWebView,
-        onOpenManualFilePicker = onOpenManualWebViewFilePicker
+        onOpenManualFilePicker = onOpenManualWebViewFilePicker,
+        onCopyPromptText = onCopyPromptText
     )
 
     val readySceneClips = remember(state.downloadedClips, state.scannedLocalClips) {
@@ -754,6 +960,154 @@ private fun ProductionWorkspaceSection(
         shape = RoundedCornerShape(12.dp)
     ) {
         Text("Lanjut Cek Video (Titik Cek 2)", fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
+private fun MetaAiAutoLoginCard(
+    savedEmail: String,
+    savedPassword: String,
+    onSaveCredentials: (String, String) -> Unit,
+    onClearCredentials: () -> Unit
+) {
+    val hasSavedCreds = savedEmail.isNotBlank() && savedPassword.isNotBlank()
+    var expanded by remember { mutableStateOf(false) }
+    var emailInput by remember(savedEmail) { mutableStateOf(savedEmail) }
+    var passwordInput by remember(savedPassword) { mutableStateOf(savedPassword) }
+    var showPassword by remember { mutableStateOf(false) }
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = SoftLightGray,
+        border = BorderStroke(1.dp, if (hasSavedCreds) EmeraldSuccess else SubtleBorder)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded },
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Lock,
+                        contentDescription = null,
+                        tint = if (hasSavedCreds) EmeraldSuccess else NavyPrimary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Column {
+                        Text(
+                            text = "Pengaturan Auto-Login Meta AI",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = DarkText
+                        )
+                        Text(
+                            text = if (hasSavedCreds) {
+                                "Tersimpan lokal di HP (auto-fill saat halaman login muncul)"
+                            } else {
+                                "Opsional · Isi sekali agar form login Meta/FB/IG terisi otomatis"
+                            },
+                            fontSize = 10.sp,
+                            color = if (hasSavedCreds) EmeraldSuccess else MutedText
+                        )
+                    }
+                }
+                Icon(
+                    imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = if (expanded) "Tutup pengaturan" else "Buka pengaturan",
+                    tint = DarkText
+                )
+            }
+
+            AnimatedVisibility(visible = expanded) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Kredensial hanya disimpan terenkripsi di HP kamu (EncryptedSharedPreferences) dan tidak pernah disimpan di kode sumber atau server.",
+                        fontSize = 11.sp,
+                        color = MutedText
+                    )
+
+                    OutlinedTextField(
+                        value = emailInput,
+                        onValueChange = { emailInput = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Email / Username Instagram atau Facebook", fontSize = 11.sp) },
+                        placeholder = { Text("nama@email.com atau username_ig", fontSize = 11.sp) },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                        shape = RoundedCornerShape(10.dp)
+                    )
+
+                    OutlinedTextField(
+                        value = passwordInput,
+                        onValueChange = { passwordInput = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Password", fontSize = 11.sp) },
+                        placeholder = { Text("Masukkan password akun Meta/FB/IG", fontSize = 11.sp) },
+                        singleLine = true,
+                        visualTransformation = if (showPassword) {
+                            VisualTransformation.None
+                        } else {
+                            PasswordVisualTransformation()
+                        },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        trailingIcon = {
+                            IconButton(onClick = { showPassword = !showPassword }) {
+                                Icon(
+                                    imageVector = if (showPassword) {
+                                        Icons.Default.VisibilityOff
+                                    } else {
+                                        Icons.Default.Visibility
+                                    },
+                                    contentDescription = if (showPassword) "Sembunyikan password" else "Lihat password"
+                                )
+                            }
+                        },
+                        shape = RoundedCornerShape(10.dp)
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = { onSaveCredentials(emailInput, passwordInput) },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = NavyPrimary)
+                        ) {
+                            Text("Simpan di HP", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+
+                        if (hasSavedCreds) {
+                            OutlinedButton(
+                                onClick = {
+                                    emailInput = ""
+                                    passwordInput = ""
+                                    onClearCredentials()
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                            ) {
+                                Text("Hapus", fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

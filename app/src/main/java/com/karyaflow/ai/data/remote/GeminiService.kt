@@ -136,11 +136,21 @@ class GeminiService {
         salesBrief: SalesProductBrief,
         idea: VideoIdea,
         revisionNote: String?,
-        useDemoMode: Boolean
+        useDemoMode: Boolean,
+        hasModelPhoto: Boolean = false,
+        productPhotoCount: Int = 0
     ): Result<VideoScript> = withContext(Dispatchers.IO) {
         if (useDemoMode || !hasApiKey) {
             return@withContext Result.success(
-                demoScript(niche, contentGoal, salesBrief, idea, revisionNote)
+                demoScript(
+                    niche = niche,
+                    contentGoal = contentGoal,
+                    salesBrief = salesBrief,
+                    idea = idea,
+                    revisionNote = revisionNote,
+                    hasModelPhoto = hasModelPhoto,
+                    productPhotoCount = productPhotoCount
+                )
             )
         }
 
@@ -150,6 +160,18 @@ class GeminiService {
             "Catatan revisi pengguna yang WAJIB diterapkan: $revisionNote"
         }
 
+        val modelDirective = if (hasModelPhoto) {
+            "Pada Scene 1, 2, dan 6, WAJIB sertakan di visualPrompt: \"Keep the exact same face, hairstyle, skin tone, and character identity matching the attached Model reference photo\"."
+        } else {
+            "Gunakan deskripsi manusia Indonesia nyata yang natural & fotorealistik pada Scene 1, 2, dan 6."
+        }
+
+        val productDirective = if (contentGoal == ContentGoal.SALES_AFFILIATE && productPhotoCount > 0) {
+            "Pada Scene 3, 4, 5, dan 6, WAJIB sertakan di visualPrompt: \"Keep the exact shape, color, texture, label, and packaging 100% identical to the attached real Product reference photo(s) without distortion\"."
+        } else {
+            ""
+        }
+
         val formulaInstruction = if (contentGoal == ContentGoal.SALES_AFFILIATE) {
             val product = salesBrief.productName.ifBlank { "Produk Unggulan ($niche)" }
             val benefit = salesBrief.mainBenefitPromo.ifBlank { "Promo spesial & bergaransi" }
@@ -157,39 +179,59 @@ class GeminiService {
             """
                 MODE: KONTEN JUALAN (PRODUK & AFFILIATE).
                 Produk/Jasa: "$product" | Keunggulan/Promo: "$benefit" | Target Masalah: "$problem".
-                WAJIB gunakan formula copywriting jualan berdurasi tepat 30 detik (6 Scene × 5 detik):
-                - Hook Masalah (Scene 1 · 0-5 dtk): Sentuh langsung masalah "$problem".
-                - Isi / Demonstrasi (Scene 2-5 · 5-25 dtk): 4 poin ringkas solusi "$product" + bukti/keunggulan "$benefit".
-                - CTA Keras (Scene 6 · 25-30 dtk): Ajakan aksi tegas seperti "Klik Keranjang Kuning sekarang atau hubungi WA mumpung promo masih aktif!".
+                WAJIB gunakan formula copywriting jualan TEPAT 30 DETIK (6 Scene × 5 detik):
+                - Scene 1 (00:00 - 00:05) Hook: Sentuh langsung masalah "$problem" agar penonton berhenti scroll.
+                - Scene 2 (00:05 - 00:10) Masalah & Solusi: Perkenalkan "$product" sebagai solusi cepat.
+                - Scene 3 (00:10 - 00:15) Demonstrasi Produk: Tunjukkan fitur/aksi nyata "$product".
+                - Scene 4 (00:15 - 00:20) Bukti Nyata: Highlight keunggulan "$benefit" & perbandingan sebelum-sesudah.
+                - Scene 5 (00:20 - 00:25) Hasil Harian: Nyaman dipakai sehari-hari tanpa ribet.
+                - Scene 6 (00:25 - 00:30) CTA: Ajakan aksi tegas ("Klik Keranjang Kuning sekarang atau chat WA di bio mumpung promo masih aktif!").
             """.trimIndent()
         } else {
             """
                 MODE: KONTEN BIASA (EDUKASI & VIRAL).
-                WAJIB gunakan formula berdurasi tepat 30 detik (6 Scene × 5 detik):
-                - Hook (Scene 1 · 0-5 dtk): Kalimat pembuka memancing rasa penasaran.
-                - Isi / Demonstrasi (Scene 2-5 · 5-25 dtk): 4 langkah/fakta ringkas yang padat dan mudah dipahami.
-                - CTA (Scene 6 · 25-30 dtk): Ajakan Follow, Simpan, dan Komentar untuk menaikkan engagement.
+                WAJIB gunakan formula TEPAT 30 DETIK (6 Scene × 5 detik):
+                - Scene 1 (00:00 - 00:05) Hook: Kalimat pembuka memancing rasa penasaran tinggi.
+                - Scene 2 (00:05 - 00:10) Masalah Umum: Kesalahan/kebiasaan yang sering dialami audiens "$niche".
+                - Scene 3 (00:10 - 00:15) Langkah 1: Penjelasan praktis pertama yang langsung bisa dicoba.
+                - Scene 4 (00:15 - 00:20) Langkah 2: Detail teknik/fakta penting agar hasilnya maksimal.
+                - Scene 5 (00:20 - 00:25) Hasil Nyata: Dampak positif yang langsung terasa dalam aktivitas harian.
+                - Scene 6 (00:25 - 00:30) CTA: Ajakan Follow, Simpan, dan tulis komentar untuk menaikkan interaksi.
             """.trimIndent()
         }
 
         val prompt = """
-            Kamu adalah Penulis Naskah + Editor Self-Critique AI untuk video pendek TEPAT 30 DETIK (6 Scene × 5 detik, rasio 9:16).
+            Kamu adalah Penulis Naskah, Sutradara Visual, + Editor Self-Critique AI untuk video pendek TEPAT 30 DETIK (6 Scene × 5 detik, rasio 9:16).
             Niche: "$niche"
             Judul Ide: "${idea.title}"
             Hook Angle: "${idea.hookAngle}"
             $formulaInstruction
             $noteSection
+            $modelDirective
+            $productDirective
 
-            Langkah 1: Tulis naskah berbahasa Indonesia natural, padat, dan pas dibacakan Voice Over selama ~30 detik (~65-75 kata total).
-            Langkah 2: Periksa sendiri naskah tersebut agar sesuai ritme 6 adegan × 5 detik, dan tulis ringkasan pemeriksaan diri AI di field "selfCritiqueNote".
+            ATURAN WAJIB SETIAP SCENE (1 sampai 6):
+            1. Wajib hasilkan TEPAT 6 objek dalam array "scenes" (sceneIndex 1..6).
+            2. "timeWindow": wajib tepat "00:00 - 00:05", "00:05 - 00:10", "00:10 - 00:15", "00:15 - 00:20", "00:20 - 00:25", "00:25 - 00:30".
+            3. "voiceOverLine": WAJIB berisi kalimat dialog / narasi Voice Over Bahasa Indonesia yang natural, hidup, dan siap diucapkan pengisi suara (MINIMAL 10–15 kata per scene, DILARANG KOSONG atau hanya deskripsi aksi kamera).
+            4. "visualPrompt": WAJIB prompt sinematik Bahasa Inggris rasio 9:16 bergaya B-Roll realistis (NO talking head, NO lip-sync) dimulai dengan "Vertical 9:16 aspect ratio" dan menyertakan persis kalimat: "$PHOTOREALISTIC_KEYWORDS".
 
             Balas HANYA dalam JSON object valid:
             {
-              "hook": "...",
-              "body": "...",
-              "cta": "...",
-              "selfCritiqueNote": "...",
-              "estimatedSeconds": 30
+              "hook": "Ringkasan dialog Scene 1",
+              "body": "Gabungan dialog Scene 2-5",
+              "cta": "Ringkasan dialog Scene 6",
+              "selfCritiqueNote": "Ringkasan pemeriksaan mandiri AI terhadap ritme 6 scene × 5 detik & kejelasan dialog VO",
+              "estimatedSeconds": 30,
+              "scenes": [
+                {
+                  "sceneIndex": 1,
+                  "timeWindow": "00:00 - 00:05",
+                  "roleLabel": "Hook",
+                  "voiceOverLine": "Kalimat ucapan VO Bahasa Indonesia minimal 10-15 kata...",
+                  "visualPrompt": "Vertical 9:16 aspect ratio, ..., $PHOTOREALISTIC_KEYWORDS"
+                }
+              ]
             }
         """.trimIndent()
 
@@ -197,14 +239,66 @@ class GeminiService {
             val raw = callGeminiJson(prompt)
             val cleaned = extractJsonObject(raw)
             val obj = JSONObject(cleaned)
+            val fallbackScript = demoScript(
+                niche = niche,
+                contentGoal = contentGoal,
+                salesBrief = salesBrief,
+                idea = idea,
+                revisionNote = revisionNote,
+                hasModelPhoto = hasModelPhoto,
+                productPhotoCount = productPhotoCount
+            )
+            val arr = obj.optJSONArray("scenes")
+            val parsedScenes = buildList {
+                if (arr != null) {
+                    for (i in 0 until minOf(arr.length(), 6)) {
+                        val sObj = arr.getJSONObject(i)
+                        val idx = i + 1
+                        val fb = fallbackScript.scenes[i]
+                        val vo = sObj.optString("voiceOverLine").trim()
+                        val vp = sObj.optString("visualPrompt").trim()
+                        add(
+                            ScenePrompt(
+                                sceneIndex = idx,
+                                timeWindow = sObj.optString("timeWindow").ifBlank { fb.timeWindow },
+                                roleLabel = sObj.optString("roleLabel").ifBlank { fb.roleLabel },
+                                voiceOverLine = if (vo.split(Regex("\\s+")).size >= 6) vo else fb.voiceOverLine,
+                                visualPrompt = if (vp.isNotBlank()) ensurePhotorealisticPrompt(vp) else fb.visualPrompt,
+                                durationSec = 5,
+                                referenceType = resolveSceneReferenceType(idx, contentGoal, hasModelPhoto, productPhotoCount)
+                            )
+                        )
+                    }
+                }
+            }
+            val finalScenes = if (parsedScenes.size == 6) {
+                parsedScenes
+            } else {
+                (parsedScenes + fallbackScript.scenes.drop(parsedScenes.size)).take(6)
+            }
+            val hookText = obj.optString("hook").ifBlank { finalScenes.first().voiceOverLine }
+            val bodyText = obj.optString("body").ifBlank {
+                finalScenes.drop(1).take(4).joinToString(" ") { it.voiceOverLine }
+            }
+            val ctaText = obj.optString("cta").ifBlank { finalScenes.last().voiceOverLine }
             VideoScript(
-                hook = obj.optString("hook"),
-                body = obj.optString("body"),
-                cta = obj.optString("cta"),
-                selfCritiqueNote = obj.optString("selfCritiqueNote"),
-                estimatedSeconds = 30
+                hook = hookText,
+                body = bodyText,
+                cta = ctaText,
+                selfCritiqueNote = obj.optString("selfCritiqueNote").ifBlank { fallbackScript.selfCritiqueNote },
+                estimatedSeconds = 30,
+                scenes = finalScenes
             )
         }
+    }
+
+    private fun defaultTimeWindow(sceneIndex: Int): String = when (sceneIndex) {
+        1 -> "00:00 - 00:05"
+        2 -> "00:05 - 00:10"
+        3 -> "00:10 - 00:15"
+        4 -> "00:15 - 00:20"
+        5 -> "00:20 - 00:25"
+        else -> "00:25 - 00:30"
     }
 
     private fun resolveSceneReferenceType(
@@ -237,6 +331,25 @@ class GeminiService {
         hasModelPhoto: Boolean = false,
         productPhotoCount: Int = 0
     ): Result<Pair<List<ScenePrompt>, String>> = withContext(Dispatchers.IO) {
+        if (script.scenes.size == 6) {
+            val preserved = script.scenes.mapIndexed { idx, scene ->
+                val sceneNum = idx + 1
+                scene.copy(
+                    sceneIndex = sceneNum,
+                    timeWindow = scene.timeWindow.ifBlank { defaultTimeWindow(sceneNum) },
+                    durationSec = 5,
+                    visualPrompt = ensurePhotorealisticPrompt(scene.visualPrompt),
+                    referenceType = resolveSceneReferenceType(
+                        sceneIndex = sceneNum,
+                        contentGoal = contentGoal,
+                        hasModelPhoto = hasModelPhoto,
+                        productPhotoCount = productPhotoCount
+                    )
+                )
+            }
+            return@withContext Result.success(preserved to buildSrt(preserved))
+        }
+
         if (useDemoMode || !hasApiKey) {
             val scenes = demoScenes(
                 niche = niche,
@@ -279,22 +392,22 @@ class GeminiService {
             val problem = salesBrief.targetProblem.ifBlank { "daily user frustration" }
             """
                 MODE: KONTEN JUALAN (PRODUK & AFFILIATE) — WAJIB 6 SCENE × 5 DETIK = 30 DETIK UTUH.
-                - Scene 1 (Hook 0-5s): Orang mengalami masalah ($problem) dengan ekspresi kaget/kesal melihat HP atau situasi nyata.
-                - Scene 2 (Isi/Demo 1 · 5-10s): Karakter melihat dan mulai memegang produk/jasa ($product) secara natural.
-                - Scene 3 (Isi/Demo 2 · 10-15s): Close-up nyata produk "$product" yang langsung menunjukkan keunggulan ($benefit).
-                - Scene 4 (Isi/Demo 3 · 15-20s): Detail hasil nyata / perbandingan sebelum vs sesudah memakai $product di lingkungan sehari-hari.
-                - Scene 5 (Isi/Demo 4 · 20-25s): Produk $product digunakan dengan mulus dalam aktivitas harian dengan pencahayaan alami.
-                - Scene 6 (CTA 25-30s): Karakter yang sama tersenyum puas sambil memegang/menggunakan $product dengan meyakinkan (tanpa bicara ke kamera).
+                - Scene 1 (00:00 - 00:05 · Hook): Orang mengalami masalah ($problem) dengan ekspresi kaget/kesal melihat HP atau situasi nyata.
+                - Scene 2 (00:05 - 00:10 · Masalah & Solusi): Karakter melihat dan mulai memegang produk/jasa ($product) secara natural.
+                - Scene 3 (00:10 - 00:15 · Demonstrasi Produk): Close-up nyata produk "$product" yang langsung menunjukkan keunggulan ($benefit).
+                - Scene 4 (00:15 - 00:20 · Bukti Nyata): Detail hasil nyata / perbandingan sebelum vs sesudah memakai $product di lingkungan sehari-hari.
+                - Scene 5 (00:20 - 00:25 · Hasil Harian): Produk $product digunakan dengan mulus dalam aktivitas harian dengan pencahayaan alami.
+                - Scene 6 (00:25 - 00:30 · CTA): Karakter yang sama tersenyum puas sambil memegang/menggunakan $product dengan meyakinkan (tanpa bicara ke kamera).
             """.trimIndent()
         } else {
             """
                 MODE: KONTEN BIASA (EDUKASI & VIRAL) — WAJIB 6 SCENE × 5 DETIK = 30 DETIK UTUH.
-                - Scene 1 (Hook 0-5s): Ekspresi kaget/penasaran alami melihat layar HP terkait topik "$niche".
-                - Scene 2 (Isi/Demo 1 · 5-10s): Karakter yang sama berinteraksi atau memperhatikan kondisi masalah di topik "$niche".
-                - Scene 3 (Isi/Demo 2 · 10-15s): Langkah praktis pertama dalam aktivitas nyata (tanpa talking head).
-                - Scene 4 (Isi/Demo 3 · 15-20s): Close-up detail proses/bukti nyata yang relevan dengan isi naskah.
-                - Scene 5 (Isi/Demo 4 · 20-25s): Hasil perubahan positif yang langsung terlihat di aktivitas harian.
-                - Scene 6 (CTA 25-30s): Karakter yang sama tersenyum puas dan mengangguk meyakinkan sambil memegang HP/catatan (tanpa bicara ke kamera).
+                - Scene 1 (00:00 - 00:05 · Hook): Ekspresi kaget/penasaran alami melihat layar HP terkait topik "$niche".
+                - Scene 2 (00:05 - 00:10 · Masalah Umum): Karakter yang sama berinteraksi atau memperhatikan kondisi masalah di topik "$niche".
+                - Scene 3 (00:10 - 00:15 · Langkah 1): Langkah praktis pertama dalam aktivitas nyata (tanpa talking head).
+                - Scene 4 (00:15 - 00:20 · Langkah 2): Close-up detail proses/bukti nyata yang relevan dengan isi naskah.
+                - Scene 5 (00:20 - 00:25 · Hasil Nyata): Hasil perubahan positif yang langsung terlihat di aktivitas harian.
+                - Scene 6 (00:25 - 00:30 · CTA): Karakter yang sama tersenyum puas dan mengangguk meyakinkan sambil memegang HP/catatan (tanpa bicara ke kamera).
             """.trimIndent()
         }
 
@@ -310,17 +423,19 @@ class GeminiService {
             $productDirective
 
             ATURAN WAJIB:
-            1. JUMLAH & DURASI: Wajib menghasilkan TEPAT 6 scene (sceneIndex 1..6), masing-masing durationSec = 5 (total 30 detik tanpa slow-motion atau looping). Scene 1 = Hook, Scene 2-5 = Isi/Demonstrasi, Scene 6 = CTA.
+            1. JUMLAH & DURASI: Wajib menghasilkan TEPAT 6 scene (sceneIndex 1..6), masing-masing durationSec = 5 (total 30 detik tanpa slow-motion atau looping).
             2. HINDARI LIP-SYNC KAKU (GAYA B-ROLL CINEMATIC): Audio memakai Voice Over TTS terpisah 30 detik, jadi karakter DILARANG berbicara langsung menghadap kamera (no talking head, no lip-sync, mouth closed or natural reactions only).
-            3. KATA KUNCI WAJIB: Setiap "visualPrompt" dalam Bahasa Inggris WAJIB dimulai dengan "Vertical 9:16 aspect ratio" dan WAJIB menyertakan persis kalimat kata kunci ini: "$PHOTOREALISTIC_KEYWORDS".
+            3. DIALOG VO WAJIB LENGKAP: Setiap "voiceOverLine" wajib minimal 10–15 kata Bahasa Indonesia yang siap diucapkan pengisi suara.
+            4. KATA KUNCI WAJIB: Setiap "visualPrompt" dalam Bahasa Inggris WAJIB dimulai dengan "Vertical 9:16 aspect ratio" dan WAJIB menyertakan persis kalimat kata kunci ini: "$PHOTOREALISTIC_KEYWORDS".
 
             Balas HANYA dalam JSON array valid (TEPAT 6 item):
             [
               {
                 "sceneIndex": 1,
-                "roleLabel": "Hook (0-5d)",
+                "timeWindow": "00:00 - 00:05",
+                "roleLabel": "Hook",
                 "visualPrompt": "Vertical 9:16 aspect ratio, ..., $PHOTOREALISTIC_KEYWORDS",
-                "voiceOverLine": "Kalimat VO 5 detik Bahasa Indonesia ...",
+                "voiceOverLine": "Kalimat ucapan VO 5 detik Bahasa Indonesia minimal 10-15 kata...",
                 "durationSec": 5
               }
             ]
@@ -330,25 +445,29 @@ class GeminiService {
             val raw = callGeminiJson(prompt)
             val cleaned = extractJsonArray(raw)
             val arr = JSONArray(cleaned)
-            val defaultRoles = listOf(
-                "Hook (0–5d)",
-                "Isi / Demo 1 (5–10d)",
-                "Isi / Demo 2 (10–15d)",
-                "Isi / Demo 3 (15–20d)",
-                "Isi / Demo 4 (20–25d)",
-                "CTA (25–30d)"
+            val fallback = demoScenes(
+                niche = niche,
+                contentGoal = contentGoal,
+                salesBrief = salesBrief,
+                idea = idea,
+                script = script,
+                hasModelPhoto = hasModelPhoto,
+                productPhotoCount = productPhotoCount
             )
             val parsed = buildList {
                 for (i in 0 until minOf(arr.length(), 6)) {
                     val obj = arr.getJSONObject(i)
                     val sceneNum = i + 1
+                    val fb = fallback[i]
+                    val vo = obj.optString("voiceOverLine").trim()
                     add(
                         ScenePrompt(
                             sceneIndex = sceneNum,
-                            visualPrompt = ensurePhotorealisticPrompt(obj.optString("visualPrompt")),
-                            voiceOverLine = obj.optString("voiceOverLine"),
+                            timeWindow = obj.optString("timeWindow").ifBlank { defaultTimeWindow(sceneNum) },
+                            visualPrompt = ensurePhotorealisticPrompt(obj.optString("visualPrompt").ifBlank { fb.visualPrompt }),
+                            voiceOverLine = if (vo.split(Regex("\\s+")).size >= 6) vo else fb.voiceOverLine,
                             durationSec = 5,
-                            roleLabel = obj.optString("roleLabel").ifBlank { defaultRoles[i] },
+                            roleLabel = obj.optString("roleLabel").ifBlank { fb.roleLabel },
                             referenceType = resolveSceneReferenceType(
                                 sceneIndex = sceneNum,
                                 contentGoal = contentGoal,
@@ -359,15 +478,6 @@ class GeminiService {
                     )
                 }
             }
-            val fallback = demoScenes(
-                niche = niche,
-                contentGoal = contentGoal,
-                salesBrief = salesBrief,
-                idea = idea,
-                script = script,
-                hasModelPhoto = hasModelPhoto,
-                productPhotoCount = productPhotoCount
-            )
             val scenes = if (parsed.size == 6) {
                 parsed
             } else {
@@ -564,28 +674,53 @@ class GeminiService {
         contentGoal: ContentGoal,
         salesBrief: SalesProductBrief,
         idea: VideoIdea,
-        revisionNote: String?
+        revisionNote: String?,
+        hasModelPhoto: Boolean = false,
+        productPhotoCount: Int = 0
     ): VideoScript {
-        val revisionTail = if (!revisionNote.isNullOrBlank()) " [Revisi diterapkan: $revisionNote]" else ""
+        val revisionTail = if (!revisionNote.isNullOrBlank()) " (${revisionNote.trim()})" else ""
+        val draftHook: String
+        val draftCta: String
+        val critique: String
+
         if (contentGoal == ContentGoal.SALES_AFFILIATE) {
             val product = salesBrief.productName.ifBlank { "Produk Unggulan $niche" }
-            val benefit = salesBrief.mainBenefitPromo.ifBlank { "proses cepat, praktis, dan bergaransi resmi" }
             val problem = salesBrief.targetProblem.ifBlank { "masalah harian yang bikin boros waktu" }
-            return VideoScript(
-                hook = idea.hookAngle,
-                body = "Kalau kamu sering mengalami $problem, stop pakai cara lama. Pakai $product—solusi praktis dengan $benefit. Cara pakainya simpel, hasilnya langsung kelihatan rapi, hemat waktu, dan terasa bedanya sejak hari pertama.$revisionTail",
-                cta = "Klik Keranjang Kuning sekarang atau chat WA di bio mumpung promo masih aktif!",
-                selfCritiqueNote = "AI Copywriter: Naskah dipadatkan tepat 30 detik (6 Scene × 5 detik: Scene 1 Hook, Scene 2–5 Isi/Demo $product, Scene 6 CTA Keras).",
-                estimatedSeconds = 30
-            )
+            draftHook = "${idea.hookAngle} Kalau kamu sering kesal gara-gara $problem, tonton video singkat ini sampai selesai."
+            draftCta = "Jangan tunggu stoknya habis lagi, klik Keranjang Kuning sekarang atau chat admin lewat bio mumpung promo aktif!"
+            critique = "AI Copywriter: Naskah lengkap 6 Scene × 5 detik = 30 detik dengan dialog VO 11–16 kata per adegan & prompt visual Meta AI fotorealistik ($product)."
+        } else {
+            draftHook = "${idea.hookAngle} Banyak orang belum sadar kalau kebiasaan kecil di topik $niche ini sering bikin rugi."
+            draftCta = "Yuk simpan video ini biar gampang dipraktekin nanti, follow akun ini, dan tulis pengalamanmu di kolom komentar!"
+            critique = "AI Editor: Naskah lengkap 6 Scene × 5 detik = 30 detik; setiap adegan memiliki dialog VO natural 11–16 kata dan prompt B-Roll sinematik."
         }
 
-        return VideoScript(
-            hook = idea.hookAngle,
-            body = "Banyak orang di topik $niche masih memakai cara lama yang makan waktu. Pertama, kenali titik masalah utamanya. Kedua, terapkan langkah ringkasnya langsung. Ketiga, lihat bukti perubahannya dalam hitungan detik agar hasil lebih konsisten.$revisionTail",
-            cta = "Follow dan simpan video ini, lalu tulis pendapatmu di komentar!",
-            selfCritiqueNote = "AI Editor: Ritme naskah dikunci tepat 30 detik untuk 6 Scene × 5 detik (Scene 1 Hook, Scene 2–5 Isi/Demo, Scene 6 CTA).",
+        val placeholderScript = VideoScript(
+            hook = draftHook,
+            body = "",
+            cta = draftCta,
+            selfCritiqueNote = critique,
             estimatedSeconds = 30
+        )
+
+        val scenes = demoScenes(
+            niche = niche,
+            contentGoal = contentGoal,
+            salesBrief = salesBrief,
+            idea = idea,
+            script = placeholderScript,
+            hasModelPhoto = hasModelPhoto,
+            productPhotoCount = productPhotoCount,
+            revisionTail = revisionTail
+        )
+
+        return VideoScript(
+            hook = scenes.first().voiceOverLine,
+            body = scenes.drop(1).take(4).joinToString(" ") { it.voiceOverLine },
+            cta = scenes.last().voiceOverLine,
+            selfCritiqueNote = critique,
+            estimatedSeconds = 30,
+            scenes = scenes
         )
     }
 
@@ -596,7 +731,8 @@ class GeminiService {
         idea: VideoIdea,
         script: VideoScript,
         hasModelPhoto: Boolean = false,
-        productPhotoCount: Int = 0
+        productPhotoCount: Int = 0,
+        revisionTail: String = ""
     ): List<ScenePrompt> {
         val hasProduct = contentGoal == ContentGoal.SALES_AFFILIATE && productPhotoCount > 0
         val modelIdentityLock = if (hasModelPhoto) {
@@ -611,68 +747,83 @@ class GeminiService {
         }
 
         if (contentGoal == ContentGoal.SALES_AFFILIATE) {
-            val product = salesBrief.productName.ifBlank { "featured consumer product" }
-            val benefit = salesBrief.mainBenefitPromo.ifBlank { "fast guaranteed result" }
-            val problem = salesBrief.targetProblem.ifBlank { "daily issue with a device at home" }
+            val productId = salesBrief.productName.ifBlank { "Produk Unggulan $niche" }
+            val benefitId = salesBrief.mainBenefitPromo.ifBlank { "proses cepat, praktis, dan bergaransi resmi" }
+            val problemId = salesBrief.targetProblem.ifBlank { "masalah harian yang bikin boros waktu" }
+
+            val productEn = salesBrief.productName.ifBlank { "featured consumer product" }
+            val benefitEn = salesBrief.mainBenefitPromo.ifBlank { "fast guaranteed result" }
+            val problemEn = salesBrief.targetProblem.ifBlank { "daily frustration at home" }
+
             return listOf(
                 ScenePrompt(
                     sceneIndex = 1,
-                    roleLabel = "Hook (0–5d)",
+                    timeWindow = "00:00 - 00:05",
+                    roleLabel = "Hook",
                     referenceType = resolveSceneReferenceType(1, contentGoal, hasModelPhoto, productPhotoCount),
                     visualPrompt = ensurePhotorealisticPrompt(
-                        "Vertical 9:16 aspect ratio, ${modelIdentityLock}candid B-roll action of a person looking at a smartphone screen with a surprised and frustrated expression while experiencing problem: $problem, not speaking to camera, no talking head, no lip-sync"
+                        "Vertical 9:16 aspect ratio, ${modelIdentityLock}candid B-roll action of a person looking at a smartphone screen with a surprised and frustrated expression while experiencing problem: $problemEn, not speaking to camera, no talking head, no lip-sync"
                     ),
-                    voiceOverLine = script.hook,
+                    voiceOverLine = script.hook.ifBlank {
+                        "Masih sering pusing gara-gara $problemId tiap hari? Coba deh lihat cara paling gampang buat beresin masalah ini."
+                    },
                     durationSec = 5
                 ),
                 ScenePrompt(
                     sceneIndex = 2,
-                    roleLabel = "Isi / Demo 1 (5–10d)",
+                    timeWindow = "00:05 - 00:10",
+                    roleLabel = "Masalah & Solusi",
                     referenceType = resolveSceneReferenceType(2, contentGoal, hasModelPhoto, productPhotoCount),
                     visualPrompt = ensurePhotorealisticPrompt(
-                        "Vertical 9:16 aspect ratio, ${modelIdentityLock}candid B-roll of the same person picking up and inspecting $product naturally indoors, not speaking to camera, no talking head, no lip-sync"
+                        "Vertical 9:16 aspect ratio, ${modelIdentityLock}candid B-roll of the same person picking up and inspecting $productEn naturally indoors, not speaking to camera, no talking head, no lip-sync"
                     ),
-                    voiceOverLine = "Stop pakai cara lama—saatnya beralih ke $product.",
+                    voiceOverLine = "Stop buang tenaga pakai cara lama yang ribet, sekarang kamu bisa langsung andalkan $productId setiap hari.$revisionTail",
                     durationSec = 5
                 ),
                 ScenePrompt(
                     sceneIndex = 3,
-                    roleLabel = "Isi / Demo 2 (10–15d)",
+                    timeWindow = "00:10 - 00:15",
+                    roleLabel = "Demonstrasi Produk",
                     referenceType = resolveSceneReferenceType(3, contentGoal, hasModelPhoto, productPhotoCount),
                     visualPrompt = ensurePhotorealisticPrompt(
-                        "Vertical 9:16 aspect ratio, ${productLock}candid close-up B-roll demonstrating key feature of $product highlighting $benefit during real everyday use, focused hands in motion, no talking head, no lip-sync"
+                        "Vertical 9:16 aspect ratio, ${productLock}candid close-up B-roll demonstrating key feature of $productEn highlighting $benefitEn during real everyday use, focused hands in motion, no talking head, no lip-sync"
                     ),
-                    voiceOverLine = "Keunggulan utamanya: $benefit.",
+                    voiceOverLine = "Yang bikin banyak orang langsung suka karena punya keunggulan nyata yaitu $benefitId tanpa harus keluar biaya besar.",
                     durationSec = 5
                 ),
                 ScenePrompt(
                     sceneIndex = 4,
-                    roleLabel = "Isi / Demo 3 (15–20d)",
+                    timeWindow = "00:15 - 00:20",
+                    roleLabel = "Bukti Nyata",
                     referenceType = resolveSceneReferenceType(4, contentGoal, hasModelPhoto, productPhotoCount),
                     visualPrompt = ensurePhotorealisticPrompt(
-                        "Vertical 9:16 aspect ratio, ${productLock}natural before-and-after B-roll comparison showing $product solving $problem smoothly and cleanly on a sunlit table, person focused on task without speaking to camera"
+                        "Vertical 9:16 aspect ratio, ${productLock}natural before-and-after B-roll comparison showing $productEn solving $problemEn smoothly and cleanly on a sunlit table, person focused on task without speaking to camera"
                     ),
-                    voiceOverLine = "Cara pakainya simpel dan hasilnya langsung kelihatan rapi.",
+                    voiceOverLine = "Coba lihat perbedaannya sebelum dan sesudah dipakai, cara pakainya super simpel dan hasilnya langsung kelihatan rapi banget.",
                     durationSec = 5
                 ),
                 ScenePrompt(
                     sceneIndex = 5,
-                    roleLabel = "Isi / Demo 4 (20–25d)",
+                    timeWindow = "00:20 - 00:25",
+                    roleLabel = "Hasil Harian",
                     referenceType = resolveSceneReferenceType(5, contentGoal, hasModelPhoto, productPhotoCount),
                     visualPrompt = ensurePhotorealisticPrompt(
-                        "Vertical 9:16 aspect ratio, ${productLock}everyday candid B-roll showing comfortable stress-free daily use of $product at home, warm natural window daylight, no talking head, no lip-sync"
+                        "Vertical 9:16 aspect ratio, ${productLock}everyday candid B-roll showing comfortable stress-free daily use of $productEn at home, warm natural window daylight, no talking head, no lip-sync"
                     ),
-                    voiceOverLine = "Hemat waktu, praktis, dan langsung terasa bedanya sejak hari pertama.",
+                    voiceOverLine = "Aktivitas harian jadi jauh lebih hemat waktu, lebih tenang, dan kualitasnya beneran terasa sejak pemakaian hari pertama.",
                     durationSec = 5
                 ),
                 ScenePrompt(
                     sceneIndex = 6,
-                    roleLabel = "CTA (25–30d)",
+                    timeWindow = "00:25 - 00:30",
+                    roleLabel = "CTA",
                     referenceType = resolveSceneReferenceType(6, contentGoal, hasModelPhoto, productPhotoCount),
                     visualPrompt = ensurePhotorealisticPrompt(
-                        "Vertical 9:16 aspect ratio, ${modelIdentityLock}${productLock}candid lifestyle B-roll of the satisfied character smiling warmly and convincingly while holding $product comfortably by a window, mouth closed without talking to camera, no lip-sync"
+                        "Vertical 9:16 aspect ratio, ${modelIdentityLock}${productLock}candid lifestyle B-roll of the satisfied character smiling warmly and convincingly while holding $productEn comfortably by a window, mouth closed without talking to camera, no lip-sync"
                     ),
-                    voiceOverLine = script.cta,
+                    voiceOverLine = script.cta.ifBlank {
+                        "Mumpung promo hari ini masih aktif dan stoknya aman, buruan klik Keranjang Kuning atau hubungi link bio sekarang!"
+                    },
                     durationSec = 5
                 )
             )
@@ -681,62 +832,72 @@ class GeminiService {
         return listOf(
             ScenePrompt(
                 sceneIndex = 1,
-                roleLabel = "Hook (0–5d)",
+                timeWindow = "00:00 - 00:05",
+                roleLabel = "Hook",
                 referenceType = resolveSceneReferenceType(1, contentGoal, hasModelPhoto, productPhotoCount),
                 visualPrompt = ensurePhotorealisticPrompt(
                     "Vertical 9:16 aspect ratio, ${modelIdentityLock}candid B-roll of a person reacting with genuine surprise while looking down at a glowing smartphone screen on a wooden desk in an Indonesian home, not talking to camera, no talking head, no lip-sync, topic: ${idea.title}"
                 ),
-                voiceOverLine = script.hook,
+                voiceOverLine = script.hook.ifBlank {
+                    "Pernah nggak kamu merasa hasil di topik $niche masih mentok padahal sudah coba macam-macam cara setiap hari?"
+                },
                 durationSec = 5
             ),
             ScenePrompt(
                 sceneIndex = 2,
-                roleLabel = "Isi / Demo 1 (5–10d)",
+                timeWindow = "00:05 - 00:10",
+                roleLabel = "Masalah Umum",
                 referenceType = resolveSceneReferenceType(2, contentGoal, hasModelPhoto, productPhotoCount),
                 visualPrompt = ensurePhotorealisticPrompt(
                     "Vertical 9:16 aspect ratio, ${modelIdentityLock}candid B-roll of the same person pausing during a busy daily routine related to $niche and noticing a common mistake, natural indoor daylight, no talking head, no lip-sync"
                 ),
-                voiceOverLine = "Banyak orang di topik $niche masih memakai cara lama yang makan waktu.",
+                voiceOverLine = "Faktanya banyak pemula di topik $niche masih terjebak kebiasaan lama yang bikin tenaga habis tapi hasilnya lambat.$revisionTail",
                 durationSec = 5
             ),
             ScenePrompt(
                 sceneIndex = 3,
-                roleLabel = "Isi / Demo 2 (10–15d)",
+                timeWindow = "00:10 - 00:15",
+                roleLabel = "Langkah 1",
                 referenceType = resolveSceneReferenceType(3, contentGoal, hasModelPhoto, productPhotoCount),
                 visualPrompt = ensurePhotorealisticPrompt(
                     "Vertical 9:16 aspect ratio, natural over-the-shoulder B-roll showing hands demonstrating the first practical step for $niche at a sunlit wooden desk, no talking head, no lip-sync"
                 ),
-                voiceOverLine = "Pertama, kenali titik masalah utamanya sebelum mulai.",
+                voiceOverLine = "Langkah pertama yang wajib kamu ubah adalah mengenali akar masalahnya dulu sebelum asal meniru trik yang lagi ramai.",
                 durationSec = 5
             ),
             ScenePrompt(
                 sceneIndex = 4,
-                roleLabel = "Isi / Demo 3 (15–20d)",
+                timeWindow = "00:15 - 00:20",
+                roleLabel = "Langkah 2",
                 referenceType = resolveSceneReferenceType(4, contentGoal, hasModelPhoto, productPhotoCount),
                 visualPrompt = ensurePhotorealisticPrompt(
                     "Vertical 9:16 aspect ratio, close-up candid B-roll of fingers tapping a smartphone and adjusting settings cleanly in real-world Indonesian room lighting, focused action without speaking to camera"
                 ),
-                voiceOverLine = "Kedua, terapkan langkah ringkasnya langsung tanpa ribet.",
+                voiceOverLine = "Kedua, langsung terapkan satu pengaturan inti yang paling berpengaruh supaya proses harianmu jadi jauh lebih cepat dan ringan.",
                 durationSec = 5
             ),
             ScenePrompt(
                 sceneIndex = 5,
-                roleLabel = "Isi / Demo 4 (20–25d)",
+                timeWindow = "00:20 - 00:25",
+                roleLabel = "Hasil Nyata",
                 referenceType = resolveSceneReferenceType(5, contentGoal, hasModelPhoto, productPhotoCount),
                 visualPrompt = ensurePhotorealisticPrompt(
                     "Vertical 9:16 aspect ratio, candid B-roll showing clear visible improvement and smooth workflow results in daily Indonesian life, relaxed natural motion, no talking head, no lip-sync"
                 ),
-                voiceOverLine = "Ketiga, lihat bukti perubahannya dalam hitungan detik agar lebih konsisten.",
+                voiceOverLine = "Kalau dilakukan konsisten seminggu saja, perubahan hasilnya langsung kelihatan jelas dan kerjaanmu terasa jauh lebih santai.",
                 durationSec = 5
             ),
             ScenePrompt(
                 sceneIndex = 6,
-                roleLabel = "CTA (25–30d)",
+                timeWindow = "00:25 - 00:30",
+                roleLabel = "CTA",
                 referenceType = resolveSceneReferenceType(6, contentGoal, hasModelPhoto, productPhotoCount),
                 visualPrompt = ensurePhotorealisticPrompt(
                     "Vertical 9:16 aspect ratio, ${modelIdentityLock}candid B-roll of the satisfied person smiling warmly and nodding convincingly while holding a smartphone or notebook by a sunlit window, mouth closed without talking to camera, no lip-sync"
                 ),
-                voiceOverLine = script.cta,
+                voiceOverLine = script.cta.ifBlank {
+                    "Simpan video ini sekarang biar nggak lupa, tekan follow, lalu tulis di komentar poin mana yang mau kamu coba!"
+                },
                 durationSec = 5
             )
         )

@@ -3,12 +3,17 @@ import {
   AlarmClock,
   BellRing,
   Check,
+  ChevronDown,
+  ChevronUp,
   Code2,
   Copy,
   Download,
   ExternalLink,
+  Eye,
+  EyeOff,
   FolderCheck,
   Image as ImageIcon,
+  Lock,
   Maximize2,
   Package,
   Play,
@@ -39,6 +44,7 @@ import {
   buildDemoScenes,
   buildDemoScript,
   buildSrtFromScenes,
+  defaultTimeWindow,
   ensurePhotorealisticPrompt,
 } from "./data/demoStudioData";
 
@@ -160,6 +166,24 @@ function loadInitialRefPhotos(): { modelPhoto: RefPhotoItem | null; productPhoto
   return { modelPhoto: null, productPhotos: [] };
 }
 
+const META_LOGIN_STORAGE_KEY = "karyaflow_meta_local_creds_v1";
+
+function loadInitialMetaLogin(): { email: string; password: string } {
+  try {
+    const raw = localStorage.getItem(META_LOGIN_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as { email?: string; password?: string };
+      return {
+        email: typeof parsed.email === "string" ? parsed.email : "",
+        password: typeof parsed.password === "string" ? parsed.password : "",
+      };
+    }
+  } catch {
+    // Ignore malformed local storage
+  }
+  return { email: "", password: "" };
+}
+
 function resizeImageToDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -194,6 +218,7 @@ function resizeImageToDataUrl(file: File): Promise<string> {
 
 export default function App() {
   const initialRefs = useMemo(() => loadInitialRefPhotos(), []);
+  const initialMetaLogin = useMemo(() => loadInitialMetaLogin(), []);
   const [viewMode, setViewMode] = useState<"studio" | "android">("studio");
   const [state, setState] = useState<StudioState>(loadInitialState);
   const [revisionNote, setRevisionNote] = useState("");
@@ -203,7 +228,15 @@ export default function App() {
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [isFullScreenMeta, setIsFullScreenMeta] = useState(false);
+  const [activeMetaScene, setActiveMetaScene] = useState(1);
+  const [metaProgress, setMetaProgress] = useState(0);
   const [autoRunning, setAutoRunning] = useState(false);
+  const [isAutoLoginExpanded, setIsAutoLoginExpanded] = useState(false);
+  const [metaLoginEmail, setMetaLoginEmail] = useState(initialMetaLogin.email);
+  const [metaLoginPassword, setMetaLoginPassword] = useState(initialMetaLogin.password);
+  const [metaEmailInput, setMetaEmailInput] = useState(initialMetaLogin.email);
+  const [metaPasswordInput, setMetaPasswordInput] = useState(initialMetaLogin.password);
+  const [showMetaPassword, setShowMetaPassword] = useState(false);
   const [isMergingFinal, setIsMergingFinal] = useState(false);
   const [captionAutoCopied, setCaptionAutoCopied] = useState(false);
   const [triggeringSlotNum, setTriggeringSlotNum] = useState<number | null>(null);
@@ -319,6 +352,10 @@ export default function App() {
 
       if (state.autoSelectBestIdea && ideas.length > 0) {
         const bestIdea = ideas[0];
+        const referenceSummary = {
+          hasModelPhoto: modelPhoto !== null,
+          productPhotoCount: state.contentGoal === "sales_affiliate" ? productPhotos.length : 0,
+        };
         setStatusMsg("5 ide siap. Auto-Pilih Ide memilih Ide #1 dalam 1 detik...");
         setLoadingMsg("Auto-Pilih Ide: memilih Ide #1 (skor viral tertinggi)...");
         await new Promise((r) => setTimeout(r, 1000));
@@ -331,8 +368,17 @@ export default function App() {
             contentGoal: state.contentGoal,
             salesBrief: state.salesBrief,
             idea: bestIdea,
+            referenceSummary,
           },
-          () => buildDemoScript(effectiveNiche, bestIdea, undefined, state.contentGoal, state.salesBrief)
+          () =>
+            buildDemoScript(
+              effectiveNiche,
+              bestIdea,
+              undefined,
+              state.contentGoal,
+              state.salesBrief,
+              referenceSummary
+            )
         );
         setState((prev) => ({
           ...prev,
@@ -357,6 +403,10 @@ export default function App() {
     setIsLoading(true);
     setLoadingMsg("Menulis naskah 30 detik (6 Scene × 5 detik) lalu diperiksa mandiri oleh AI...");
     setState((prev) => ({ ...prev, selectedIdea: idea, activeStep: 3 }));
+    const referenceSummary = {
+      hasModelPhoto: modelPhoto !== null,
+      productPhotoCount: state.contentGoal === "sales_affiliate" ? productPhotos.length : 0,
+    };
     try {
       const script = await callStudioApi<VideoScript>(
         {
@@ -366,8 +416,17 @@ export default function App() {
           salesBrief: state.salesBrief,
           idea,
           revisionNote: customNote,
+          referenceSummary,
         },
-        () => buildDemoScript(effectiveNiche, idea, customNote, state.contentGoal, state.salesBrief)
+        () =>
+          buildDemoScript(
+            effectiveNiche,
+            idea,
+            customNote,
+            state.contentGoal,
+            state.salesBrief,
+            referenceSummary
+          )
       );
       setState((prev) => ({
         ...prev,
@@ -383,6 +442,34 @@ export default function App() {
     }
   }
 
+  function handleUpdateScriptScene(
+    sceneIndex: number,
+    field: "voiceOverLine" | "visualPrompt",
+    value: string
+  ) {
+    setState((prev) => {
+      if (!prev.script || !prev.script.scenes || prev.script.scenes.length === 0) {
+        return prev;
+      }
+      const updatedScenes = prev.script.scenes.map((sc) =>
+        sc.sceneIndex === sceneIndex ? { ...sc, [field]: value } : sc
+      );
+      return {
+        ...prev,
+        script: {
+          ...prev.script,
+          hook: updatedScenes[0]?.voiceOverLine ?? prev.script.hook,
+          body: updatedScenes
+            .slice(1, 5)
+            .map((s) => s.voiceOverLine)
+            .join(" "),
+          cta: updatedScenes[updatedScenes.length - 1]?.voiceOverLine ?? prev.script.cta,
+          scenes: updatedScenes,
+        },
+      };
+    });
+  }
+
   async function handleApproveScript() {
     if (!state.selectedIdea || !state.script) return;
     setErrorMsg(null);
@@ -394,33 +481,41 @@ export default function App() {
       productPhotoCount: state.contentGoal === "sales_affiliate" ? productPhotos.length : 0,
     };
     try {
-      const rawScenes = await callStudioApi<ScenePrompt[]>(
-        {
-          action: "production",
-          niche: effectiveNiche,
-          contentGoal: state.contentGoal,
-          salesBrief: state.salesBrief,
-          idea: state.selectedIdea,
-          script: state.script,
-          referenceSummary,
-        },
-        () =>
-          buildDemoScenes(
-            effectiveNiche,
-            state.selectedIdea!,
-            state.script!,
-            state.contentGoal,
-            state.salesBrief,
-            referenceSummary
-          )
-      );
-      const scenes = rawScenes.map((sc) => ({
+      const hasEditedSixScenes =
+        Array.isArray(state.script.scenes) && state.script.scenes.length === 6;
+
+      const rawScenes = hasEditedSixScenes
+        ? state.script.scenes!
+        : await callStudioApi<ScenePrompt[]>(
+            {
+              action: "production",
+              niche: effectiveNiche,
+              contentGoal: state.contentGoal,
+              salesBrief: state.salesBrief,
+              idea: state.selectedIdea,
+              script: state.script,
+              referenceSummary,
+            },
+            () =>
+              buildDemoScenes(
+                effectiveNiche,
+                state.selectedIdea!,
+                state.script!,
+                state.contentGoal,
+                state.salesBrief,
+                referenceSummary
+              )
+          );
+      const scenes = rawScenes.map((sc, idx) => ({
         ...sc,
+        sceneIndex: idx + 1,
+        timeWindow: sc.timeWindow || defaultTimeWindow(idx + 1),
         durationSec: 5,
         visualPrompt: ensurePhotorealisticPrompt(sc.visualPrompt),
       }));
       const srtContent = buildSrtFromScenes(scenes);
       setSelectedClipScene(1);
+      setActiveMetaScene(1);
       setState((prev) => ({
         ...prev,
         scenes,
@@ -444,7 +539,10 @@ export default function App() {
       setIsSpeaking(false);
       return;
     }
-    const text = `${state.script.hook}. ${state.script.body}. ${state.script.cta}`;
+    const text =
+      state.scenes.length > 0
+        ? state.scenes.map((s) => s.voiceOverLine).join(". ")
+        : `${state.script.hook}. ${state.script.body}. ${state.script.cta}`;
     const utterance = new SpeechSynthesisUtterance(text);
     utterance.lang = "id-ID";
     utterance.onend = () => setIsSpeaking(false);
@@ -576,6 +674,42 @@ export default function App() {
         }.`
       );
     }, 900);
+  }
+
+  function handleSaveMetaLoginLocal(e: React.FormEvent) {
+    e.preventDefault();
+    const trimmedEmail = metaEmailInput.trim();
+    if (!trimmedEmail || !metaPasswordInput) {
+      setErrorMsg("Isi Email / Username dan Password terlebih dahulu sebelum menyimpan di HP.");
+      return;
+    }
+    setErrorMsg(null);
+    setMetaLoginEmail(trimmedEmail);
+    setMetaLoginPassword(metaPasswordInput);
+    try {
+      localStorage.setItem(
+        META_LOGIN_STORAGE_KEY,
+        JSON.stringify({ email: trimmedEmail, password: metaPasswordInput })
+      );
+    } catch {
+      // Ignore storage quota issues
+    }
+    setStatusMsg(
+      "Akun Auto-Login Meta AI tersimpan lokal di perangkat. Saat halaman login Meta / FB / IG muncul di WebView, form akan terisi otomatis."
+    );
+  }
+
+  function handleClearMetaLoginLocal() {
+    setMetaLoginEmail("");
+    setMetaLoginPassword("");
+    setMetaEmailInput("");
+    setMetaPasswordInput("");
+    try {
+      localStorage.removeItem(META_LOGIN_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+    setStatusMsg("Data akun Auto-Login Meta AI dihapus dari penyimpanan lokal.");
   }
 
   function copyCaptionSafely(text: string): Promise<boolean> {
@@ -1449,23 +1583,111 @@ export default function App() {
                       </p>
                     ) : (
                       <div className="space-y-3">
-                        <div className="space-y-2.5 rounded-xl border border-[#E5E7EB] bg-[#F9FAFB] p-3.5 text-xs">
-                          <div className="font-bold text-[#0A2558] tabular-nums">
-                            Durasi Target: {state.script.estimatedSeconds} detik utuh · 6 Scene × 5 detik (9:16)
-                          </div>
-                          <div>
-                            <div className="font-bold text-[#6B7280]">SCENE 1 · HOOK (0–5 dtk)</div>
-                            <p className="mt-0.5 text-sm text-[#111827]">{state.script.hook}</p>
-                          </div>
-                          <div>
-                            <div className="font-bold text-[#6B7280]">SCENE 2–5 · ISI / DEMO (5–25 dtk)</div>
-                            <p className="mt-0.5 text-sm text-[#111827]">{state.script.body}</p>
-                          </div>
-                          <div>
-                            <div className="font-bold text-[#6B7280]">SCENE 6 · CTA (25–30 dtk)</div>
-                            <p className="mt-0.5 text-sm text-[#111827]">{state.script.cta}</p>
-                          </div>
+                        <div className="text-xs font-bold text-[#0A2558] tabular-nums">
+                          Naskah Lengkap 6 Scene × 5 Detik = {state.script.estimatedSeconds} Detik (Bisa Dibaca & Diedit)
                         </div>
+
+                        {state.script.scenes && state.script.scenes.length > 0 ? (
+                          <div className="space-y-2.5">
+                            {state.script.scenes.map((sc) => {
+                              const timeLabel = sc.timeWindow || defaultTimeWindow(sc.sceneIndex);
+                              const wordCount = sc.voiceOverLine
+                                .trim()
+                                .split(/\s+/)
+                                .filter(Boolean).length;
+                              const refLabel =
+                                sc.referenceType === "MODEL"
+                                  ? "Ref: Foto Model"
+                                  : sc.referenceType === "PRODUCT"
+                                  ? "Ref: Foto Produk"
+                                  : sc.referenceType === "MODEL_AND_PRODUCT"
+                                  ? "Ref: Model + Produk"
+                                  : "B-Roll Realistis";
+
+                              return (
+                                <div
+                                  key={sc.sceneIndex}
+                                  className="space-y-2 rounded-xl border border-[#E5E7EB] bg-[#F9FAFB] p-3 text-xs"
+                                >
+                                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                    <span className="font-bold text-[#0A2558] tabular-nums">
+                                      Scene {sc.sceneIndex} ({timeLabel}) — {sc.roleLabel || `Adegan ${sc.sceneIndex}`}
+                                    </span>
+                                    <span
+                                      className={`rounded-md px-1.5 py-0.5 text-[10px] font-semibold ${
+                                        sc.referenceType
+                                          ? "bg-[#DBEAFE] text-[#0A2558]"
+                                          : "bg-[#E5E7EB] text-[#4B5563]"
+                                      }`}
+                                    >
+                                      {refLabel}
+                                    </span>
+                                  </div>
+
+                                  <div>
+                                    <div className="mb-1 flex items-center justify-between">
+                                      <span className="text-[11px] font-bold text-[#111827]">
+                                        Dialog / Narasi VO (Indonesia)
+                                      </span>
+                                      <span
+                                        className={`text-[10px] font-bold tabular-nums ${
+                                          wordCount >= 10 ? "text-[#059669]" : "text-[#D97706]"
+                                        }`}
+                                      >
+                                        {wordCount} kata
+                                      </span>
+                                    </div>
+                                    <textarea
+                                      rows={2}
+                                      value={sc.voiceOverLine}
+                                      onChange={(e) =>
+                                        handleUpdateScriptScene(
+                                          sc.sceneIndex,
+                                          "voiceOverLine",
+                                          e.target.value
+                                        )
+                                      }
+                                      className="w-full rounded-lg border border-[#D1D5DB] bg-white px-2.5 py-1.5 text-xs text-[#111827] focus:border-[#0A2558] focus:outline-none"
+                                    />
+                                  </div>
+
+                                  <div>
+                                    <label className="mb-1 block text-[11px] font-bold text-[#111827]">
+                                      Prompt Visual Meta AI (Inggris)
+                                    </label>
+                                    <textarea
+                                      rows={3}
+                                      value={sc.visualPrompt}
+                                      onChange={(e) =>
+                                        handleUpdateScriptScene(
+                                          sc.sceneIndex,
+                                          "visualPrompt",
+                                          e.target.value
+                                        )
+                                      }
+                                      className="w-full rounded-lg border border-[#D1D5DB] bg-white px-2.5 py-1.5 text-[11px] text-[#374151] focus:border-[#0A2558] focus:outline-none"
+                                    />
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        ) : (
+                          <div className="space-y-2.5 rounded-xl border border-[#E5E7EB] bg-[#F9FAFB] p-3.5 text-xs">
+                            <div>
+                              <div className="font-bold text-[#6B7280]">SCENE 1 · HOOK (0–5 dtk)</div>
+                              <p className="mt-0.5 text-sm text-[#111827]">{state.script.hook}</p>
+                            </div>
+                            <div>
+                              <div className="font-bold text-[#6B7280]">SCENE 2–5 · ISI / DEMO (5–25 dtk)</div>
+                              <p className="mt-0.5 text-sm text-[#111827]">{state.script.body}</p>
+                            </div>
+                            <div>
+                              <div className="font-bold text-[#6B7280]">SCENE 6 · CTA (25–30 dtk)</div>
+                              <p className="mt-0.5 text-sm text-[#111827]">{state.script.cta}</p>
+                            </div>
+                          </div>
+                        )}
 
                         <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
                           <div className="font-bold">Pemeriksaan Mandiri AI (Self-Critique)</div>
@@ -1513,11 +1735,36 @@ export default function App() {
                       </p>
                     ) : (
                       <div className="space-y-3.5">
-                        <div className="space-y-2">
+                        <div className="space-y-2.5">
                           <div className="text-xs font-bold text-[#111827]">
-                            1. Prompt Visual Meta AI (6 Scene × 5 Detik = 30 Detik, 9:16)
+                            1. Daftar Prompt Siap Salin (6 Scene × 5 Detik = 30 Detik, 9:16)
                           </div>
+
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const allText = state.scenes
+                                .map((sc) => {
+                                  const t = sc.timeWindow || defaultTimeWindow(sc.sceneIndex);
+                                  const r = sc.roleLabel ? ` — ${sc.roleLabel}` : "";
+                                  return `Scene ${sc.sceneIndex} (${t})${r}\n[VO]: ${sc.voiceOverLine}\n[Prompt Meta AI]: ${sc.visualPrompt}`;
+                                })
+                                .join("\n\n");
+                              const ok = await copyCaptionSafely(allText);
+                              setStatusMsg(
+                                ok
+                                  ? "Semua 6 Prompt + Dialog VO berhasil disalin ke Clipboard!"
+                                  : "Gagal menyalin semua prompt."
+                              );
+                            }}
+                            className="flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-xl border border-[#0A2558] bg-[#EEF2FF] px-3 py-2 text-xs font-bold text-[#0A2558] hover:bg-[#E0E7FF]"
+                          >
+                            <Copy className="h-3.5 w-3.5" />
+                            <span>Salin Semua Prompt (6 Scene)</span>
+                          </button>
+
                           {state.scenes.map((sc) => {
+                            const timeLabel = sc.timeWindow || defaultTimeWindow(sc.sceneIndex);
                             const refLabel =
                               sc.referenceType === "MODEL"
                                 ? "Ref: Foto Model"
@@ -1529,12 +1776,12 @@ export default function App() {
                             return (
                               <div
                                 key={sc.sceneIndex}
-                                className="rounded-xl border border-[#E5E7EB] bg-[#F9FAFB] p-2.5 text-xs"
+                                className="space-y-2 rounded-xl border border-[#E5E7EB] bg-[#F9FAFB] p-3 text-xs"
                               >
                                 <div className="flex flex-wrap items-center justify-between gap-1.5">
                                   <span className="font-bold text-[#0A2558] tabular-nums">
-                                    Scene {sc.sceneIndex}
-                                    {sc.roleLabel ? ` · ${sc.roleLabel}` : ""} · {sc.durationSec}s asli
+                                    Scene {sc.sceneIndex} ({timeLabel})
+                                    {sc.roleLabel ? ` — ${sc.roleLabel}` : ""}
                                   </span>
                                   <span
                                     className={`rounded-md px-1.5 py-0.5 text-[10px] font-semibold ${
@@ -1546,7 +1793,28 @@ export default function App() {
                                     {refLabel}
                                   </span>
                                 </div>
-                                <p className="mt-1 text-[#111827]">{sc.visualPrompt}</p>
+                                <p className="font-medium text-[#111827]">
+                                  <span className="font-bold text-[#0A2558]">VO:</span> {sc.voiceOverLine}
+                                </p>
+                                <p className="text-[11px] leading-relaxed text-[#4B5563]">
+                                  <span className="font-bold text-[#111827]">Prompt Meta AI:</span>{" "}
+                                  {sc.visualPrompt}
+                                </p>
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    const ok = await copyCaptionSafely(sc.visualPrompt);
+                                    setStatusMsg(
+                                      ok
+                                        ? `Prompt Scene ${sc.sceneIndex} berhasil disalin ke Clipboard!`
+                                        : `Gagal menyalin Prompt Scene ${sc.sceneIndex}.`
+                                    );
+                                  }}
+                                  className="flex min-h-[36px] w-full items-center justify-center gap-1.5 rounded-lg border border-[#D1D5DB] bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#111827] hover:bg-[#F3F4F6]"
+                                >
+                                  <Copy className="h-3.5 w-3.5" />
+                                  <span>Salin Prompt</span>
+                                </button>
                               </div>
                             );
                           })}
@@ -1626,6 +1894,126 @@ export default function App() {
                                 ? `✓ ${productPhotos.length} Foto Produk Asli → otomatis disuntikkan ke Scene 3, 4, 5 & 6`
                                 : "• Foto Produk belum dipilih (unggah 1–3 foto di pengaturan atas)"}
                             </div>
+                          )}
+                        </div>
+
+                        {/* Bagian Lipat: Pengaturan Auto-Login Meta AI (Lokal di HP) */}
+                        <div
+                          className={`rounded-xl border text-xs transition-colors ${
+                            metaLoginEmail && metaLoginPassword
+                              ? "border-[#10B981] bg-[#ECFDF5]/60"
+                              : "border-[#E5E7EB] bg-[#F9FAFB]"
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => setIsAutoLoginExpanded((prev) => !prev)}
+                            className="flex min-h-[44px] w-full items-center justify-between gap-2 px-3 py-2.5 text-left"
+                          >
+                            <div className="flex items-center gap-2">
+                              <Lock
+                                className={`h-4 w-4 shrink-0 ${
+                                  metaLoginEmail && metaLoginPassword
+                                    ? "text-[#059669]"
+                                    : "text-[#0A2558]"
+                                }`}
+                              />
+                              <div>
+                                <div className="font-bold text-[#111827]">
+                                  Pengaturan Auto-Login Meta AI
+                                </div>
+                                <div
+                                  className={`text-[11px] ${
+                                    metaLoginEmail && metaLoginPassword
+                                      ? "font-medium text-[#059669]"
+                                      : "text-[#6B7280]"
+                                  }`}
+                                >
+                                  {metaLoginEmail && metaLoginPassword
+                                    ? "Tersimpan lokal di HP (siap auto-fill halaman login Meta/FB/IG)"
+                                    : "Opsional · Simpan lokal di HP agar form login terisi otomatis"}
+                                </div>
+                              </div>
+                            </div>
+                            {isAutoLoginExpanded ? (
+                              <ChevronUp className="h-4 w-4 shrink-0 text-[#4B5563]" />
+                            ) : (
+                              <ChevronDown className="h-4 w-4 shrink-0 text-[#4B5563]" />
+                            )}
+                          </button>
+
+                          {isAutoLoginExpanded && (
+                            <form
+                              onSubmit={handleSaveMetaLoginLocal}
+                              className="space-y-2.5 border-t border-[#E5E7EB] bg-white px-3 py-3 rounded-b-xl"
+                            >
+                              <p className="text-[11px] leading-relaxed text-[#6B7280]">
+                                Data akun hanya disimpan lokal di perangkat (di Android menggunakan{" "}
+                                <span className="font-mono">EncryptedSharedPreferences</span>), tidak pernah ditulis di kode sumber atau dikirim ke server.
+                              </p>
+
+                              <div>
+                                <label className="mb-1 block text-[11px] font-semibold text-[#374151]">
+                                  Email / Username Instagram atau Facebook
+                                </label>
+                                <input
+                                  type="text"
+                                  autoComplete="off"
+                                  value={metaEmailInput}
+                                  onChange={(e) => setMetaEmailInput(e.target.value)}
+                                  placeholder="nama@email.com atau username_ig"
+                                  className="min-h-[40px] w-full rounded-lg border border-[#D1D5DB] px-2.5 py-1.5 text-xs text-[#111827] focus:border-[#0A2558] focus:outline-none"
+                                />
+                              </div>
+
+                              <div>
+                                <label className="mb-1 block text-[11px] font-semibold text-[#374151]">
+                                  Password
+                                </label>
+                                <div className="relative">
+                                  <input
+                                    type={showMetaPassword ? "text" : "password"}
+                                    autoComplete="off"
+                                    value={metaPasswordInput}
+                                    onChange={(e) => setMetaPasswordInput(e.target.value)}
+                                    placeholder="Masukkan password akun Meta/FB/IG"
+                                    className="min-h-[40px] w-full rounded-lg border border-[#D1D5DB] py-1.5 pl-2.5 pr-10 text-xs text-[#111827] focus:border-[#0A2558] focus:outline-none"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => setShowMetaPassword((prev) => !prev)}
+                                    aria-label={
+                                      showMetaPassword ? "Sembunyikan password" : "Lihat password"
+                                    }
+                                    className="absolute right-1.5 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-md text-[#6B7280] hover:bg-[#F3F4F6]"
+                                  >
+                                    {showMetaPassword ? (
+                                      <EyeOff className="h-4 w-4" />
+                                    ) : (
+                                      <Eye className="h-4 w-4" />
+                                    )}
+                                  </button>
+                                </div>
+                              </div>
+
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="submit"
+                                  className="min-h-[40px] flex-1 rounded-lg bg-[#0A2558] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#0D3275]"
+                                >
+                                  Simpan di HP
+                                </button>
+                                {metaLoginEmail && metaLoginPassword && (
+                                  <button
+                                    type="button"
+                                    onClick={handleClearMetaLoginLocal}
+                                    className="min-h-[40px] rounded-lg border border-[#D1D5DB] px-3 py-1.5 text-xs font-semibold text-[#374151] hover:bg-[#F3F4F6]"
+                                  >
+                                    Hapus
+                                  </button>
+                                )}
+                              </div>
+                            </form>
                           )}
                         </div>
 
@@ -2045,22 +2433,95 @@ export default function App() {
         <div className="fixed inset-0 z-50 flex flex-col bg-white">
           <div className="flex items-center justify-between bg-[#0A2558] px-4 py-3 text-white">
             <div>
-              <div className="text-sm font-bold">Mode Layar Penuh — Login Meta AI</div>
+              <div className="text-sm font-bold">Mode Layar Penuh — Meta AI Studio</div>
               <div className="text-xs text-[#D1D5DB]">
-                Di aplikasi Android asli, WebView ini memuat https://www.meta.ai dengan CookieManager persisten.
+                {metaProgress > 0 && metaProgress < 100
+                  ? `Memuat https://www.meta.ai (${metaProgress}%)...`
+                  : "Di Android APK asli, WebView memuat https://www.meta.ai dengan Chrome User-Agent & CookieManager persisten."}
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => setIsFullScreenMeta(false)}
-              className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg hover:bg-white/10"
-            >
-              <X className="h-5 w-5" />
-            </button>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setMetaProgress(25);
+                  setTimeout(() => setMetaProgress(75), 220);
+                  setTimeout(() => setMetaProgress(100), 480);
+                }}
+                aria-label="Muat Ulang Meta AI"
+                className="flex min-h-[40px] items-center gap-1 rounded-lg border border-white/25 px-2.5 py-1.5 text-xs font-semibold hover:bg-white/10"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                <span>Muat Ulang</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsFullScreenMeta(false)}
+                className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg hover:bg-white/10"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
           </div>
+
+          {metaProgress > 0 && metaProgress < 100 && (
+            <div className="h-1 w-full bg-[#E5E7EB]">
+              <div
+                className="h-1 bg-[#F59E0B] transition-all"
+                style={{ width: `${metaProgress}%` }}
+              />
+            </div>
+          )}
+
+          {state.scenes.length > 0 && (
+            <div className="border-b border-[#E5E7EB] bg-[#F9FAFB] px-4 py-2.5">
+              <div className="mx-auto flex max-w-4xl flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap gap-1.5">
+                  {state.scenes.map((sc) => (
+                    <button
+                      key={sc.sceneIndex}
+                      type="button"
+                      onClick={() => setActiveMetaScene(sc.sceneIndex)}
+                      className={`min-h-[34px] rounded-lg border px-2.5 py-1 text-xs font-semibold ${
+                        activeMetaScene === sc.sceneIndex
+                          ? "border-[#0A2558] bg-[#0A2558] text-white"
+                          : "border-[#D1D5DB] bg-white text-[#111827]"
+                      }`}
+                    >
+                      Scene {sc.sceneIndex}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const target =
+                      state.scenes.find((s) => s.sceneIndex === activeMetaScene) ?? state.scenes[0];
+                    if (!target) return;
+                    const ok = await copyCaptionSafely(target.visualPrompt);
+                    setStatusMsg(
+                      ok
+                        ? `Prompt Scene ${target.sceneIndex} ditempel & disalin ke Clipboard! Siap ditempel ke meta.ai.`
+                        : `Prompt Scene ${target.sceneIndex} siap dipakai di meta.ai.`
+                    );
+                  }}
+                  className="flex min-h-[36px] items-center gap-1.5 rounded-lg bg-[#0A2558] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#0D3275]"
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                  <span>Tempel Prompt Scene {activeMetaScene}</span>
+                </button>
+              </div>
+            </div>
+          )}
+
           <div className="flex flex-1 flex-col items-center justify-center gap-4 bg-[#F3F4F6] p-6 text-center">
+            {metaLoginEmail && metaLoginPassword && (
+              <div className="max-w-md rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-medium text-[#065F46]">
+                Auto-Fill Login Meta AI Aktif (lokal): saat halaman login Meta / Facebook / Instagram muncul di WebView Android, kolom email & password otomatis terisi sehingga kamu tinggal menekan tombol Log In (atau selesaikan 2FA) dan sesi tersimpan permanen via <span className="font-mono">CookieManager.flush()</span>.
+              </div>
+            )}
             <p className="max-w-md text-sm text-[#4B5563]">
-              Browser keamanan memblokir meta.ai di dalam iframe web. Pada APK Android KARYAFLOW AI, `MetaAiWebViewPanel.kt` menjalankan WebView asli dengan `CookieManager`, `MutationObserver`, dan `AndroidVideoBridge`.
+              Browser keamanan memblokir meta.ai di dalam iframe web. Pada APK Android KARYAFLOW AI, `MetaAiWebViewPanel.kt` menjalankan WebView asli berlayar penuh (Chrome User-Agent tanpa `; wv`, `CookieManager`, Auto-Fill Login lokal, `MutationObserver`, tombol Muat Ulang, & Tempel Prompt Scene Aktif).
             </p>
             <a
               href="https://www.meta.ai"
