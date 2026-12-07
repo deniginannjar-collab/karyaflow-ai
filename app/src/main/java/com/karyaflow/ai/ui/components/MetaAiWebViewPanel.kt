@@ -310,7 +310,7 @@ fun MetaAiWebViewPanel(
         )
     }
 
-    val startAutoPromptSequence = {
+    val startAutoPromptSequence: () -> Unit = {
         val targetWebView = webViewRef
         if (targetWebView != null && scenes.isNotEmpty()) {
             queueGenerationId += 1
@@ -320,7 +320,7 @@ fun MetaAiWebViewPanel(
         }
     }
 
-    val stopAutoPromptSequence = {
+    val stopAutoPromptSequence: () -> Unit = {
         queueGenerationId += 1
         isWaitingForVideo = false
         onToggleAutoPrompt(false)
@@ -329,9 +329,10 @@ fun MetaAiWebViewPanel(
             "window.__karyaflowStop = true; if (window.__karyaflowPollTimer) { clearInterval(window.__karyaflowPollTimer); window.__karyaflowPollTimer = null; }",
             null
         )
+        Unit
     }
 
-    val resetAndReloadMetaAi = {
+    val resetAndReloadMetaAi: () -> Unit = {
         queueGenerationId += 1
         isWaitingForVideo = false
         currentQueueIndex = 1
@@ -344,6 +345,7 @@ fun MetaAiWebViewPanel(
             null
         )
         webViewRef?.loadUrl("https://www.meta.ai")
+        Unit
     }
 
     val handleWebViewVideoDetected: (Int, String) -> Unit = { detectedIdx, videoUrl ->
@@ -455,7 +457,7 @@ fun MetaAiWebViewPanel(
             }
 
             OutlinedButton(
-                onClick = resetAndReloadMetaAi,
+                onClick = { resetAndReloadMetaAi() },
                 shape = RoundedCornerShape(12.dp)
             ) {
                 Icon(
