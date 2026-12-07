@@ -286,12 +286,12 @@ private fun IdeasWorkspaceSection(
     onStartCycle: () -> Unit,
     onSelectIdea: (VideoIdea) -> Unit
 ) {
-    val activeNiche = if (state.selectedNichePreset == NichePreset.CUSTOM.label) {
-        state.customNiche.ifBlank { NichePreset.TECH.label }
+    val activeNiche: String = if (state.selectedNichePreset == NichePreset.CUSTOM.label) {
+        state.customNicheText.ifBlank { NichePreset.TECH.label }
     } else {
         state.selectedNichePreset
     }
-    val nicheTokens = remember(activeNiche) {
+    val nicheTokens: List<String> = remember(activeNiche) {
         activeNiche
             .lowercase()
             .split(Regex("[\\s&/,_-]+"))
