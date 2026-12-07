@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -41,16 +42,17 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ContentPaste
-import androidx.compose.material.icons.filled.Fullscreen
-import androidx.compose.material.icons.filled.OpenInBrowser
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentPaste
+import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.OpenInBrowser
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -78,12 +80,22 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.karyaflow.ai.domain.model.AspectRatioOption
 import com.karyaflow.ai.domain.model.ContentGoal
 import com.karyaflow.ai.domain.model.ScenePrompt
-import com.karyaflow.ai.ui.theme.AmberGold
-import com.karyaflow.ai.ui.theme.DarkText
-import com.karyaflow.ai.ui.theme.NavyPrimary
+import com.karyaflow.ai.domain.model.StoryGenre
+import com.karyaflow.ai.ui.theme.CardBorder
+import com.karyaflow.ai.ui.theme.CoolGray
+import com.karyaflow.ai.ui.theme.CrispWhite
+import com.karyaflow.ai.ui.theme.CyanGlow
+import com.karyaflow.ai.ui.theme.ElectricIndigo
+import com.karyaflow.ai.ui.theme.ElevatedIndigo
+import com.karyaflow.ai.ui.theme.ObsidianBg
 import com.karyaflow.ai.ui.theme.PureWhite
+import com.karyaflow.ai.ui.theme.SlateNavy
+import com.karyaflow.ai.ui.theme.StudioAmber
+import com.karyaflow.ai.ui.theme.StudioInputBg
+import com.karyaflow.ai.ui.theme.StudioRed
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONArray
@@ -192,10 +204,10 @@ internal fun resolveReferenceUrisForScene(
         }
     }
 
-    return when (sceneIndex) {
-        1 -> listOfNotNull(parsedModel)
-        in 2..6 -> listOfNotNull(parsedLastFrame ?: parsedModel)
-        else -> emptyList()
+    return if (sceneIndex <= 1) {
+        listOfNotNull(parsedModel)
+    } else {
+        listOfNotNull(parsedLastFrame ?: parsedModel)
     }
 }
 
@@ -203,6 +215,8 @@ internal fun resolveReferenceUrisForScene(
 fun MetaAiWebViewPanel(
     scenes: List<ScenePrompt>,
     contentGoal: ContentGoal,
+    selectedAspectRatio: String = AspectRatioOption.VERTICAL_9_16.code,
+    selectedGenre: StoryGenre = StoryGenre.DRAMA_ID,
     isFullScreen: Boolean,
     isAutoPromptRunning: Boolean,
     autoStartProduction: Boolean = false,
@@ -237,6 +251,7 @@ fun MetaAiWebViewPanel(
     val latestAutoPromptRunning by rememberUpdatedState(isAutoPromptRunning)
     val latestLastFrameUri by rememberUpdatedState(lastFrameUri)
 
+    val aspectOption = AspectRatioOption.fromCode(selectedAspectRatio)
     val hasModel = !modelPhotoUri.isNullOrBlank()
     val productCount = if (contentGoal == ContentGoal.SALES_AFFILIATE) productPhotoUris.size else 0
     val activeScene = scenes.firstOrNull { it.sceneIndex == activeSceneNumber } ?: scenes.firstOrNull()
@@ -266,9 +281,9 @@ fun MetaAiWebViewPanel(
             when {
                 sceneIndex == 1 && hasModel ->
                     "[Use attached Model photo as exact face, hair, and character identity reference] "
-                sceneIndex in 2..6 && hasLastFrame ->
+                sceneIndex > 1 && hasLastFrame ->
                     "Continue smoothly from this exact frame without changing character appearance, outfit, or background: "
-                sceneIndex in 2..6 && hasModel ->
+                sceneIndex > 1 && hasModel ->
                     "[Use attached Model photo as exact face, hair, and character identity reference] "
                 else -> ""
             }
@@ -292,7 +307,7 @@ fun MetaAiWebViewPanel(
         val (needsUpload, refPrefix) = resolvePrefixAndUploadForScene(sceneIdx)
         currentAutomationStatus = buildString {
             append("Antrean Scene $sceneIdx/${scenes.size}: mengirim prompt")
-            if (contentGoal == ContentGoal.EDUCATION_VIRAL && sceneIdx > 1 && !latestLastFrameUri.isNullOrBlank()) {
+            if (contentGoal != ContentGoal.SALES_AFFILIATE && sceneIdx > 1 && !latestLastFrameUri.isNullOrBlank()) {
                 append(" + Frame Akhir Scene ${sceneIdx - 1}")
             } else if (needsUpload) {
                 append(" + Foto Referensi")
@@ -304,7 +319,9 @@ fun MetaAiWebViewPanel(
             buildSequentialSceneAndPollJs(
                 scene = targetScene,
                 needsUpload = needsUpload,
-                refPrefix = refPrefix
+                refPrefix = refPrefix,
+                aspectRatio = aspectOption,
+                storyGenre = selectedGenre
             ),
             null
         )
@@ -339,7 +356,8 @@ fun MetaAiWebViewPanel(
         activeSceneNumber = 1
         onToggleAutoPrompt(false)
         onResetProduction()
-        currentAutomationStatus = "Produksi direset dari nol (0/6 Scene) & memuat obrolan baru Meta AI..."
+        val totalScenes = scenes.size.coerceAtLeast(1)
+        currentAutomationStatus = "Produksi direset dari nol (0/$totalScenes Scene) & memuat obrolan baru Meta AI..."
         webViewRef?.evaluateJavascript(
             "window.__karyaflowStop = true; if (window.__karyaflowPollTimer) { clearInterval(window.__karyaflowPollTimer); window.__karyaflowPollTimer = null; } window.__karyaflowReportedUrls = new Set();",
             null
@@ -349,7 +367,8 @@ fun MetaAiWebViewPanel(
     }
 
     val handleWebViewVideoDetected: (Int, String) -> Unit = { detectedIdx, videoUrl ->
-        val effectiveIdx = if (latestAutoPromptRunning) currentQueueIndex else detectedIdx.coerceIn(1, 6)
+        val totalScenes = scenes.size.coerceAtLeast(1)
+        val effectiveIdx = if (latestAutoPromptRunning) currentQueueIndex else detectedIdx.coerceIn(1, totalScenes)
         val genAtTrigger = queueGenerationId
         currentAutomationStatus = "Video Scene $effectiveIdx ditemukan! Mengunduh karyaflow_scene_$effectiveIdx.mp4..."
 
@@ -397,24 +416,35 @@ fun MetaAiWebViewPanel(
         ) {
             OutlinedButton(
                 onClick = { onToggleFullScreen(true) },
-                modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(12.dp)
+                modifier = Modifier
+                    .weight(1f)
+                    .defaultMinSize(minHeight = 44.dp),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, CardBorder)
             ) {
-                Icon(Icons.Default.Fullscreen, contentDescription = null)
+                Icon(Icons.Rounded.Fullscreen, contentDescription = null, tint = CyanGlow, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = " Layar Penuh",
+                    text = "Layar Penuh",
                     fontSize = 12.sp,
+                    color = CrispWhite,
+                    fontWeight = FontWeight.SemiBold,
                     maxLines = 1
                 )
             }
             OutlinedButton(
                 onClick = { openMetaAiInChrome(context) },
-                shape = RoundedCornerShape(12.dp)
+                modifier = Modifier.defaultMinSize(minHeight = 44.dp),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, CardBorder)
             ) {
-                Icon(Icons.Default.OpenInBrowser, contentDescription = null, modifier = Modifier.size(16.dp))
+                Icon(Icons.Rounded.OpenInBrowser, contentDescription = null, tint = CoolGray, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = " Login via Chrome",
+                    text = "Browser",
                     fontSize = 12.sp,
+                    color = CrispWhite,
+                    fontWeight = FontWeight.SemiBold,
                     maxLines = 1
                 )
             }
@@ -433,24 +463,28 @@ fun MetaAiWebViewPanel(
                         startAutoPromptSequence()
                     }
                 },
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .defaultMinSize(minHeight = 46.dp),
                 shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = if (isAutoPromptRunning) AmberGold else NavyPrimary,
-                    contentColor = if (isAutoPromptRunning) DarkText else PureWhite
+                    containerColor = if (isAutoPromptRunning) StudioAmber else ElectricIndigo,
+                    contentColor = if (isAutoPromptRunning) ObsidianBg else CrispWhite
                 )
             ) {
                 Icon(
-                    imageVector = if (isAutoPromptRunning) Icons.Default.Stop else Icons.Default.PlayArrow,
-                    contentDescription = null
+                    imageVector = if (isAutoPromptRunning) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
                 )
+                Spacer(modifier = Modifier.width(4.dp))
                 Text(
                     text = if (isAutoPromptRunning) {
-                        " Hentikan ($currentQueueIndex/${scenes.size})"
+                        "Hentikan ($currentQueueIndex/${scenes.size})"
                     } else {
-                        " Jalankan Antrean Ketat (6 Scene)"
+                        "Jalankan Antrean (${scenes.size} Scene)"
                     },
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = FontWeight.Bold,
                     fontSize = 12.sp,
                     maxLines = 1
                 )
@@ -458,16 +492,21 @@ fun MetaAiWebViewPanel(
 
             OutlinedButton(
                 onClick = { resetAndReloadMetaAi() },
-                shape = RoundedCornerShape(12.dp)
+                modifier = Modifier.defaultMinSize(minHeight = 46.dp),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, CardBorder)
             ) {
                 Icon(
-                    imageVector = Icons.Default.Refresh,
+                    imageVector = Icons.Rounded.Refresh,
                     contentDescription = null,
+                    tint = CoolGray,
                     modifier = Modifier.size(16.dp)
                 )
+                Spacer(modifier = Modifier.width(4.dp))
                 Text(
-                    text = " Reset",
+                    text = "Reset",
                     fontSize = 12.sp,
+                    color = CrispWhite,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1
                 )
@@ -477,7 +516,7 @@ fun MetaAiWebViewPanel(
         Text(
             text = currentAutomationStatus,
             fontSize = 12.sp,
-            color = if (isWaitingForVideo) NavyPrimary else Color(0xFF4B5563),
+            color = if (isWaitingForVideo) CyanGlow else CoolGray,
             fontWeight = if (isWaitingForVideo) FontWeight.SemiBold else FontWeight.Normal
         )
 
@@ -492,6 +531,7 @@ fun MetaAiWebViewPanel(
                 MetaAiAutoWebView(
                     modifier = Modifier.fillMaxSize(),
                     contentGoal = contentGoal,
+                    maxSceneCount = scenes.size.coerceAtLeast(1),
                     isAutoPromptRunning = isAutoPromptRunning,
                     autoStartProduction = autoStartProduction,
                     isZoomed70 = isZoomed70,
@@ -529,7 +569,7 @@ fun MetaAiWebViewPanel(
                         currentAutomationStatus = "Menunggu login Meta AI selesai — auto-prompt berjalan otomatis begitu masuk beranda Meta AI."
                     },
                     onReferenceInjected = { sceneIdx, fileCount ->
-                        currentAutomationStatus = if (contentGoal == ContentGoal.EDUCATION_VIRAL && sceneIdx > 1 && !latestLastFrameUri.isNullOrBlank()) {
+                        currentAutomationStatus = if (contentGoal != ContentGoal.SALES_AFFILIATE && sceneIdx > 1 && !latestLastFrameUri.isNullOrBlank()) {
                             "Scene $sceneIdx: melampirkan last_frame.jpg (sambung frame akhir Scene ${sceneIdx - 1})..."
                         } else {
                             "Scene $sceneIdx: otomatis menyuntikkan $fileCount foto referensi..."
@@ -552,16 +592,16 @@ fun MetaAiWebViewPanel(
         ) {
             Surface(
                 modifier = Modifier.fillMaxSize(),
-                color = PureWhite
+                color = ObsidianBg
             ) {
                 Column(modifier = Modifier.fillMaxSize()) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(NavyPrimary)
+                            .background(SlateNavy)
                             .statusBarsPadding()
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -570,9 +610,10 @@ fun MetaAiWebViewPanel(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Meta AI Studio (Layar Penuh)",
-                                    color = PureWhite,
-                                    fontWeight = FontWeight.Bold,
+                                    text = "META AI STUDIO",
+                                    color = CrispWhite,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    letterSpacing = 0.5.sp,
                                     fontSize = 13.sp,
                                     maxLines = 1
                                 )
@@ -580,9 +621,9 @@ fun MetaAiWebViewPanel(
                                     text = if (pageProgress in 1..99) {
                                         "Memuat ${currentWebUrl.take(36)} ($pageProgress%)..."
                                     } else {
-                                        "Login sekali, cookie tersimpan otomatis."
+                                        "Sesi cookie persisten aktif"
                                     },
-                                    color = Color(0xFFD1D5DB),
+                                    color = CoolGray,
                                     fontSize = 10.sp,
                                     maxLines = 1
                                 )
@@ -604,13 +645,13 @@ fun MetaAiWebViewPanel(
                                     }
                                 },
                                 shape = RoundedCornerShape(8.dp),
-                                color = if (isZoomed70) AmberGold else Color(0x33FFFFFF),
-                                border = BorderStroke(1.dp, if (isZoomed70) AmberGold else Color(0x55FFFFFF))
+                                color = if (isZoomed70) StudioAmber else ElevatedIndigo,
+                                border = BorderStroke(1.dp, if (isZoomed70) StudioAmber else CardBorder)
                             ) {
                                 Text(
                                     text = if (isZoomed70) "Normal 100%" else "Zoom 70%",
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                                    color = if (isZoomed70) DarkText else PureWhite,
+                                    color = if (isZoomed70) ObsidianBg else CrispWhite,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1
@@ -621,9 +662,9 @@ fun MetaAiWebViewPanel(
                                 modifier = Modifier.size(36.dp)
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.Refresh,
+                                    imageVector = Icons.Rounded.Refresh,
                                     contentDescription = "Muat Ulang",
-                                    tint = PureWhite,
+                                    tint = CrispWhite,
                                     modifier = Modifier.size(20.dp)
                                 )
                             }
@@ -632,9 +673,9 @@ fun MetaAiWebViewPanel(
                                 modifier = Modifier.size(36.dp)
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.Close,
+                                    imageVector = Icons.Rounded.Close,
                                     contentDescription = "Tutup Layar Penuh",
-                                    tint = PureWhite,
+                                    tint = CrispWhite,
                                     modifier = Modifier.size(20.dp)
                                 )
                             }
@@ -658,12 +699,12 @@ fun MetaAiWebViewPanel(
                                     }
                                 },
                                 shape = RoundedCornerShape(8.dp),
-                                color = AmberGold
+                                color = StudioAmber
                             ) {
                                 Text(
                                     text = "▼ Gulir Bawah",
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                    color = DarkText,
+                                    color = ObsidianBg,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1
@@ -673,8 +714,8 @@ fun MetaAiWebViewPanel(
                             Surface(
                                 modifier = Modifier.clickable { openMetaAiInChrome(context) },
                                 shape = RoundedCornerShape(8.dp),
-                                color = Color(0x33FFFFFF),
-                                border = BorderStroke(1.dp, Color(0x55FFFFFF))
+                                color = ElevatedIndigo,
+                                border = BorderStroke(1.dp, CardBorder)
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
@@ -682,14 +723,14 @@ fun MetaAiWebViewPanel(
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Default.OpenInBrowser,
+                                        imageVector = Icons.Rounded.OpenInBrowser,
                                         contentDescription = null,
-                                        tint = PureWhite,
+                                        tint = CyanGlow,
                                         modifier = Modifier.size(13.dp)
                                     )
                                     Text(
                                         text = "Buka di Chrome",
-                                        color = PureWhite,
+                                        color = CrispWhite,
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         maxLines = 1
@@ -703,8 +744,8 @@ fun MetaAiWebViewPanel(
                                     isControlsExpanded = !isControlsExpanded
                                 },
                                 shape = RoundedCornerShape(8.dp),
-                                color = Color(0x33FFFFFF),
-                                border = BorderStroke(1.dp, Color(0x55FFFFFF))
+                                color = ElevatedIndigo,
+                                border = BorderStroke(1.dp, CardBorder)
                             ) {
                                 Text(
                                     text = if (isControlsExpanded) {
@@ -713,7 +754,7 @@ fun MetaAiWebViewPanel(
                                         "Tampilkan Kontrol ▼"
                                     },
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                    color = PureWhite,
+                                    color = CrispWhite,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1
@@ -726,7 +767,8 @@ fun MetaAiWebViewPanel(
                         LinearProgressIndicator(
                             progress = { pageProgress / 100f },
                             modifier = Modifier.fillMaxWidth(),
-                            color = AmberGold
+                            color = CyanGlow,
+                            trackColor = CardBorder
                         )
                     }
 
@@ -734,9 +776,9 @@ fun MetaAiWebViewPanel(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .background(Color(0xFFF9FAFB))
+                                .background(StudioInputBg)
                                 .padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             if (scenes.isNotEmpty()) {
                                 Row(
@@ -746,10 +788,23 @@ fun MetaAiWebViewPanel(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     scenes.forEach { scene ->
+                                        val selected = activeScene?.sceneIndex == scene.sceneIndex
                                         FilterChip(
-                                            selected = activeScene?.sceneIndex == scene.sceneIndex,
+                                            selected = selected,
                                             onClick = { activeSceneNumber = scene.sceneIndex },
-                                            label = { Text("Scene ${scene.sceneIndex}", fontSize = 11.sp) }
+                                            label = { Text("Scene ${scene.sceneIndex}", fontSize = 11.sp) },
+                                            colors = FilterChipDefaults.filterChipColors(
+                                                selectedContainerColor = ElevatedIndigo,
+                                                selectedLabelColor = CrispWhite,
+                                                containerColor = SlateNavy,
+                                                labelColor = CoolGray
+                                            ),
+                                            border = FilterChipDefaults.filterChipBorder(
+                                                enabled = true,
+                                                selected = selected,
+                                                borderColor = CardBorder,
+                                                selectedBorderColor = ElectricIndigo
+                                            )
                                         )
                                     }
                                 }
@@ -762,15 +817,17 @@ fun MetaAiWebViewPanel(
                                 OutlinedButton(
                                     onClick = { resetAndReloadMetaAi() },
                                     shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, CardBorder),
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Default.Refresh,
+                                        imageVector = Icons.Rounded.Refresh,
                                         contentDescription = null,
+                                        tint = CoolGray,
                                         modifier = Modifier.size(15.dp)
                                     )
                                     Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Reset", fontSize = 11.sp, maxLines = 1)
+                                    Text("Reset", fontSize = 11.sp, color = CrispWhite, maxLines = 1)
                                 }
 
                                 Button(
@@ -782,7 +839,9 @@ fun MetaAiWebViewPanel(
                                             webViewRef?.evaluateJavascript(
                                                 buildPasteSingleSceneJs(
                                                     scene = target,
-                                                    refPrefix = manualPrefix
+                                                    refPrefix = manualPrefix,
+                                                    aspectRatio = aspectOption,
+                                                    storyGenre = selectedGenre
                                                 ),
                                                 null
                                             )
@@ -793,10 +852,10 @@ fun MetaAiWebViewPanel(
                                     modifier = Modifier.weight(1f),
                                     shape = RoundedCornerShape(10.dp),
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = NavyPrimary)
+                                    colors = ButtonDefaults.buttonColors(containerColor = ElectricIndigo, contentColor = CrispWhite)
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Default.ContentPaste,
+                                        imageVector = Icons.Rounded.ContentPaste,
                                         contentDescription = null,
                                         modifier = Modifier.size(15.dp)
                                     )
@@ -822,15 +881,15 @@ fun MetaAiWebViewPanel(
                                 shape = RoundedCornerShape(10.dp),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (isAutoPromptRunning) Color(0xFFDC2626) else AmberGold,
-                                    contentColor = if (isAutoPromptRunning) PureWhite else DarkText
+                                    containerColor = if (isAutoPromptRunning) StudioRed else StudioAmber,
+                                    contentColor = if (isAutoPromptRunning) CrispWhite else ObsidianBg
                                 )
                             ) {
                                 Text(
                                     text = if (isAutoPromptRunning) {
                                         "Hentikan Antrean (Scene $currentQueueIndex/${scenes.size})"
                                     } else {
-                                        "Jalankan Antrean Ketat (${scenes.size} Scene)"
+                                        "Jalankan Antrean (${scenes.size} Scene)"
                                     },
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold
@@ -845,8 +904,9 @@ fun MetaAiWebViewPanel(
                             .weight(1f)
                             .imePadding()
                             .navigationBarsPadding()
-                            .background(PureWhite),
+                            .background(Color.White),
                         contentGoal = contentGoal,
+                        maxSceneCount = scenes.size.coerceAtLeast(1),
                         isAutoPromptRunning = isAutoPromptRunning,
                         autoStartProduction = autoStartProduction,
                         isZoomed70 = isZoomed70,
@@ -884,7 +944,7 @@ fun MetaAiWebViewPanel(
                             currentAutomationStatus = "Menunggu login Meta AI selesai — auto-prompt berjalan otomatis begitu masuk beranda Meta AI."
                         },
                         onReferenceInjected = { sceneIdx, fileCount ->
-                            currentAutomationStatus = if (contentGoal == ContentGoal.EDUCATION_VIRAL && sceneIdx > 1 && !latestLastFrameUri.isNullOrBlank()) {
+                            currentAutomationStatus = if (contentGoal != ContentGoal.SALES_AFFILIATE && sceneIdx > 1 && !latestLastFrameUri.isNullOrBlank()) {
                                 "Scene $sceneIdx: melampirkan last_frame.jpg (sambung frame akhir Scene ${sceneIdx - 1})..."
                             } else {
                                 "Scene $sceneIdx: otomatis menyuntikkan $fileCount foto referensi..."
@@ -904,6 +964,7 @@ fun MetaAiWebViewPanel(
 fun MetaAiAutoWebView(
     modifier: Modifier = Modifier,
     contentGoal: ContentGoal,
+    maxSceneCount: Int = 6,
     isAutoPromptRunning: Boolean,
     autoStartProduction: Boolean = false,
     isZoomed70: Boolean = false,
@@ -923,6 +984,7 @@ fun MetaAiAutoWebView(
     onVideoReady: (Int, String) -> Unit
 ) {
     val latestContentGoal by rememberUpdatedState(contentGoal)
+    val latestMaxSceneCount by rememberUpdatedState(maxSceneCount.coerceIn(1, 12))
     val latestAutoPromptRunning by rememberUpdatedState(isAutoPromptRunning)
     val latestAutoStartProduction by rememberUpdatedState(autoStartProduction)
     val latestIsZoomed70 by rememberUpdatedState(isZoomed70)
@@ -1008,7 +1070,7 @@ fun MetaAiAutoWebView(
                 addJavascriptInterface(
                     AndroidVideoBridge(
                         onPrepareSceneUploadCallback = { sceneIdx ->
-                            activeSceneRef.set(sceneIdx.coerceIn(1, 6))
+                            activeSceneRef.set(sceneIdx.coerceIn(1, latestMaxSceneCount))
                         },
                         onVideoReadyCallback = { idx, url ->
                             post { latestOnVideoReady(idx, url) }
@@ -1126,15 +1188,50 @@ fun MetaAiAutoWebView(
     )
 }
 
+private fun summarizeSceneWords(scene: ScenePrompt): String {
+    val cleaned = scene.voiceOverLine
+        .replace(Regex("[^\\p{L}\\p{N}\\s'-]"), " ")
+        .trim()
+        .split(Regex("\\s+"))
+        .filter { it.isNotBlank() }
+    val words = cleaned.take(6)
+    return when {
+        words.size >= 4 -> words.joinToString(" ")
+        words.isNotEmpty() -> words.joinToString(" ")
+        scene.roleLabel.isNotBlank() -> scene.roleLabel
+        else -> "Scene ${scene.sceneIndex} Highlight"
+    }.replace("\"", "")
+}
+
+private fun appendAudioAndCaptionDirective(
+    prompt: String,
+    scene: ScenePrompt,
+    aspectRatio: AspectRatioOption,
+    storyGenre: StoryGenre
+): String {
+    val base = prompt.trim().trimEnd(',', '.')
+    val summary = summarizeSceneWords(scene)
+    return "$base, with soft ambient instrumental background music (${storyGenre.bgmMood}, no singing, no voiceover), and clean bold social media caption text at the ${aspectRatio.captionSafeZone} reading: \"$summary\""
+}
+
 private fun buildSequentialSceneAndPollJs(
     scene: ScenePrompt,
     needsUpload: Boolean,
-    refPrefix: String
+    refPrefix: String,
+    aspectRatio: AspectRatioOption,
+    storyGenre: StoryGenre
 ): String {
+    val durSec = scene.durationSec.coerceAtLeast(5)
+    val fullPrompt = appendAudioAndCaptionDirective(
+        prompt = "${refPrefix}${aspectRatio.promptPrefix}Animate ${aspectRatio.code} video ($durSec seconds real-time clip, no slow motion): ${scene.visualPrompt}",
+        scene = scene,
+        aspectRatio = aspectRatio,
+        storyGenre = storyGenre
+    )
     val payload = JSONObject().apply {
         put("sceneIndex", scene.sceneIndex)
         put("needsUpload", needsUpload)
-        put("promptBody", "${refPrefix}Animate 9:16 vertical video (5 seconds real-time candid clip, no slow motion): ${scene.visualPrompt}")
+        put("promptBody", fullPrompt)
     }.toString()
         .replace("\u2028", "\\u2028")
         .replace("\u2029", "\\u2029")
@@ -1368,12 +1465,23 @@ private fun buildSequentialSceneAndPollJs(
 
 private fun buildPasteSingleSceneJs(
     scene: ScenePrompt,
-    refPrefix: String
+    refPrefix: String,
+    aspectRatio: AspectRatioOption,
+    storyGenre: StoryGenre
 ): String {
+    val durSec = scene.durationSec.coerceAtLeast(5)
+    val fullPrompt = appendAudioAndCaptionDirective(
+        prompt = "${refPrefix}${aspectRatio.promptPrefix}Animate ${aspectRatio.code} video ($durSec seconds real-time clip, no slow motion): ${scene.visualPrompt}",
+        scene = scene,
+        aspectRatio = aspectRatio,
+        storyGenre = storyGenre
+    )
     val payload = JSONObject().apply {
         put("sceneIndex", scene.sceneIndex)
-        put("prompt", "${refPrefix}Animate 9:16 vertical video (5 seconds real-time candid clip, no slow motion): ${scene.visualPrompt}")
+        put("prompt", fullPrompt)
     }.toString()
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
 
     return """
         (function() {

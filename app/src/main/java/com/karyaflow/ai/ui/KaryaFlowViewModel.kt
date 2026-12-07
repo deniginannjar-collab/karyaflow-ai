@@ -7,15 +7,22 @@ import androidx.lifecycle.viewModelScope
 import com.karyaflow.ai.data.local.JsonMapper
 import com.karyaflow.ai.data.local.entity.AnalyticsInsightEntity
 import com.karyaflow.ai.data.local.entity.ContentProjectEntity
+import com.karyaflow.ai.data.remote.GeminiService
 import com.karyaflow.ai.data.repository.KaryaFlowRepository
+import com.karyaflow.ai.domain.model.AspectRatioOption
+import com.karyaflow.ai.domain.model.AudienceTarget
 import com.karyaflow.ai.domain.model.CaptionOption
 import com.karyaflow.ai.domain.model.ContentGoal
 import com.karyaflow.ai.domain.model.DownloadedClip
+import com.karyaflow.ai.domain.model.DramaSeriesProfile
+import com.karyaflow.ai.domain.model.GeminiVoiceOption
 import com.karyaflow.ai.domain.model.NichePreset
 import com.karyaflow.ai.domain.model.ScenePrompt
 import com.karyaflow.ai.domain.model.ScheduleSlot
 import com.karyaflow.ai.domain.model.ScheduleSlotStatus
 import com.karyaflow.ai.domain.model.SocialPlatform
+import com.karyaflow.ai.domain.model.StoryGenre
+import com.karyaflow.ai.domain.model.TrendingTopic
 import com.karyaflow.ai.domain.model.VideoIdea
 import com.karyaflow.ai.domain.model.VideoScript
 import com.karyaflow.ai.domain.model.WorkflowStep
@@ -31,7 +38,17 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 data class KaryaFlowUiState(
+    val selectedAspectRatio: String = AspectRatioOption.VERTICAL_9_16.code,
+    val selectedGenre: StoryGenre = StoryGenre.DRAMA_ID,
+    val dramaSeriesProfile: DramaSeriesProfile = DramaSeriesProfile(),
     val contentGoal: ContentGoal = ContentGoal.EDUCATION_VIRAL,
+    val audienceTarget: AudienceTarget = AudienceTarget.INDONESIA,
+    val selectedSceneCount: Int = 6,
+    val selectedVoiceOption: GeminiVoiceOption = GeminiVoiceOption.AOEDE,
+    val trendingTopics: List<TrendingTopic> = emptyList(),
+    val isLoadingTrends: Boolean = false,
+    val trendsFilterByNiche: Boolean = false,
+    val trendsError: String? = null,
     val salesProductName: String = "",
     val salesMainBenefitPromo: String = "",
     val salesTargetProblem: String = "",
@@ -83,10 +100,17 @@ class KaryaFlowViewModel(
 ) : ViewModel() {
 
     private val prefs = repository.preferencesStore
+    val geminiService: GeminiService get() = repository.geminiService
 
     private val localControlState = MutableStateFlow(
         LocalControlState(
+            selectedAspectRatio = prefs.selectedAspectRatio,
+            selectedGenre = prefs.selectedGenre,
+            dramaSeriesProfile = prefs.dramaSeriesProfile,
             contentGoal = prefs.contentGoal,
+            audienceTarget = prefs.audienceTarget,
+            selectedSceneCount = if (prefs.contentGoal == ContentGoal.DRAMA_SERIES) 6 else prefs.selectedSceneCount,
+            selectedVoiceOption = prefs.selectedVoiceOption,
             salesProductName = prefs.salesProductName,
             salesMainBenefitPromo = prefs.salesMainBenefitPromo,
             salesTargetProblem = prefs.salesTargetProblem,
@@ -122,7 +146,17 @@ class KaryaFlowViewModel(
             ?: WorkflowStep.fromNumber(project?.currentStep ?: 1)
 
         KaryaFlowUiState(
+            selectedAspectRatio = local.selectedAspectRatio,
+            selectedGenre = local.selectedGenre,
+            dramaSeriesProfile = local.dramaSeriesProfile,
             contentGoal = local.contentGoal,
+            audienceTarget = local.audienceTarget,
+            selectedSceneCount = if (local.contentGoal == ContentGoal.DRAMA_SERIES) 6 else local.selectedSceneCount,
+            selectedVoiceOption = local.selectedVoiceOption,
+            trendingTopics = local.trendingTopics,
+            isLoadingTrends = local.isLoadingTrends,
+            trendsFilterByNiche = local.trendsFilterByNiche,
+            trendsError = local.trendsError,
             salesProductName = local.salesProductName,
             salesMainBenefitPromo = local.salesMainBenefitPromo,
             salesTargetProblem = local.salesTargetProblem,
@@ -170,7 +204,13 @@ class KaryaFlowViewModel(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = KaryaFlowUiState(
+            selectedAspectRatio = prefs.selectedAspectRatio,
+            selectedGenre = prefs.selectedGenre,
+            dramaSeriesProfile = prefs.dramaSeriesProfile,
             contentGoal = prefs.contentGoal,
+            audienceTarget = prefs.audienceTarget,
+            selectedSceneCount = if (prefs.contentGoal == ContentGoal.DRAMA_SERIES) 6 else prefs.selectedSceneCount,
+            selectedVoiceOption = prefs.selectedVoiceOption,
             salesProductName = prefs.salesProductName,
             salesMainBenefitPromo = prefs.salesMainBenefitPromo,
             salesTargetProblem = prefs.salesTargetProblem,
@@ -195,6 +235,7 @@ class KaryaFlowViewModel(
     init {
         videoManager.registerReceiver()
         refreshLocalVideos()
+        refreshTrendingTopics()
     }
 
     override fun onCleared() {
@@ -202,9 +243,194 @@ class KaryaFlowViewModel(
         videoManager.unregisterReceiver()
     }
 
+    fun selectAspectRatio(code: String) {
+        val option = AspectRatioOption.fromCode(code)
+        prefs.selectedAspectRatio = option.code
+        localControlState.update {
+            it.copy(
+                selectedAspectRatio = option.code,
+                statusBanner = "Orientasi layar diatur ke ${option.label}."
+            )
+        }
+    }
+
+    fun selectGenre(genre: StoryGenre) {
+        prefs.selectedGenre = genre
+        localControlState.update {
+            it.copy(
+                selectedGenre = genre,
+                statusBanner = "Genre Film/Drama dipilih: ${genre.label}."
+            )
+        }
+    }
+
+    fun updateDramaSeriesProfile(
+        seriesTitle: String,
+        synopsis: String,
+        characterBible: String
+    ) {
+        val updated = localControlState.value.dramaSeriesProfile.copy(
+            seriesTitle = seriesTitle,
+            synopsis = synopsis,
+            characterBible = characterBible
+        )
+        prefs.dramaSeriesProfile = updated
+        localControlState.update { it.copy(dramaSeriesProfile = updated) }
+    }
+
+    fun generateDramaEpisode(isNextEpisode: Boolean) {
+        val niche = prefs.getEffectiveNiche()
+        val audience = localControlState.value.audienceTarget
+        val currentProfile = localControlState.value.dramaSeriesProfile
+        if (isNextEpisode && currentProfile.seriesTitle.isBlank()) {
+            localControlState.update {
+                it.copy(errorMessage = "Buat atau isi Judul Serial Episode 1 terlebih dahulu sebelum lanjut episode berikutnya.")
+            }
+            return
+        }
+        viewModelScope.launch {
+            videoManager.resetProductionFiles()
+            refreshLocalVideos()
+            prefs.contentGoal = ContentGoal.DRAMA_SERIES
+            prefs.selectedSceneCount = 6
+            localControlState.update {
+                it.copy(
+                    contentGoal = ContentGoal.DRAMA_SERIES,
+                    selectedSceneCount = 6,
+                    lastFrameUri = null,
+                    isLoading = true,
+                    loadingMessage = if (isNextEpisode) {
+                        "Merancang Episode ${currentProfile.episodeNumber + 1} melanjutkan cliffhanger (6 Adegan × 10 Detik = 60s)..."
+                    } else {
+                        "Membuat Judul Serial, Character Bible & Naskah Episode 1 (6 Adegan × 10 Detik = 60s)..."
+                    },
+                    errorMessage = null,
+                    manualStepOverride = WorkflowStep.NASKAH
+                )
+            }
+            var trends = localControlState.value.trendingTopics
+            if (trends.isEmpty()) {
+                val trendsRes = repository.fetchTrendingTopics(audience)
+                trends = trendsRes.getOrDefault(emptyList())
+                if (trends.isNotEmpty()) {
+                    localControlState.update { it.copy(trendingTopics = trends, trendsError = null) }
+                }
+            }
+            val result = repository.generateDramaSeriesAndDraftEpisode(
+                niche = niche,
+                isNextEpisode = isNextEpisode,
+                trendingTopics = trends
+            )
+            result.fold(
+                onSuccess = { (finalProfile, _) ->
+                    localControlState.update {
+                        it.copy(
+                            dramaSeriesProfile = finalProfile,
+                            isLoading = false,
+                            manualStepOverride = WorkflowStep.CEK_NASKAH,
+                            statusBanner = "${finalProfile.seriesTitle} — Episode ${finalProfile.episodeNumber} (6 Adegan × 10 Detik = 60s) siap dicek di Langkah 4!"
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    localControlState.update {
+                        it.copy(
+                            isLoading = false,
+                            errorMessage = err.message ?: "Gagal membuat naskah Drama Series."
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun selectAudienceTarget(target: AudienceTarget) {
+        prefs.audienceTarget = target
+        localControlState.update {
+            it.copy(
+                audienceTarget = target,
+                statusBanner = if (target == AudienceTarget.GLOBAL_ENGLISH) {
+                    "Mode Target Global aktif: riset Google Trends US & seluruh naskah, VO, serta caption 100% Bahasa Inggris."
+                } else {
+                    "Mode Target Indonesia aktif: riset Google Trends ID & seluruh naskah, VO, serta caption Bahasa Indonesia."
+                }
+            )
+        }
+        refreshTrendingTopics(target)
+    }
+
+    fun selectSceneCount(count: Int) {
+        if (localControlState.value.contentGoal == ContentGoal.DRAMA_SERIES) {
+            localControlState.update {
+                it.copy(selectedSceneCount = 6, statusBanner = "Mode Drama Series terkunci di 6 Adegan × 10 Detik = 60 Detik.")
+            }
+            return
+        }
+        prefs.selectedSceneCount = count
+        val safeCount = prefs.selectedSceneCount
+        localControlState.update {
+            it.copy(
+                selectedSceneCount = safeCount,
+                statusBanner = "Durasi diatur ke $safeCount Scene (${safeCount * 5} detik total)."
+            )
+        }
+    }
+
+    fun selectVoiceOption(voice: GeminiVoiceOption) {
+        prefs.selectedVoiceOption = voice
+        localControlState.update {
+            it.copy(
+                selectedVoiceOption = voice,
+                statusBanner = "Suara VO Gemini dipilih: ${voice.label}."
+            )
+        }
+    }
+
+    fun toggleTrendsFilterByNiche(enabled: Boolean) {
+        localControlState.update { it.copy(trendsFilterByNiche = enabled) }
+    }
+
+    fun refreshTrendingTopics(targetOverride: AudienceTarget? = null) {
+        val target = targetOverride ?: localControlState.value.audienceTarget
+        viewModelScope.launch {
+            localControlState.update { it.copy(isLoadingTrends = true, trendsError = null) }
+            val result = repository.fetchTrendingTopics(target)
+            result.fold(
+                onSuccess = { topics ->
+                    localControlState.update {
+                        it.copy(
+                            trendingTopics = topics,
+                            isLoadingTrends = false,
+                            trendsError = null
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    localControlState.update {
+                        it.copy(
+                            isLoadingTrends = false,
+                            trendsError = err.message ?: "Gagal mengambil Google Trends RSS."
+                        )
+                    }
+                }
+            )
+        }
+    }
+
     fun selectContentGoal(goal: ContentGoal) {
         prefs.contentGoal = goal
-        localControlState.update { it.copy(contentGoal = goal) }
+        if (goal == ContentGoal.DRAMA_SERIES) {
+            prefs.selectedSceneCount = 6
+            localControlState.update {
+                it.copy(
+                    contentGoal = goal,
+                    selectedSceneCount = 6,
+                    statusBanner = "Mode Drama Series 1 Menit aktif: terkunci 6 Adegan × 10 Detik (60s) dengan Character Bible."
+                )
+            }
+        } else {
+            localControlState.update { it.copy(contentGoal = goal) }
+        }
     }
 
     fun updateSalesProductName(value: String) {
@@ -270,6 +496,7 @@ class KaryaFlowViewModel(
 
     fun startDailyCycle() {
         val niche = prefs.getEffectiveNiche()
+        val audience = localControlState.value.audienceTarget
         viewModelScope.launch {
             videoManager.resetProductionFiles()
             refreshLocalVideos()
@@ -277,12 +504,22 @@ class KaryaFlowViewModel(
                 it.copy(
                     lastFrameUri = null,
                     isLoading = true,
-                    loadingMessage = "Karyawan AI sedang meriset 5 ide viral ($niche)...",
+                    loadingMessage = "Meriset Google Trends ${audience.geo} & mencari 5 ide viral ($niche)...",
                     errorMessage = null,
                     manualStepOverride = null
                 )
             }
-            val result = repository.startDailyCycle(niche)
+
+            var trends = localControlState.value.trendingTopics
+            if (trends.isEmpty()) {
+                val trendsRes = repository.fetchTrendingTopics(audience)
+                trends = trendsRes.getOrDefault(emptyList())
+                if (trends.isNotEmpty()) {
+                    localControlState.update { it.copy(trendingTopics = trends, trendsError = null) }
+                }
+            }
+
+            val result = repository.startDailyCycle(niche, trends)
             result.fold(
                 onSuccess = { project ->
                     val ideas = JsonMapper.jsonToIdeas(project.ideasJson)
@@ -293,24 +530,28 @@ class KaryaFlowViewModel(
                                 isLoading = true,
                                 loadingMessage = "Auto-Pilih Ide: memilih Ide #1 (skor viral tertinggi)...",
                                 manualStepOverride = WorkflowStep.PILIH_IDE,
-                                statusBanner = "5 ide video selesai dibuat. Memilih Ide #1 otomatis dalam 1 detik..."
+                                statusBanner = "5 ide video berbasis tren siap. Memilih Ide #1 otomatis dalam 1 detik..."
                             )
                         }
                         delay(1_000L)
                         localControlState.update {
                             it.copy(
-                                loadingMessage = "Langkah 2 selesai • Menulis & memeriksa naskah (Langkah 3)...",
+                                loadingMessage = "Langkah 2 selesai • Menulis & memeriksa naskah ${localControlState.value.selectedSceneCount} Scene...",
                                 manualStepOverride = WorkflowStep.NASKAH
                             )
                         }
-                        val scriptResult = repository.selectIdeaAndDraftScript(project, bestIdea)
+                        val scriptResult = repository.selectIdeaAndDraftScript(
+                            project = project,
+                            idea = bestIdea,
+                            trendingTopics = trends
+                        )
                         scriptResult.fold(
                             onSuccess = {
                                 localControlState.update {
                                     it.copy(
                                         isLoading = false,
                                         manualStepOverride = WorkflowStep.CEK_NASKAH,
-                                        statusBanner = "Ide #1 dipilih otomatis & naskah selesai diperiksa AI. Menunggu persetujuanmu di Langkah 4."
+                                        statusBanner = "Ide #1 dipilih otomatis & naskah ${localControlState.value.selectedSceneCount} Scene selesai diperiksa AI. Menunggu persetujuanmu di Langkah 4."
                                     )
                                 }
                             },
@@ -348,16 +589,22 @@ class KaryaFlowViewModel(
 
     fun selectIdea(idea: VideoIdea) {
         val project = uiState.value.currentProject ?: return
+        val scCount = localControlState.value.selectedSceneCount
+        val trends = localControlState.value.trendingTopics
         viewModelScope.launch {
             localControlState.update {
                 it.copy(
                     isLoading = true,
-                    loadingMessage = "Menulis naskah 30 detik (6 Scene × 5 detik) lalu diperiksa AI...",
+                    loadingMessage = "Menulis naskah ${scCount * 5} detik ($scCount Scene × 5 detik) lalu diperiksa AI...",
                     errorMessage = null,
                     manualStepOverride = WorkflowStep.NASKAH
                 )
             }
-            val result = repository.selectIdeaAndDraftScript(project, idea)
+            val result = repository.selectIdeaAndDraftScript(
+                project = project,
+                idea = idea,
+                trendingTopics = trends
+            )
             result.fold(
                 onSuccess = {
                     localControlState.update {
@@ -383,6 +630,7 @@ class KaryaFlowViewModel(
     fun regenerateScript(revisionNote: String) {
         val project = uiState.value.currentProject ?: return
         val idea = uiState.value.selectedIdea ?: return
+        val trends = localControlState.value.trendingTopics
         viewModelScope.launch {
             localControlState.update {
                 it.copy(
@@ -391,7 +639,12 @@ class KaryaFlowViewModel(
                     errorMessage = null
                 )
             }
-            val result = repository.selectIdeaAndDraftScript(project, idea, revisionNote)
+            val result = repository.selectIdeaAndDraftScript(
+                project = project,
+                idea = idea,
+                trendingTopics = trends,
+                revisionNote = revisionNote
+            )
             result.fold(
                 onSuccess = {
                     localControlState.update {
@@ -428,7 +681,7 @@ class KaryaFlowViewModel(
         }
         val updatedScript = currentScript.copy(
             hook = updatedScenes.firstOrNull()?.voiceOverLine ?: currentScript.hook,
-            body = updatedScenes.drop(1).take(4).joinToString(" ") { it.voiceOverLine },
+            body = updatedScenes.drop(1).dropLast(1).joinToString(" ") { it.voiceOverLine },
             cta = updatedScenes.lastOrNull()?.voiceOverLine ?: currentScript.cta,
             scenes = updatedScenes
         )
@@ -455,6 +708,11 @@ class KaryaFlowViewModel(
         val project = uiState.value.currentProject ?: return
         val idea = uiState.value.selectedIdea ?: return
         val script = uiState.value.script ?: return
+        val isDrama = localControlState.value.contentGoal == ContentGoal.DRAMA_SERIES
+        val scCount = if (isDrama) 6 else (script.scenes.size.takeIf { it > 0 } ?: localControlState.value.selectedSceneCount)
+        val perSceneSec = script.scenes.firstOrNull()?.durationSec?.coerceAtLeast(5) ?: if (isDrama) 10 else 5
+        val totalDurationSec = scCount * perSceneSec
+        val aspectCode = localControlState.value.selectedAspectRatio
         viewModelScope.launch {
             videoManager.resetProductionFiles()
             repository.resetProjectClips(project.id)
@@ -463,7 +721,7 @@ class KaryaFlowViewModel(
                 it.copy(
                     lastFrameUri = null,
                     isLoading = true,
-                    loadingMessage = "Menyiapkan 6 prompt video 9:16 (5 detik/scene = 30 detik), VO & .SRT...",
+                    loadingMessage = "Menyiapkan $scCount prompt video $aspectCode ($perSceneSec detik/scene = $totalDurationSec detik), VO & .SRT...",
                     errorMessage = null
                 )
             }
@@ -472,11 +730,12 @@ class KaryaFlowViewModel(
                 onSuccess = {
                     localControlState.update {
                         it.copy(
+                            dramaSeriesProfile = prefs.dramaSeriesProfile,
                             isLoading = false,
                             manualStepOverride = WorkflowStep.PRODUKSI,
                             autoStartProduction = true,
                             isMetaAiFullScreen = true,
-                            statusBanner = "Naskah disetujui! Membuka Meta AI Studio & menyiapkan auto-prompt 6 Scene otomatis..."
+                            statusBanner = "Naskah disetujui! Membuka Meta AI Studio & menyiapkan auto-prompt $scCount Scene ($aspectCode) otomatis..."
                         )
                     }
                 },
@@ -610,7 +869,8 @@ class KaryaFlowViewModel(
                 refreshLocalVideos()
 
                 var frameUriStr: String? = null
-                if (sceneIndex in 1..5) {
+                val maxScenes = uiState.value.scenes.size.takeIf { it > 0 } ?: localControlState.value.selectedSceneCount
+                if (sceneIndex in 1 until maxScenes) {
                     val clipUri = runCatching { Uri.parse(downloadedClip.localUri) }.getOrNull()
                     val frameFile = videoManager.extractLastFrame(sceneIndex, clipUri)
                     if (frameFile != null) {
@@ -648,11 +908,16 @@ class KaryaFlowViewModel(
             return
         }
 
+        val sceneDurationSec = uiState.value.scenes.firstOrNull { it.sceneIndex == sceneIndex }?.durationSec?.coerceAtLeast(5)
+            ?: uiState.value.scenes.firstOrNull()?.durationSec?.coerceAtLeast(5)
+            ?: if (localControlState.value.contentGoal == ContentGoal.DRAMA_SERIES) 10 else 5
         val enqueueResult = videoManager.enqueueMetaAiDownload(
             projectId = projectId,
             sceneIndex = sceneIndex,
             videoUrl = videoUrl,
             driveTreeUri = driveUri,
+            aspectRatioCode = localControlState.value.selectedAspectRatio,
+            sceneDurationSec = sceneDurationSec,
             onComplete = onClipSaved
         )
 
@@ -693,15 +958,21 @@ class KaryaFlowViewModel(
 
     fun mergeFinal30sVideo() {
         val project = uiState.value.currentProject ?: return
+        val isDrama = localControlState.value.contentGoal == ContentGoal.DRAMA_SERIES
+        val targetSceneCount = if (isDrama) 6 else (uiState.value.scenes.size.takeIf { it > 0 } ?: localControlState.value.selectedSceneCount)
+        val perSceneSec = uiState.value.scenes.firstOrNull()?.durationSec?.coerceAtLeast(5) ?: if (isDrama) 10 else 5
+        val totalDurationSec = targetSceneCount * perSceneSec
+        val aspectCode = localControlState.value.selectedAspectRatio
+        val storyGenre = localControlState.value.selectedGenre
         val combinedClips = (uiState.value.downloadedClips + uiState.value.scannedLocalClips)
-            .filter { it.sceneIndex in 1..6 && it.localUri.isNotBlank() }
+            .filter { it.sceneIndex in 1..targetSceneCount && it.localUri.isNotBlank() }
             .sortedBy { it.sceneIndex }
             .distinctBy { it.sceneIndex }
 
-        if (combinedClips.size < 6) {
+        if (combinedClips.size < targetSceneCount) {
             localControlState.update {
                 it.copy(
-                    errorMessage = "Butuh 6 klip (karyaflow_scene_1.mp4 s.d. karyaflow_scene_6.mp4) sebelum digabungkan menjadi 30 detik. Baru tersedia ${combinedClips.size}/6 klip."
+                    errorMessage = "Butuh $targetSceneCount klip (karyaflow_scene_1.mp4 s.d. karyaflow_scene_$targetSceneCount.mp4) sebelum digabungkan menjadi $totalDurationSec detik. Baru tersedia ${combinedClips.size}/$targetSceneCount klip."
                 )
             }
             return
@@ -709,19 +980,30 @@ class KaryaFlowViewModel(
 
         val voiceOver = uiState.value.voiceOverText
         val driveUri = if (prefs.autoDriveBackup) prefs.driveFolderUri else null
+        val audience = localControlState.value.audienceTarget
+        val voice = localControlState.value.selectedVoiceOption
+        val demoMode = localControlState.value.isDemoMode
 
         viewModelScope.launch {
             localControlState.update {
                 it.copy(
                     isMergingVideo = true,
                     isLoading = true,
-                    loadingMessage = "Media3 Transformer menggabungkan 6 klip (30 detik) + audio VO TTS...",
+                    loadingMessage = "Media3 menggabungkan $targetSceneCount klip ($totalDurationSec dtk · $aspectCode) + Gemini VO (100%) + Backsound Meta AI (20%)...",
                     errorMessage = null
                 )
             }
-            val mergeResult = videoManager.mergeSixClipsWithVoiceOver(
+            val mergeResult = videoManager.mergeClipsWithVoiceOver(
                 sceneClips = combinedClips,
+                expectedSceneCount = targetSceneCount,
+                expectedSceneDurationSec = perSceneSec,
+                aspectRatioCode = aspectCode,
                 voiceOverText = voiceOver,
+                audienceTarget = audience,
+                voiceOption = voice,
+                storyGenre = storyGenre,
+                geminiService = repository.geminiService,
+                useDemoMode = demoMode,
                 driveTreeUri = driveUri
             )
             mergeResult.fold(
@@ -733,7 +1015,7 @@ class KaryaFlowViewModel(
                             isMergingVideo = false,
                             isLoading = false,
                             manualStepOverride = WorkflowStep.CEK_VIDEO,
-                            statusBanner = "Video final 30 detik selesai digabung: Movies/KARYAFLOW_AI/${finalClip.fileName}" +
+                            statusBanner = "Video final $totalDurationSec detik selesai digabung: Movies/KARYAFLOW_AI/${finalClip.fileName}" +
                                 if (finalClip.driveBackedUp) " + Backup Google Drive" else ""
                         )
                     }
@@ -743,7 +1025,7 @@ class KaryaFlowViewModel(
                         it.copy(
                             isMergingVideo = false,
                             isLoading = false,
-                            errorMessage = err.message ?: "Gagal menggabungkan 6 klip dengan Media3 Transformer."
+                            errorMessage = err.message ?: "Gagal menggabungkan $targetSceneCount klip dengan Media3 Transformer."
                         )
                     }
                 }
@@ -762,6 +1044,7 @@ class KaryaFlowViewModel(
 
     fun resetProduction(clearFiles: Boolean = true) {
         val projectId = uiState.value.currentProject?.id ?: 0L
+        val scCount = uiState.value.scenes.size.takeIf { it > 0 } ?: localControlState.value.selectedSceneCount
         viewModelScope.launch {
             if (clearFiles) {
                 videoManager.resetProductionFiles()
@@ -774,7 +1057,7 @@ class KaryaFlowViewModel(
                 it.copy(
                     lastFrameUri = null,
                     statusBanner = if (clearFiles) {
-                        "Produksi direset dari nol: antrean 6 Scene dikosongkan & klip video lama dihapus bersih."
+                        "Produksi direset dari nol: antrean $scCount Scene dikosongkan & klip video lama dihapus bersih."
                     } else {
                         "Antrean produksi dikosongkan."
                     }
@@ -785,6 +1068,7 @@ class KaryaFlowViewModel(
 
     fun repeatProduction() {
         val project = uiState.value.currentProject ?: return
+        val scCount = uiState.value.scenes.size.takeIf { it > 0 } ?: localControlState.value.selectedSceneCount
         viewModelScope.launch {
             videoManager.resetProductionFiles()
             repository.resetProjectClips(project.id)
@@ -794,7 +1078,7 @@ class KaryaFlowViewModel(
                 it.copy(
                     lastFrameUri = null,
                     manualStepOverride = WorkflowStep.PRODUKSI,
-                    statusBanner = "Produksi diulang dari nol: antrean 6 Scene dikosongkan & file lama dibersihkan."
+                    statusBanner = "Produksi diulang dari nol: antrean $scCount Scene dikosongkan & file lama dibersihkan."
                 )
             }
         }
@@ -899,7 +1183,8 @@ class KaryaFlowViewModel(
         if (fullCaption.isNotBlank()) {
             videoManager.copyToClipboard(fullCaption)
         }
-        val fileName = current.finalVideoFileName ?: "FINAL_30s.mp4"
+        val fallbackDur = if (current.contentGoal == ContentGoal.DRAMA_SERIES) 60 else current.selectedSceneCount * 5
+        val fileName = current.finalVideoFileName ?: "FINAL_${fallbackDur}s.mp4"
         scheduleManager.enqueueSlotUploadWork(slot, fileName)
         viewModelScope.launch {
             delay(500L)
@@ -979,14 +1264,15 @@ class KaryaFlowViewModel(
     }
 
     private fun resolveBestFinalClip(state: KaryaFlowUiState): DownloadedClip? {
+        val fallbackDur = if (state.contentGoal == ContentGoal.DRAMA_SERIES) 60 else state.selectedSceneCount * 5
         return if (!state.finalVideoUri.isNullOrBlank()) {
             DownloadedClip(
                 sceneIndex = 0,
-                fileName = state.finalVideoFileName ?: "FINAL_30s.mp4",
+                fileName = state.finalVideoFileName ?: "FINAL_${fallbackDur}s.mp4",
                 localUri = state.finalVideoUri
             )
         } else {
-            state.scannedLocalClips.firstOrNull { it.fileName.startsWith("FINAL_30s", ignoreCase = true) }
+            state.scannedLocalClips.firstOrNull { it.fileName.startsWith("FINAL_", ignoreCase = true) }
                 ?: (state.downloadedClips + state.scannedLocalClips).firstOrNull()
         }
     }
@@ -1019,7 +1305,17 @@ class KaryaFlowViewModel(
     }
 
     private data class LocalControlState(
+        val selectedAspectRatio: String = AspectRatioOption.VERTICAL_9_16.code,
+        val selectedGenre: StoryGenre = StoryGenre.DRAMA_ID,
+        val dramaSeriesProfile: DramaSeriesProfile = DramaSeriesProfile(),
         val contentGoal: ContentGoal = ContentGoal.EDUCATION_VIRAL,
+        val audienceTarget: AudienceTarget = AudienceTarget.INDONESIA,
+        val selectedSceneCount: Int = 6,
+        val selectedVoiceOption: GeminiVoiceOption = GeminiVoiceOption.AOEDE,
+        val trendingTopics: List<TrendingTopic> = emptyList(),
+        val isLoadingTrends: Boolean = false,
+        val trendsFilterByNiche: Boolean = false,
+        val trendsError: String? = null,
         val salesProductName: String = "",
         val salesMainBenefitPromo: String = "",
         val salesTargetProblem: String = "",

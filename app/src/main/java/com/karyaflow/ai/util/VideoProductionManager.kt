@@ -12,9 +12,11 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
+import android.media.MediaPlayer
 import android.media.MediaScannerConnection
 import android.net.Uri
 import java.io.FileOutputStream
+import java.nio.ByteBuffer
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
@@ -25,8 +27,11 @@ import androidx.annotation.OptIn
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.documentfile.provider.DocumentFile
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.Presentation
 import androidx.media3.transformer.Composition
@@ -36,12 +41,21 @@ import androidx.media3.transformer.Effects
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.Transformer
+import com.karyaflow.ai.data.remote.GeminiService
+import com.karyaflow.ai.domain.model.AudienceTarget
 import com.karyaflow.ai.domain.model.DownloadedClip
+import com.karyaflow.ai.domain.model.GeminiVoiceOption
 import com.karyaflow.ai.domain.model.SocialPlatform
+import com.karyaflow.ai.domain.model.StoryGenre
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -85,7 +99,7 @@ class VideoProductionManager(private val context: Context) {
 
             val publicDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
             val folder = File(publicDir, "KARYAFLOW_AI")
-            var localFile = File(folder, pending.fileName)
+            val localFile = File(folder, pending.fileName)
 
             if (!localFile.exists() && folder.exists()) {
                 val base = pending.fileName.removeSuffix(".mp4")
@@ -130,6 +144,8 @@ class VideoProductionManager(private val context: Context) {
         sceneIndex: Int,
         videoUrl: String,
         driveTreeUri: String?,
+        aspectRatioCode: String = "9:16",
+        sceneDurationSec: Int = 5,
         onComplete: (DownloadedClip) -> Unit
     ): Result<String> {
         val parsed = runCatching { Uri.parse(videoUrl) }.getOrNull()
@@ -138,13 +154,13 @@ class VideoProductionManager(private val context: Context) {
             return Result.failure(IllegalArgumentException("URL video tidak valid: $videoUrl"))
         }
 
-        val safeIndex = sceneIndex.coerceIn(1, 6)
+        val safeIndex = sceneIndex.coerceIn(1, 12)
         val fileName = "karyaflow_scene_$safeIndex.mp4"
         deleteExistingSceneClip(fileName)
 
         val request = DownloadManager.Request(parsed)
-            .setTitle("KARYAFLOW AI • Scene $safeIndex (5s)")
-            .setDescription("Mengunduh klip asli 5 detik (9:16) dari Meta AI")
+            .setTitle("KARYAFLOW AI • Scene $safeIndex (${sceneDurationSec}s)")
+            .setDescription("Mengunduh klip asli $sceneDurationSec detik ($aspectRatioCode) dari Meta AI")
             .setMimeType("video/mp4")
             .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
             .setDestinationInExternalPublicDir(
@@ -173,7 +189,7 @@ class VideoProductionManager(private val context: Context) {
             val base64Part = dataUrl.substringAfter("base64,", "")
             require(base64Part.isNotBlank()) { "Data video blob kosong." }
             val bytes = android.util.Base64.decode(base64Part, android.util.Base64.DEFAULT)
-            val safeIndex = sceneIndex.coerceIn(1, 6)
+            val safeIndex = sceneIndex.coerceIn(1, 12)
             val fileName = "karyaflow_scene_$safeIndex.mp4"
             deleteExistingSceneClip(fileName)
 
@@ -237,8 +253,6 @@ class VideoProductionManager(private val context: Context) {
             if (folder.exists() && folder.isDirectory) {
                 folder.listFiles()?.forEach { file ->
                     val name = file.name
-                    // Delete karyaflow_scene_*.mp4 and any -1 variants, plus last_frame.jpg
-                    // Preserving FINAL_30s_*.mp4
                     val isSceneClip = name.startsWith("karyaflow_scene_") && name.endsWith(".mp4")
                     val isLastFrame = name == "last_frame.jpg"
                     if (isSceneClip || isLastFrame) {
@@ -249,7 +263,6 @@ class VideoProductionManager(private val context: Context) {
                 }
             }
 
-            // Also clean MediaStore entries for karyaflow_scene_*.mp4
             val scenePattern = "karyaflow_scene_%"
             val selection = "${MediaStore.Video.Media.DISPLAY_NAME} LIKE ?"
             context.contentResolver.delete(
@@ -317,12 +330,41 @@ class VideoProductionManager(private val context: Context) {
         }
     }
 
-    suspend fun synthesizeVoiceOverWav(voiceOverText: String): File? {
+    suspend fun synthesizeVoiceOverWav(
+        voiceOverText: String,
+        audienceTarget: AudienceTarget = AudienceTarget.INDONESIA,
+        voiceOption: GeminiVoiceOption = GeminiVoiceOption.AOEDE,
+        storyGenre: StoryGenre = StoryGenre.DRAMA_ID,
+        geminiService: GeminiService? = null,
+        useDemoMode: Boolean = false
+    ): File? {
         if (voiceOverText.isBlank()) return null
         val outFile = File(context.cacheDir, "karyaflow_vo_${System.currentTimeMillis()}.wav")
         if (outFile.exists()) outFile.delete()
 
-        val success = withTimeoutOrNull(20_000L) {
+        if (!useDemoMode && geminiService != null && geminiService.hasApiKey) {
+            val geminiRes = withTimeoutOrNull(45_000L) {
+                geminiService.synthesizeGeminiTtsWav(
+                    voiceOverText = voiceOverText,
+                    audienceTarget = audienceTarget,
+                    voiceOption = voiceOption,
+                    outFile = outFile,
+                    storyGenre = storyGenre
+                )
+            }
+            if (geminiRes?.isSuccess == true && outFile.exists() && outFile.length() > 44L) {
+                return outFile
+            }
+            runCatching { if (outFile.exists()) outFile.delete() }
+        }
+
+        val targetLocale = if (audienceTarget == AudienceTarget.GLOBAL_ENGLISH) {
+            Locale.US
+        } else {
+            Locale("id", "ID")
+        }
+
+        val success = withTimeoutOrNull(25_000L) {
             withContext(Dispatchers.Main) {
                 suspendCancellableCoroutine { cont ->
                     var ttsInstance: TextToSpeech? = null
@@ -334,8 +376,7 @@ class VideoProductionManager(private val context: Context) {
                             return@TextToSpeech
                         }
 
-                        val idLocale = Locale("id", "ID")
-                        val langResult = engine.setLanguage(idLocale)
+                        val langResult = engine.setLanguage(targetLocale)
                         if (langResult == TextToSpeech.LANG_MISSING_DATA ||
                             langResult == TextToSpeech.LANG_NOT_SUPPORTED
                         ) {
@@ -390,45 +431,73 @@ class VideoProductionManager(private val context: Context) {
     }
 
     @OptIn(UnstableApi::class)
-    suspend fun mergeSixClipsWithVoiceOver(
+    suspend fun mergeClipsWithVoiceOver(
         sceneClips: List<DownloadedClip>,
+        expectedSceneCount: Int = 6,
+        expectedSceneDurationSec: Int = 5,
+        aspectRatioCode: String = "9:16",
         voiceOverText: String,
-        driveTreeUri: String?
+        audienceTarget: AudienceTarget = AudienceTarget.INDONESIA,
+        voiceOption: GeminiVoiceOption = GeminiVoiceOption.AOEDE,
+        storyGenre: StoryGenre = StoryGenre.DRAMA_ID,
+        geminiService: GeminiService? = null,
+        useDemoMode: Boolean = false,
+        driveTreeUri: String? = null
     ): Result<DownloadedClip> {
+        val safeTargetCount = expectedSceneCount.coerceIn(3, 12)
+        val safeDurationPerScene = expectedSceneDurationSec.coerceIn(5, 10)
         val orderedClips = sceneClips
-            .filter { it.sceneIndex in 1..6 && it.localUri.isNotBlank() }
+            .filter { it.sceneIndex in 1..safeTargetCount && it.localUri.isNotBlank() }
             .sortedBy { it.sceneIndex }
             .distinctBy { it.sceneIndex }
 
-        if (orderedClips.size < 6) {
+        if (orderedClips.size < safeTargetCount) {
             return Result.failure(
                 IllegalStateException(
-                    "Butuh tepat 6 klip (karyaflow_scene_1.mp4 s.d. karyaflow_scene_6.mp4) sebelum digabungkan. Baru tersedia ${orderedClips.size}/6 klip."
+                    "Butuh tepat $safeTargetCount klip (karyaflow_scene_1.mp4 s.d. karyaflow_scene_$safeTargetCount.mp4) sebelum digabungkan. Baru tersedia ${orderedClips.size}/$safeTargetCount klip."
                 )
             )
         }
 
+        val totalDurationSec = safeTargetCount * safeDurationPerScene
+        val targetAspectRatioFloat = if (aspectRatioCode == "16:9") 16f / 9f else 9f / 16f
         val timestamp = System.currentTimeMillis()
-        val finalFileName = "FINAL_30s_$timestamp.mp4"
+        val finalFileName = "FINAL_${totalDurationSec}s_$timestamp.mp4"
         val tempOutFile = File(context.cacheDir, finalFileName)
         if (tempOutFile.exists()) tempOutFile.delete()
 
-        val voWavFile = synthesizeVoiceOverWav(voiceOverText)
+        val voWavFile = synthesizeVoiceOverWav(
+            voiceOverText = voiceOverText,
+            audienceTarget = audienceTarget,
+            voiceOption = voiceOption,
+            storyGenre = storyGenre,
+            geminiService = geminiService,
+            useDemoMode = useDemoMode
+        )
 
-        return try {
-            val exportResult = withContext(Dispatchers.Main) {
-                suspendCancellableCoroutine<Result<File>> { cont ->
-                    val verticalPresentation = Presentation.createForAspectRatio(
-                        9f / 16f,
+        @OptIn(UnstableApi::class)
+        suspend fun runTransformerExport(preserveMetaAudioAt20Percent: Boolean): Result<File> {
+            if (tempOutFile.exists()) tempOutFile.delete()
+            return withContext(Dispatchers.Main) {
+                suspendCancellableCoroutine { cont ->
+                    val targetPresentation = Presentation.createForAspectRatio(
+                        targetAspectRatioFloat,
                         Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
                     )
-                    val videoEffects = Effects(emptyList(), listOf(verticalPresentation))
 
                     val videoItems = orderedClips.map { clip ->
-                        EditedMediaItem.Builder(MediaItem.fromUri(Uri.parse(clip.localUri)))
-                            .setRemoveAudio(true)
-                            .setEffects(videoEffects)
-                            .build()
+                        val builder = EditedMediaItem.Builder(MediaItem.fromUri(Uri.parse(clip.localUri)))
+                        if (preserveMetaAudioAt20Percent) {
+                            val clipEffects = Effects(
+                                listOf(VolumeScalingAudioProcessor(0.20f)),
+                                listOf(targetPresentation)
+                            )
+                            builder.setEffects(clipEffects)
+                        } else {
+                            val clipEffects = Effects(emptyList(), listOf(targetPresentation))
+                            builder.setRemoveAudio(true).setEffects(clipEffects)
+                        }
+                        builder.build()
                     }
                     val videoSequence = EditedMediaItemSequence(videoItems)
 
@@ -478,6 +547,13 @@ class VideoProductionManager(private val context: Context) {
                     }
                 }
             }
+        }
+
+        return try {
+            var exportResult = runTransformerExport(preserveMetaAudioAt20Percent = true)
+            if (exportResult.isFailure) {
+                exportResult = runTransformerExport(preserveMetaAudioAt20Percent = false)
+            }
 
             if (exportResult.isFailure) {
                 return Result.failure(exportResult.exceptionOrNull() ?: IllegalStateException("Gagal merender video final."))
@@ -494,6 +570,41 @@ class VideoProductionManager(private val context: Context) {
         } finally {
             runCatching { if (tempOutFile.exists()) tempOutFile.delete() }
             runCatching { if (voWavFile?.exists() == true) voWavFile.delete() }
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    private class VolumeScalingAudioProcessor(
+        private val gain: Float = 0.20f
+    ) : BaseAudioProcessor() {
+
+        override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
+            if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT) {
+                return AudioProcessor.AudioFormat.NOT_SET
+            }
+            return inputAudioFormat
+        }
+
+        override fun queueInput(inputBuffer: ByteBuffer) {
+            val position = inputBuffer.position()
+            val limit = inputBuffer.limit()
+            val remaining = limit - position
+            if (remaining <= 0) return
+
+            val outputBuffer = replaceOutputBuffer(remaining)
+            var i = position
+            while (i + 1 < limit) {
+                val lo = inputBuffer.get(i).toInt() and 0xFF
+                val hi = inputBuffer.get(i + 1).toInt()
+                val sample = ((hi shl 8) or lo).toShort()
+                val scaled = (sample * gain).toInt()
+                    .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                outputBuffer.put((scaled and 0xFF).toByte())
+                outputBuffer.put(((scaled shr 8) and 0xFF).toByte())
+                i += 2
+            }
+            inputBuffer.position(limit)
+            outputBuffer.flip()
         }
     }
 
@@ -601,7 +712,7 @@ class VideoProductionManager(private val context: Context) {
                         MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
                         id
                     )
-                    val sceneMatch = if (name.startsWith("FINAL_30s", ignoreCase = true)) {
+                    val sceneMatch = if (name.startsWith("FINAL_", ignoreCase = true)) {
                         0
                     } else {
                         Regex("scene_(\\d+)").find(name)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 1
@@ -729,9 +840,16 @@ class VideoProductionManager(private val context: Context) {
     }
 }
 
-class VoiceOverPlayer(context: Context) {
+class VoiceOverPlayer(
+    private val context: Context,
+    private val geminiService: GeminiService? = null
+) {
     private var tts: TextToSpeech? = null
     private var isReady = false
+    private var mediaPlayer: MediaPlayer? = null
+    private var activeVoiceFile: File? = null
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var playbackJob: Job? = null
 
     private val _isSpeaking = MutableStateFlow(false)
     val isSpeaking: StateFlow<Boolean> = _isSpeaking.asStateFlow()
@@ -763,20 +881,112 @@ class VoiceOverPlayer(context: Context) {
         }
     }
 
-    fun speak(text: String) {
-        if (!isReady || text.isBlank()) return
+    fun speak(
+        text: String,
+        audienceTarget: AudienceTarget = AudienceTarget.INDONESIA,
+        voiceOption: GeminiVoiceOption = GeminiVoiceOption.AOEDE,
+        storyGenre: StoryGenre = StoryGenre.DRAMA_ID,
+        useDemoMode: Boolean = false
+    ) {
+        if (text.isBlank()) return
+        stop()
+
+        val canUseGeminiTts = !useDemoMode && geminiService != null && geminiService.hasApiKey
+        if (!canUseGeminiTts) {
+            speakWithAndroidTts(text, audienceTarget)
+            return
+        }
+
+        _isSpeaking.value = true
+        playbackJob = scope.launch {
+            val outFile = File(context.cacheDir, "karyaflow_preview_vo_${System.currentTimeMillis()}.wav")
+            val result = withTimeoutOrNull(30_000L) {
+                geminiService?.synthesizeGeminiTtsWav(
+                    voiceOverText = text,
+                    audienceTarget = audienceTarget,
+                    voiceOption = voiceOption,
+                    outFile = outFile,
+                    storyGenre = storyGenre
+                )
+            }
+            if (result?.isSuccess == true && outFile.exists() && outFile.length() > 44L) {
+                playWavFile(outFile)
+            } else {
+                runCatching { if (outFile.exists()) outFile.delete() }
+                speakWithAndroidTts(text, audienceTarget)
+            }
+        }
+    }
+
+    private fun playWavFile(file: File) {
+        runCatching {
+            mediaPlayer?.release()
+            activeVoiceFile?.delete()
+            activeVoiceFile = file
+            val player = MediaPlayer().apply {
+                setDataSource(file.absolutePath)
+                setOnCompletionListener {
+                    _isSpeaking.value = false
+                    runCatching { release() }
+                    if (mediaPlayer === this) mediaPlayer = null
+                    runCatching {
+                        activeVoiceFile?.delete()
+                        activeVoiceFile = null
+                    }
+                }
+                setOnErrorListener { _, _, _ ->
+                    _isSpeaking.value = false
+                    true
+                }
+                prepare()
+                start()
+            }
+            mediaPlayer = player
+            _isSpeaking.value = true
+        }.onFailure {
+            _isSpeaking.value = false
+        }
+    }
+
+    private fun speakWithAndroidTts(text: String, audienceTarget: AudienceTarget) {
+        if (!isReady || text.isBlank()) {
+            _isSpeaking.value = false
+            return
+        }
+        val locale = if (audienceTarget == AudienceTarget.GLOBAL_ENGLISH) {
+            Locale.US
+        } else {
+            Locale("id", "ID")
+        }
+        val res = tts?.setLanguage(locale)
+        if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
+            tts?.language = Locale.getDefault()
+        }
         _isSpeaking.value = true
         tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "karyaflow_vo_${System.currentTimeMillis()}")
     }
 
     fun stop() {
+        playbackJob?.cancel()
+        playbackJob = null
+        runCatching {
+            mediaPlayer?.stop()
+            mediaPlayer?.release()
+        }
+        mediaPlayer = null
+        runCatching {
+            activeVoiceFile?.delete()
+            activeVoiceFile = null
+        }
         tts?.stop()
         _isSpeaking.value = false
     }
 
     fun release() {
-        tts?.stop()
+        stop()
+        scope.cancel()
         tts?.shutdown()
         tts = null
     }
 }
+

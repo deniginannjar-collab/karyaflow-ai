@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="navy_primary">#0A2558</color>
+    <color name="navy_primary">#6366F1</color>
     <color name="amber_accent">#F59E0B</color>
-    <color name="bg_soft_gray">#F3F4F6</color>
+    <color name="bg_soft_gray">#0B0F19</color>
 </resources>

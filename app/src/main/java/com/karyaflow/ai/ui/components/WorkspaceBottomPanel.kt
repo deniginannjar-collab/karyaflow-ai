@@ -5,7 +5,9 @@ import android.webkit.ValueCallback
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,37 +16,44 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Alarm
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.FolderOpen
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.NotificationsActive
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
-import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material.icons.rounded.Alarm
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.TrendingUp
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -59,36 +68,47 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.documentfile.provider.DocumentFile
+import com.karyaflow.ai.domain.model.AspectRatioOption
+import com.karyaflow.ai.domain.model.AudienceTarget
 import com.karyaflow.ai.domain.model.ContentGoal
+import com.karyaflow.ai.domain.model.NichePreset
 import com.karyaflow.ai.domain.model.ScheduleSlot
 import com.karyaflow.ai.domain.model.ScheduleSlotStatus
 import com.karyaflow.ai.domain.model.SocialPlatform
 import com.karyaflow.ai.domain.model.VideoIdea
 import com.karyaflow.ai.domain.model.WorkflowStep
 import com.karyaflow.ai.ui.KaryaFlowUiState
-import com.karyaflow.ai.ui.theme.AmberGold
-import com.karyaflow.ai.ui.theme.DarkText
-import com.karyaflow.ai.ui.theme.EmeraldSuccess
-import com.karyaflow.ai.ui.theme.GrayBadge
-import com.karyaflow.ai.ui.theme.MutedText
-import com.karyaflow.ai.ui.theme.NavyPrimary
-import com.karyaflow.ai.ui.theme.PureWhite
-import com.karyaflow.ai.ui.theme.SoftLightGray
-import com.karyaflow.ai.ui.theme.SubtleBorder
+import com.karyaflow.ai.ui.theme.CardBorder
+import com.karyaflow.ai.ui.theme.CoolGray
+import com.karyaflow.ai.ui.theme.CrispWhite
+import com.karyaflow.ai.ui.theme.CyanGlow
+import com.karyaflow.ai.ui.theme.ElectricIndigo
+import com.karyaflow.ai.ui.theme.ElevatedIndigo
+import com.karyaflow.ai.ui.theme.ObsidianBg
+import com.karyaflow.ai.ui.theme.SlateNavy
+import com.karyaflow.ai.ui.theme.StudioAmber
+import com.karyaflow.ai.ui.theme.StudioEmerald
+import com.karyaflow.ai.ui.theme.StudioInputBg
+import com.karyaflow.ai.ui.theme.studioTextFieldColors
 
 @Composable
 fun WorkspaceBottomPanel(
     state: KaryaFlowUiState,
     isSpeakingVo: Boolean,
+    onGenerateDramaEpisode: (Boolean) -> Unit,
+    onToggleTrendsFilterByNiche: (Boolean) -> Unit,
+    onRefreshTrendingTopics: () -> Unit,
     onStartCycle: () -> Unit,
     onSelectIdea: (VideoIdea) -> Unit,
     onUpdateScriptScene: (Int, String, String) -> Unit,
@@ -123,24 +143,26 @@ fun WorkspaceBottomPanel(
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        color = PureWhite,
-        shadowElevation = 2.dp,
-        border = BorderStroke(1.dp, SubtleBorder)
+        shape = RoundedCornerShape(16.dp),
+        color = SlateNavy,
+        border = BorderStroke(1.dp, CardBorder)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             WorkspacePanelHeader(step = state.activeStep)
-            HorizontalDivider(color = SubtleBorder)
+            HorizontalDivider(color = CardBorder)
 
             when (state.activeStep) {
                 WorkflowStep.IDE, WorkflowStep.PILIH_IDE -> {
                     IdeasWorkspaceSection(
                         state = state,
+                        onGenerateDramaEpisode = onGenerateDramaEpisode,
+                        onToggleTrendsFilterByNiche = onToggleTrendsFilterByNiche,
+                        onRefreshTrendingTopics = onRefreshTrendingTopics,
                         onStartCycle = onStartCycle,
                         onSelectIdea = onSelectIdea
                     )
@@ -151,7 +173,8 @@ fun WorkspaceBottomPanel(
                         state = state,
                         onUpdateScriptScene = onUpdateScriptScene,
                         onApproveScript = onApproveScript,
-                        onRegenerateScript = onRegenerateScript
+                        onRegenerateScript = onRegenerateScript,
+                        onGenerateDramaEpisode = onGenerateDramaEpisode
                     )
                 }
 
@@ -196,7 +219,8 @@ fun WorkspaceBottomPanel(
                         onCopyBestCaption = onCopyBestCaption,
                         onTriggerSlotNow = onTriggerSlotNow,
                         onShareToPlatform = onShareToPlatform,
-                        onProceedToAnalytics = onProceedToAnalytics
+                        onProceedToAnalytics = onProceedToAnalytics,
+                        onGenerateDramaEpisode = onGenerateDramaEpisode
                     )
                 }
 
@@ -204,7 +228,8 @@ fun WorkspaceBottomPanel(
                     AnalyticsWorkspaceSection(
                         state = state,
                         onSaveAnalytics = onSaveAnalytics,
-                        onStartNextCycle = onStartCycle
+                        onStartNextCycle = onStartCycle,
+                        onGenerateDramaEpisode = onGenerateDramaEpisode
                     )
                 }
             }
@@ -220,68 +245,251 @@ private fun WorkspacePanelHeader(step: WorkflowStep) {
     ) {
         Box(
             modifier = Modifier
-                .size(28.dp)
+                .size(30.dp)
                 .background(
-                    color = if (step.isHumanCheckpoint) AmberGold else NavyPrimary,
-                    shape = RoundedCornerShape(8.dp)
+                    color = if (step.isHumanCheckpoint) StudioAmber else ElectricIndigo,
+                    shape = RoundedCornerShape(9.dp)
                 ),
             contentAlignment = Alignment.Center
         ) {
             Text(
                 text = step.stepNumber.toString(),
-                color = if (step.isHumanCheckpoint) DarkText else PureWhite,
-                fontWeight = FontWeight.Bold,
+                color = if (step.isHumanCheckpoint) ObsidianBg else CrispWhite,
+                fontWeight = FontWeight.ExtraBold,
                 fontSize = 13.sp
             )
         }
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = "Ruang Kerja Langkah ${step.stepNumber}: ${step.title}",
+                text = "${step.stepNumber}. ${step.title}",
                 fontWeight = FontWeight.Bold,
                 fontSize = 15.sp,
-                color = DarkText
+                color = CrispWhite
             )
             Text(
-                text = if (step.isHumanCheckpoint) "Titik Cek Manusia • Perlu Persetujuanmu" else step.description,
+                text = step.description,
                 fontSize = 12.sp,
-                color = if (step.isHumanCheckpoint) NavyPrimary else MutedText,
-                fontWeight = if (step.isHumanCheckpoint) FontWeight.SemiBold else FontWeight.Normal
+                color = if (step.isHumanCheckpoint) StudioAmber else CoolGray,
+                fontWeight = FontWeight.Medium
             )
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun IdeasWorkspaceSection(
     state: KaryaFlowUiState,
+    onGenerateDramaEpisode: (Boolean) -> Unit,
+    onToggleTrendsFilterByNiche: (Boolean) -> Unit,
+    onRefreshTrendingTopics: () -> Unit,
     onStartCycle: () -> Unit,
     onSelectIdea: (VideoIdea) -> Unit
 ) {
+    val activeNiche = if (state.selectedNichePreset == NichePreset.CUSTOM.label) {
+        state.customNiche.ifBlank { NichePreset.TECH.label }
+    } else {
+        state.selectedNichePreset
+    }
+    val nicheTokens = remember(activeNiche) {
+        activeNiche
+            .lowercase()
+            .split(Regex("[\\s&/,_-]+"))
+            .filter { it.length >= 3 }
+    }
+    val filteredTrends = remember(state.trendingTopics, state.trendsFilterByNiche, nicheTokens) {
+        if (!state.trendsFilterByNiche || nicheTokens.isEmpty()) {
+            state.trendingTopics
+        } else {
+            val matched = state.trendingTopics.filter { topic ->
+                val haystack = topic.title.lowercase()
+                nicheTokens.any { token -> haystack.contains(token) }
+            }
+            matched.ifEmpty { state.trendingTopics }
+        }
+    }
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = StudioInputBg,
+        border = BorderStroke(1.dp, CardBorder)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.TrendingUp,
+                        contentDescription = null,
+                        tint = CyanGlow,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Column {
+                        Text(
+                            text = "TREN REAL-TIME (${if (state.audienceTarget == AudienceTarget.GLOBAL_ENGLISH) "GLOBAL" else "INDONESIA"})",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.5.sp,
+                            color = CrispWhite
+                        )
+                        Text(
+                            text = "${state.trendingTopics.size} topik terdeteksi",
+                            fontSize = 11.sp,
+                            color = CoolGray
+                        )
+                    }
+                }
+                OutlinedButton(
+                    onClick = onRefreshTrendingTopics,
+                    enabled = !state.isLoadingTrends,
+                    modifier = Modifier.defaultMinSize(minHeight = 40.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, CardBorder),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    if (state.isLoadingTrends) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(12.dp),
+                            strokeWidth = 2.dp,
+                            color = CyanGlow
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "Segarkan Tren",
+                            tint = CyanGlow,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text("Refresh", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = CrispWhite)
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FilterChip(
+                    selected = state.trendsFilterByNiche,
+                    onClick = { onToggleTrendsFilterByNiche(!state.trendsFilterByNiche) },
+                    modifier = Modifier.defaultMinSize(minHeight = 40.dp),
+                    label = {
+                        Text(
+                            text = "Sesuaikan Niche ($activeNiche)",
+                            fontSize = 11.sp
+                        )
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = ElevatedIndigo,
+                        selectedLabelColor = CrispWhite,
+                        containerColor = SlateNavy,
+                        labelColor = CoolGray
+                    ),
+                    border = FilterChipDefaults.filterChipBorder(
+                        enabled = true,
+                        selected = state.trendsFilterByNiche,
+                        borderColor = CardBorder,
+                        selectedBorderColor = ElectricIndigo
+                    )
+                )
+            }
+
+            if (state.trendsError != null && state.trendingTopics.isEmpty()) {
+                Text(
+                    text = state.trendsError,
+                    fontSize = 11.sp,
+                    color = CoolGray
+                )
+            } else if (filteredTrends.isNotEmpty()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    filteredTrends.take(15).forEach { topic ->
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = SlateNavy,
+                            border = BorderStroke(1.dp, CardBorder)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = topic.title,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = CrispWhite
+                                )
+                                if (topic.approxTraffic.isNotBlank()) {
+                                    Text(
+                                        text = "• ${topic.approxTraffic}",
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = StudioEmerald
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     if (state.ideas.isEmpty()) {
+        val isDrama = state.contentGoal == ContentGoal.DRAMA_SERIES
+        val aspectOption = AspectRatioOption.fromCode(state.selectedAspectRatio)
+        val scCount = if (isDrama) 6 else state.selectedSceneCount
+        val perSceneSec = if (isDrama) 10 else 5
+        val totalSeconds = scCount * perSceneSec
         Text(
-            text = "Belum ada siklus hari ini. Tekan tombol di bawah untuk mengirim 5 ide video viral sesuai niche pilihanmu.",
+            text = if (isDrama) {
+                "Siap menyusun Character Bible & Episode ${state.dramaSeriesProfile.episodeNumber} ($scCount Adegan × ${perSceneSec}s · ${aspectOption.code} · ${state.selectedGenre.label})."
+            } else {
+                "Siap meriset 5 konsep video ($scCount Scene × ${perSceneSec}s = ${totalSeconds}s · ${aspectOption.code} · ${state.selectedGenre.label})."
+            },
             fontSize = 13.sp,
-            color = MutedText
+            color = CoolGray
         )
         Button(
-            onClick = onStartCycle,
-            modifier = Modifier.fillMaxWidth(),
+            onClick = { if (isDrama) onGenerateDramaEpisode(false) else onStartCycle() },
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 48.dp),
             shape = RoundedCornerShape(12.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = NavyPrimary)
+            colors = ButtonDefaults.buttonColors(containerColor = ElectricIndigo, contentColor = CrispWhite)
         ) {
-            Text("Mulai Siklus Hari Ini", fontWeight = FontWeight.SemiBold)
+            Text(
+                text = if (isDrama) {
+                    "Buat Judul & Episode ${state.dramaSeriesProfile.episodeNumber}"
+                } else {
+                    "Riset 5 Konsep Sekarang"
+                },
+                fontWeight = FontWeight.Bold
+            )
         }
         return
     }
 
     Text(
-        text = if (state.autoSelectBestIdea) {
-            "Auto-Pilih Ide aktif: Ide #1 (skor viral tertinggi) dipilih otomatis setelah jeda 1 detik, atau ketuk ide lain secara manual:"
-        } else {
-            "Pilih 1 ide dari HP untuk langsung ditulis dan diperiksa AI:"
-        },
-        fontSize = 13.sp,
-        color = MutedText
+        text = "Pilih konsep untuk langsung menyusun naskah & prompt visual:",
+        fontSize = 12.sp,
+        color = CoolGray
     )
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -293,16 +501,16 @@ private fun IdeasWorkspaceSection(
                     .clickable { onSelectIdea(idea) },
                 shape = RoundedCornerShape(14.dp),
                 colors = CardDefaults.cardColors(
-                    containerColor = if (isSelected) Color(0xFFEEF2FF) else SoftLightGray
+                    containerColor = if (isSelected) ElevatedIndigo else StudioInputBg
                 ),
                 border = BorderStroke(
                     width = if (isSelected) 1.5.dp else 1.dp,
-                    color = if (isSelected) NavyPrimary else SubtleBorder
+                    color = if (isSelected) ElectricIndigo else CardBorder
                 )
             ) {
                 Column(
                     modifier = Modifier.padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -310,28 +518,25 @@ private fun IdeasWorkspaceSection(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Ide #${index + 1} • ${idea.angleTag}",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = NavyPrimary
+                            text = "KONSEP #${index + 1} · ${idea.angleTag.uppercase()}",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.5.sp,
+                            color = CyanGlow
                         )
                         if (isSelected) {
                             Text(
-                                text = if (index == 0 && state.autoSelectBestIdea) {
-                                    "Skor Tertinggi • Auto-Dipilih"
-                                } else {
-                                    "Dipilih"
-                                },
+                                text = "Terpilih",
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = EmeraldSuccess
+                                color = StudioEmerald
                             )
                         } else if (index == 0) {
                             Text(
-                                text = "Skor Viral #1",
+                                text = "Top Trend #1",
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = AmberGold
+                                color = StudioAmber
                             )
                         }
                     }
@@ -339,13 +544,27 @@ private fun IdeasWorkspaceSection(
                         text = idea.title,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Bold,
-                        color = DarkText
+                        color = CrispWhite
                     )
                     Text(
                         text = "Hook: \"${idea.hookAngle}\"",
                         fontSize = 12.sp,
-                        color = MutedText
+                        color = CoolGray
                     )
+                    if (idea.trendSource.isNotBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = StudioEmerald.copy(alpha = 0.14f)
+                        ) {
+                            Text(
+                                text = "Sumber: ${idea.trendSource}",
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = StudioEmerald
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -357,69 +576,78 @@ private fun ScriptCheckWorkspaceSection(
     state: KaryaFlowUiState,
     onUpdateScriptScene: (Int, String, String) -> Unit,
     onApproveScript: () -> Unit,
-    onRegenerateScript: (String) -> Unit
+    onRegenerateScript: (String) -> Unit,
+    onGenerateDramaEpisode: (Boolean) -> Unit
 ) {
     val script = state.script
     if (script == null) {
         Text(
-            text = "Pilih salah satu ide di Langkah 2 terlebih dahulu agar AI bisa menulis dan memeriksa naskahmu.",
+            text = "Pilih konsep pada langkah sebelumnya untuk menyusun naskah & breakdown adegan.",
             fontSize = 13.sp,
-            color = MutedText
+            color = CoolGray
         )
         return
     }
 
+    val isDrama = state.contentGoal == ContentGoal.DRAMA_SERIES
+    val aspectOption = AspectRatioOption.fromCode(state.selectedAspectRatio)
+    val scCount = script.scenes.size.takeIf { it > 0 } ?: if (isDrama) 6 else state.selectedSceneCount
+    val perSceneSec = script.scenes.firstOrNull()?.durationSec?.coerceAtLeast(5) ?: if (isDrama) 10 else 5
+    val totalSeconds = script.scenes.sumOf { it.durationSec.coerceAtLeast(5) }.takeIf { it > 0 } ?: (scCount * perSceneSec)
     var revisionNote by remember { mutableStateOf("") }
 
     Text(
-        text = "Naskah Lengkap 6 Scene × 5 Detik = 30 Detik (Bisa Dibaca & Diedit Sebelum Setuju):",
+        text = "$scCount Scene × ${perSceneSec}s = ${totalSeconds}s · ${aspectOption.code} · ${state.selectedGenre.label}",
         fontSize = 12.sp,
         fontWeight = FontWeight.Bold,
-        color = NavyPrimary
+        color = CyanGlow
     )
 
     if (script.masterVisualAnchor.isNotBlank()) {
         Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = Color(0xFFEFF6FF),
-            border = BorderStroke(1.dp, Color(0xFFBFDBFE))
+            shape = RoundedCornerShape(14.dp),
+            color = ElevatedIndigo,
+            border = BorderStroke(1.dp, ElectricIndigo.copy(alpha = 0.6f))
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(3.dp)
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text(
-                    text = "Master Visual Anchor (Kunci Konsistensi Scene 1–6)",
-                    fontSize = 11.sp,
+                    text = "MASTER VISUAL ANCHOR (SCENE 1–$scCount)",
+                    fontSize = 10.sp,
                     fontWeight = FontWeight.Bold,
-                    color = NavyPrimary
+                    letterSpacing = 0.6.sp,
+                    color = CyanGlow
                 )
                 Text(
                     text = script.masterVisualAnchor,
                     fontSize = 11.sp,
-                    color = DarkText
+                    lineHeight = 16.sp,
+                    color = CrispWhite
                 )
             }
         }
     }
 
     if (script.scenes.isNotEmpty()) {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             script.scenes.forEach { scene ->
+                val durSec = scene.durationSec.coerceAtLeast(perSceneSec)
                 val timeLabel = scene.timeWindow.ifBlank {
-                    val startSec = (scene.sceneIndex - 1) * 5
-                    val endSec = scene.sceneIndex * 5
-                    String.format("00:%02d - 00:%02d", startSec, endSec)
+                    val startSec = (scene.sceneIndex - 1) * durSec
+                    val endSec = scene.sceneIndex * durSec
+                    String.format("%02d:%02d - %02d:%02d", startSec / 60, startSec % 60, endSec / 60, endSec % 60)
                 }
                 val roleLabel = scene.roleLabel.ifBlank { "Adegan ${scene.sceneIndex}" }
                 val refLabel = when (scene.referenceType) {
-                    "MODEL" -> "Ref: Foto Model"
-                    "PRODUCT" -> "Ref: Foto Produk"
-                    "MODEL_AND_PRODUCT" -> "Ref: Model + Produk"
-                    "CONTINUITY_FRAME" -> "Ref: Frame Akhir Scene ${scene.sceneIndex - 1}"
-                    else -> "B-Roll Realistis"
+                    "MODEL" -> "Foto Model"
+                    "PRODUCT" -> "Foto Produk"
+                    "MODEL_AND_PRODUCT" -> "Model + Produk"
+                    "CONTINUITY_FRAME" -> "Frame Scene ${scene.sceneIndex - 1}"
+                    else -> if (state.selectedGenre.isAnimated3D) "3D CGI" else state.selectedGenre.label
                 }
                 val wordCount = scene.voiceOverLine
                     .trim()
@@ -428,8 +656,8 @@ private fun ScriptCheckWorkspaceSection(
 
                 Surface(
                     shape = RoundedCornerShape(14.dp),
-                    color = SoftLightGray,
-                    border = BorderStroke(1.dp, SubtleBorder)
+                    color = StudioInputBg,
+                    border = BorderStroke(1.dp, CardBorder)
                 ) {
                     Column(
                         modifier = Modifier
@@ -442,23 +670,50 @@ private fun ScriptCheckWorkspaceSection(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = "Scene ${scene.sceneIndex} ($timeLabel) — $roleLabel",
+                            Row(
                                 modifier = Modifier.weight(1f),
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = NavyPrimary
-                            )
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = ElevatedIndigo,
+                                    border = BorderStroke(1.dp, ElectricIndigo.copy(alpha = 0.5f))
+                                ) {
+                                    Text(
+                                        text = scene.sceneIndex.toString().padStart(2, '0'),
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = CyanGlow
+                                    )
+                                }
+                                Column {
+                                    Text(
+                                        text = roleLabel,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = CrispWhite,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = timeLabel,
+                                        fontSize = 10.sp,
+                                        color = CoolGray
+                                    )
+                                }
+                            }
                             Surface(
                                 shape = RoundedCornerShape(6.dp),
-                                color = if (scene.referenceType.isNotBlank()) Color(0xFFDBEAFE) else GrayBadge
+                                color = ElevatedIndigo
                             ) {
                                 Text(
                                     text = refLabel,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = if (scene.referenceType.isNotBlank()) NavyPrimary else MutedText
+                                    color = CrispWhite
                                 )
                             }
                         }
@@ -469,16 +724,17 @@ private fun ScriptCheckWorkspaceSection(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "Dialog / Narasi VO (Indonesia):",
+                                text = "Narasi VO (${if (state.audienceTarget == AudienceTarget.GLOBAL_ENGLISH) "English" else "Indonesia"})",
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = DarkText
+                                color = CoolGray
                             )
+                            val isWordCountGood = if (isDrama) wordCount in 18..32 else wordCount >= 10
                             Text(
-                                text = "$wordCount kata",
+                                text = "$wordCount kata${if (isDrama) " · target 22–26" else ""}",
                                 fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (wordCount >= 10) EmeraldSuccess else AmberGold
+                                fontWeight = FontWeight.Bold,
+                                color = if (isWordCountGood) StudioEmerald else StudioAmber
                             )
                         }
 
@@ -489,18 +745,19 @@ private fun ScriptCheckWorkspaceSection(
                             },
                             modifier = Modifier.fillMaxWidth(),
                             minLines = 2,
+                            colors = studioTextFieldColors(),
                             shape = RoundedCornerShape(10.dp),
                             textStyle = androidx.compose.ui.text.TextStyle(
                                 fontSize = 12.sp,
-                                color = DarkText
+                                color = CrispWhite
                             )
                         )
 
                         Text(
-                            text = "Prompt Visual Meta AI (Inggris):",
+                            text = "Prompt Visual (English)",
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
-                            color = DarkText
+                            color = CoolGray
                         )
 
                         OutlinedTextField(
@@ -510,10 +767,11 @@ private fun ScriptCheckWorkspaceSection(
                             },
                             modifier = Modifier.fillMaxWidth(),
                             minLines = 3,
+                            colors = studioTextFieldColors(),
                             shape = RoundedCornerShape(10.dp),
                             textStyle = androidx.compose.ui.text.TextStyle(
                                 fontSize = 11.sp,
-                                color = DarkText
+                                color = CrispWhite
                             )
                         )
                     }
@@ -523,8 +781,8 @@ private fun ScriptCheckWorkspaceSection(
     } else {
         Surface(
             shape = RoundedCornerShape(12.dp),
-            color = SoftLightGray,
-            border = BorderStroke(1.dp, SubtleBorder)
+            color = StudioInputBg,
+            border = BorderStroke(1.dp, CardBorder)
         ) {
             Column(
                 modifier = Modifier
@@ -533,35 +791,64 @@ private fun ScriptCheckWorkspaceSection(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    text = "Durasi Target: 30 detik utuh (6 Scene × 5 detik · 9:16)",
+                    text = "Durasi Target: ${totalSeconds}s ($scCount Scene × ${perSceneSec}s · ${aspectOption.code})",
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = NavyPrimary
+                    color = CyanGlow
                 )
-                ScriptBlock(label = "SCENE 1 · HOOK (0–5 dtk)", content = script.hook)
-                ScriptBlock(label = "SCENE 2–5 · ISI / DEMO (5–25 dtk)", content = script.body)
-                ScriptBlock(label = "SCENE 6 · CTA (25–30 dtk)", content = script.cta)
+                ScriptBlock(label = "SCENE 1 · HOOK (0–${perSceneSec}s)", content = script.hook)
+                ScriptBlock(label = "SCENE 2–${(scCount - 1).coerceAtLeast(2)} · KONFLIK", content = script.body)
+                ScriptBlock(label = "SCENE $scCount · KLIMAKS (${(scCount - 1) * perSceneSec}–${totalSeconds}s)", content = script.cta)
+            }
+        }
+    }
+
+    if (script.cliffhangerSummary.isNotBlank()) {
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = ElevatedIndigo,
+            border = BorderStroke(1.dp, CyanGlow.copy(alpha = 0.5f))
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = "CLIFFHANGER EPISODE ${state.dramaSeriesProfile.episodeNumber}",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.5.sp,
+                    color = CyanGlow
+                )
+                Text(
+                    text = script.cliffhangerSummary,
+                    fontSize = 12.sp,
+                    color = CrispWhite
+                )
             }
         }
     }
 
     Surface(
         shape = RoundedCornerShape(12.dp),
-        color = Color(0xFFFFFBEB),
-        border = BorderStroke(1.dp, Color(0xFFFDE68A))
+        color = StudioAmber.copy(alpha = 0.12f),
+        border = BorderStroke(1.dp, StudioAmber.copy(alpha = 0.45f))
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
             Text(
-                text = "Pemeriksaan Mandiri AI (Self-Critique)",
-                fontSize = 12.sp,
+                text = "CATATAN KUALITAS AI",
+                fontSize = 10.sp,
                 fontWeight = FontWeight.Bold,
-                color = Color(0xFF92400E)
+                letterSpacing = 0.5.sp,
+                color = StudioAmber
             )
             Spacer(modifier = Modifier.height(4.dp))
             Text(
                 text = script.selfCritiqueNote,
                 fontSize = 12.sp,
-                color = Color(0xFF78350F)
+                color = CrispWhite
             )
         }
     }
@@ -570,9 +857,10 @@ private fun ScriptCheckWorkspaceSection(
         value = revisionNote,
         onValueChange = { revisionNote = it },
         modifier = Modifier.fillMaxWidth(),
-        label = { Text("Catatan revisi opsional (jika ingin buat ulang)") },
-        placeholder = { Text("Misal: Buat hook lebih santai atau tambahkan contoh harga") },
+        label = { Text("Catatan revisi (opsional)", fontSize = 12.sp) },
+        placeholder = { Text("Misal: Hook lebih emosional atau tempo lebih cepat", fontSize = 12.sp) },
         singleLine = true,
+        colors = studioTextFieldColors(),
         shape = RoundedCornerShape(12.dp)
     )
 
@@ -582,22 +870,46 @@ private fun ScriptCheckWorkspaceSection(
     ) {
         OutlinedButton(
             onClick = { onRegenerateScript(revisionNote) },
-            modifier = Modifier.weight(1f),
-            shape = RoundedCornerShape(12.dp)
+            modifier = Modifier
+                .weight(1f)
+                .defaultMinSize(minHeight = 46.dp),
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, CardBorder)
         ) {
-            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+            Icon(Icons.Rounded.Refresh, contentDescription = null, tint = CoolGray, modifier = Modifier.size(16.dp))
             Spacer(modifier = Modifier.width(6.dp))
-            Text("Buat Ulang", fontWeight = FontWeight.SemiBold)
+            Text("Buat Ulang", fontWeight = FontWeight.SemiBold, color = CrispWhite)
         }
         Button(
             onClick = onApproveScript,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier
+                .weight(1f)
+                .defaultMinSize(minHeight = 46.dp),
             shape = RoundedCornerShape(12.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = NavyPrimary)
+            colors = ButtonDefaults.buttonColors(containerColor = ElectricIndigo, contentColor = CrispWhite)
         ) {
-            Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+            Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(modifier = Modifier.width(6.dp))
-            Text("Setuju Naskah", fontWeight = FontWeight.SemiBold)
+            Text("Setuju Naskah", fontWeight = FontWeight.Bold)
+        }
+    }
+
+    if (isDrama) {
+        OutlinedButton(
+            onClick = { onGenerateDramaEpisode(true) },
+            enabled = !state.isLoading,
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 44.dp),
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, CyanGlow)
+        ) {
+            Text(
+                text = "Lanjut Otomatis Episode ${state.dramaSeriesProfile.episodeNumber + 1}",
+                fontWeight = FontWeight.Bold,
+                fontSize = 12.sp,
+                color = CyanGlow
+            )
         }
     }
 }
@@ -607,14 +919,15 @@ private fun ScriptBlock(label: String, content: String) {
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(
             text = label,
-            fontSize = 11.sp,
+            fontSize = 10.sp,
             fontWeight = FontWeight.Bold,
-            color = MutedText
+            letterSpacing = 0.5.sp,
+            color = CoolGray
         )
         Text(
             text = content,
             fontSize = 13.sp,
-            color = DarkText
+            color = CrispWhite
         )
     }
 }
@@ -641,281 +954,217 @@ private fun ProductionWorkspaceSection(
     onProceedToVideoCheck: () -> Unit
 ) {
     val context = LocalContext.current
+    val isDrama = state.contentGoal == ContentGoal.DRAMA_SERIES
+    val aspectOption = AspectRatioOption.fromCode(state.selectedAspectRatio)
+    val scCount = state.scenes.size.takeIf { it > 0 } ?: if (isDrama) 6 else state.selectedSceneCount
+    val perSceneSec = state.scenes.firstOrNull()?.durationSec?.coerceAtLeast(5) ?: if (isDrama) 10 else 5
+    val totalSeconds = state.scenes.sumOf { it.durationSec.coerceAtLeast(5) }.takeIf { it > 0 } ?: (scCount * perSceneSec)
 
     if (state.scenes.isEmpty()) {
         Text(
-            text = "Setujui naskah di Langkah 4 terlebih dahulu untuk membuat 6 prompt visual Meta AI 9:16 (masing-masing 5 detik), Voice-Over, dan subtitle .SRT.",
+            text = "Setujui naskah pada langkah Review untuk membuka daftar prompt visual (${aspectOption.code}), Voice-Over Gemini, dan studio render.",
             fontSize = 13.sp,
-            color = MutedText
+            color = CoolGray
         )
         return
     }
 
-    Text(
-        text = "1. Daftar Prompt Siap Salin (6 Scene × 5 Detik = 30 Detik, 9:16)",
-        fontSize = 13.sp,
-        fontWeight = FontWeight.Bold,
-        color = DarkText
-    )
-
-    OutlinedButton(
-        onClick = {
-            val allText = state.scenes.joinToString("\n\n") { scene ->
-                val timeLabel = scene.timeWindow.ifBlank {
-                    String.format("00:%02d - 00:%02d", (scene.sceneIndex - 1) * 5, scene.sceneIndex * 5)
-                }
-                val roleText = if (scene.roleLabel.isNotBlank()) " — ${scene.roleLabel}" else ""
-                "Scene ${scene.sceneIndex} ($timeLabel)$roleText\n[VO]: ${scene.voiceOverLine}\n[Prompt Meta AI]: ${scene.visualPrompt}"
-            }
-            onCopyPromptText("Semua Prompt (6 Scene)", allText)
-        },
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp)
-    ) {
-        Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-        Spacer(modifier = Modifier.width(6.dp))
-        Text("Salin Semua Prompt (6 Scene)", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+    val readySceneClips = remember(state.downloadedClips, state.scannedLocalClips, scCount) {
+        (state.downloadedClips + state.scannedLocalClips)
+            .filter { it.sceneIndex in 1..scCount }
+            .sortedBy { it.sceneIndex }
+            .distinctBy { it.sceneIndex }
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        state.scenes.forEach { scene ->
-            val timeLabel = scene.timeWindow.ifBlank {
-                String.format("00:%02d - 00:%02d", (scene.sceneIndex - 1) * 5, scene.sceneIndex * 5)
-            }
-            val roleText = if (scene.roleLabel.isNotBlank()) " — ${scene.roleLabel}" else ""
-            val refLabel = when (scene.referenceType) {
-                "MODEL" -> "Ref: Foto Model"
-                "PRODUCT" -> "Ref: Foto Produk Asli"
-                "MODEL_AND_PRODUCT" -> "Ref: Foto Model + Produk"
-                else -> "Photorealistic Otomatis"
-            }
-
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = SoftLightGray,
-                border = BorderStroke(1.dp, SubtleBorder)
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Scene ${scene.sceneIndex} ($timeLabel)$roleText",
-                            modifier = Modifier.weight(1f),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = NavyPrimary
-                        )
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = if (scene.referenceType.isNotBlank()) Color(0xFFDBEAFE) else GrayBadge
-                        ) {
-                            Text(
-                                text = refLabel,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (scene.referenceType.isNotBlank()) NavyPrimary else MutedText
-                            )
-                        }
-                    }
-
-                    Text(
-                        text = "Dialog / Narasi VO: ${scene.voiceOverLine}",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = DarkText
-                    )
-
-                    Text(
-                        text = "Prompt Meta AI: ${scene.visualPrompt}",
-                        fontSize = 11.sp,
-                        color = MutedText
-                    )
-
-                    OutlinedButton(
-                        onClick = {
-                            onCopyPromptText("Prompt Scene ${scene.sceneIndex}", scene.visualPrompt)
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                            horizontal = 10.dp,
-                            vertical = 6.dp
-                        )
-                    ) {
-                        Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Salin Prompt", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                }
-            }
-        }
-    }
-
-    Text(
-        text = "2. Voice-Over (TextToSpeech) & Subtitle (.SRT)",
-        fontSize = 13.sp,
-        fontWeight = FontWeight.Bold,
-        color = DarkText
-    )
-
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        OutlinedButton(
-            onClick = {
-                if (isSpeakingVo) onStopVo() else onSpeakVo(state.voiceOverText)
-            },
-            modifier = Modifier.weight(1f),
-            shape = RoundedCornerShape(12.dp)
-        ) {
-            Icon(
-                imageVector = if (isSpeakingVo) Icons.Default.Stop else Icons.Default.VolumeUp,
-                contentDescription = null,
-                modifier = Modifier.size(18.dp)
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            Text(
-                text = if (isSpeakingVo) "Stop VO" else "Putar Suara VO",
-                fontSize = 12.sp
-            )
-        }
-
-        OutlinedButton(
-            onClick = onShareSrt,
-            modifier = Modifier.weight(1f),
-            shape = RoundedCornerShape(12.dp)
-        ) {
-            Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(modifier = Modifier.width(6.dp))
-            Text("Unduh / Share .SRT", fontSize = 12.sp)
-        }
-    }
-
+    // Timeline Editor Progress Panel
     Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = SoftLightGray,
-        border = BorderStroke(1.dp, SubtleBorder)
+        shape = RoundedCornerShape(16.dp),
+        color = StudioInputBg,
+        border = BorderStroke(1.dp, CardBorder)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Column {
                     Text(
-                        text = "Auto-Backup ke Google Drive",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = DarkText
+                        text = "TIMELINE EDITOR (${readySceneClips.size}/$scCount KLIP)",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.6.sp,
+                        color = CyanGlow
                     )
-                    val folderLabel = remember(state.driveFolderUri) {
-                        state.driveFolderUri?.let { uriStr ->
-                            DocumentFile.fromTreeUri(context, Uri.parse(uriStr))?.name ?: "Folder terpilih"
-                        } ?: "Belum pilih folder Drive"
-                    }
-                    Text(text = folderLabel, fontSize = 11.sp, color = MutedText)
+                    Text(
+                        text = "${totalSeconds}s · ${aspectOption.code} · ${state.selectedGenre.label}",
+                        fontSize = 11.sp,
+                        color = CoolGray
+                    )
                 }
-                Switch(
-                    checked = state.autoDriveBackup,
-                    onCheckedChange = { checked ->
-                        if (checked && state.driveFolderUri == null) {
-                            onPickDriveFolder()
-                        } else {
-                            onToggleAutoDriveBackup(checked)
+                OutlinedButton(
+                    onClick = onResetProduction,
+                    modifier = Modifier.defaultMinSize(minHeight = 40.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, CardBorder),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = null, tint = CoolGray, modifier = Modifier.size(14.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Reset", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = CrispWhite)
+                }
+            }
+
+            LinearProgressIndicator(
+                progress = { (readySceneClips.size.toFloat() / scCount.coerceAtLeast(1)).coerceIn(0f, 1f) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(4.dp)),
+                color = if (readySceneClips.size >= scCount) StudioEmerald else CyanGlow,
+                trackColor = CardBorder
+            )
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                (1..scCount).forEach { idx ->
+                    val clip = readySceneClips.firstOrNull { it.sceneIndex == idx }
+                    val sceneMeta = state.scenes.firstOrNull { it.sceneIndex == idx }
+                    val dur = sceneMeta?.durationSec?.coerceAtLeast(5) ?: perSceneSec
+                    val startSec = (idx - 1) * dur
+                    val endSec = idx * dur
+                    val timeWindow = sceneMeta?.timeWindow?.ifBlank { null }
+                        ?: String.format("%02d:%02d - %02d:%02d", startSec / 60, startSec % 60, endSec / 60, endSec % 60)
+                    val isCurrentActive = clip == null && state.autoPromptRunning && idx == readySceneClips.size + 1
+
+                    val statusColor = when {
+                        clip != null -> StudioEmerald
+                        isCurrentActive -> StudioAmber
+                        else -> CoolGray
+                    }
+                    val statusLabel = when {
+                        clip != null -> "Siap"
+                        isCurrentActive -> "Proses"
+                        else -> "Antrean"
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = SlateNavy,
+                        border = BorderStroke(
+                            width = 1.dp,
+                            color = when {
+                                clip != null -> StudioEmerald.copy(alpha = 0.55f)
+                                isCurrentActive -> StudioAmber.copy(alpha = 0.65f)
+                                else -> CardBorder
+                            }
+                        )
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .background(statusColor.copy(alpha = 0.16f), RoundedCornerShape(9.dp))
+                                        .border(1.dp, statusColor.copy(alpha = 0.5f), RoundedCornerShape(9.dp)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = idx.toString().padStart(2, '0'),
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = statusColor
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = "Scene $idx",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = CrispWhite
+                                        )
+                                        Text(
+                                            text = timeWindow,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = CyanGlow
+                                        )
+                                    }
+                                    Text(
+                                        text = clip?.fileName?.let {
+                                            "Movies/KARYAFLOW_AI/$it" + if (clip.driveBackedUp) " · Drive" else ""
+                                        } ?: "karyaflow_scene_$idx.mp4 (${dur}s)",
+                                        fontSize = 10.sp,
+                                        color = CoolGray,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = statusColor.copy(alpha = 0.16f)
+                                ) {
+                                    Text(
+                                        text = statusLabel,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = statusColor
+                                    )
+                                }
+                            }
+
+                            if (isCurrentActive) {
+                                LinearProgressIndicator(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(3.dp)
+                                        .clip(RoundedCornerShape(2.dp)),
+                                    color = StudioAmber,
+                                    trackColor = CardBorder
+                                )
+                            } else {
+                                LinearProgressIndicator(
+                                    progress = { if (clip != null) 1f else 0.06f },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(3.dp)
+                                        .clip(RoundedCornerShape(2.dp)),
+                                    color = if (clip != null) StudioEmerald else CardBorder,
+                                    trackColor = CardBorder
+                                )
+                            }
                         }
-                    },
-                    colors = SwitchDefaults.colors(checkedTrackColor = NavyPrimary)
-                )
-            }
-            OutlinedButton(
-                onClick = onPickDriveFolder,
-                shape = RoundedCornerShape(10.dp)
-            ) {
-                Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Pilih Folder Google Drive (SAF)", fontSize = 12.sp)
+                    }
+                }
             }
         }
     }
 
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = SoftLightGray,
-        border = BorderStroke(1.dp, SubtleBorder)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Text(
-                text = "Referensi & Kontinuitas Meta AI (Berurutan Ketat)",
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold,
-                color = DarkText
-            )
-            val anchorText = state.script?.masterVisualAnchor.orEmpty()
-            if (anchorText.isNotBlank()) {
-                Text(
-                    text = "✓ Master Visual Anchor aktif di semua 6 Scene (tokoh, pakaian & latar terkunci).",
-                    fontSize = 11.sp,
-                    color = NavyPrimary,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
-            Text(
-                text = if (!state.modelPhotoUri.isNullOrBlank()) {
-                    if (state.contentGoal == ContentGoal.SALES_AFFILIATE) {
-                        "✓ Foto Model aktif → dilampirkan ulang di Scene 1–6."
-                    } else {
-                        "✓ Foto Model aktif (Scene 1) → Scene 2–6 lanjut sambung last_frame.jpg."
-                    }
-                } else {
-                    if (state.contentGoal == ContentGoal.SALES_AFFILIATE) {
-                        "• Foto Model kosong → memakai deskripsi Master Visual Anchor realistis."
-                    } else {
-                        "✓ Kontinuitas Frame-to-Video aktif: frame akhir Scene N (last_frame.jpg) disambung ke Scene N+1."
-                    }
-                },
-                fontSize = 11.sp,
-                color = if (!state.modelPhotoUri.isNullOrBlank() || state.contentGoal == ContentGoal.EDUCATION_VIRAL) EmeraldSuccess else MutedText
-            )
-            if (state.contentGoal == ContentGoal.SALES_AFFILIATE) {
-                Text(
-                    text = if (state.productPhotoUris.isNotEmpty()) {
-                        "✓ ${state.productPhotoUris.size} Foto Produk Asli aktif → dilampirkan ulang di Scene 1–6 agar bentuk barang akurat."
-                    } else {
-                        "• Foto Produk belum dipilih (bisa diunggah di bagian input atas)."
-                    },
-                    fontSize = 11.sp,
-                    color = if (state.productPhotoUris.isNotEmpty()) EmeraldSuccess else MutedText
-                )
-            }
-        }
-    }
-
+    // Studio Meta AI WebView & Auto-Login
     Text(
-        text = "3. Studio Meta AI WebView & Auto-Downloader",
-        fontSize = 13.sp,
+        text = "STUDIO META AI & AUTO-DOWNLOADER",
+        fontSize = 11.sp,
         fontWeight = FontWeight.Bold,
-        color = DarkText
+        letterSpacing = 0.6.sp,
+        color = CoolGray
     )
 
     MetaAiAutoLoginCard(
@@ -928,6 +1177,8 @@ private fun ProductionWorkspaceSection(
     MetaAiWebViewPanel(
         scenes = state.scenes,
         contentGoal = state.contentGoal,
+        selectedAspectRatio = state.selectedAspectRatio,
+        selectedGenre = state.selectedGenre,
         isFullScreen = state.isMetaAiFullScreen,
         isAutoPromptRunning = state.autoPromptRunning,
         autoStartProduction = state.autoStartProduction,
@@ -945,99 +1196,276 @@ private fun ProductionWorkspaceSection(
         onCopyPromptText = onCopyPromptText
     )
 
-    val readySceneClips = remember(state.downloadedClips, state.scannedLocalClips) {
-        (state.downloadedClips + state.scannedLocalClips)
-            .filter { it.sceneIndex in 1..6 }
-            .sortedBy { it.sceneIndex }
-            .distinctBy { it.sceneIndex }
+    // Voice Over & Subtitle Controls
+    Text(
+        text = "AUDIO NARASI (${state.selectedVoiceOption.voiceName.uppercase()}) & SUBTITLE",
+        fontSize = 11.sp,
+        fontWeight = FontWeight.Bold,
+        letterSpacing = 0.6.sp,
+        color = CoolGray
+    )
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        OutlinedButton(
+            onClick = {
+                if (isSpeakingVo) onStopVo() else onSpeakVo(state.voiceOverText)
+            },
+            modifier = Modifier
+                .weight(1f)
+                .defaultMinSize(minHeight = 44.dp),
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, CardBorder)
+        ) {
+            Icon(
+                imageVector = if (isSpeakingVo) Icons.Rounded.Stop else Icons.Rounded.VolumeUp,
+                contentDescription = null,
+                tint = if (isSpeakingVo) StudioAmber else CyanGlow,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = if (isSpeakingVo) "Stop VO" else "Putar VO",
+                fontSize = 12.sp,
+                color = CrispWhite
+            )
+        }
+
+        OutlinedButton(
+            onClick = onShareSrt,
+            modifier = Modifier
+                .weight(1f)
+                .defaultMinSize(minHeight = 44.dp),
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, CardBorder)
+        ) {
+            Icon(Icons.Rounded.Download, contentDescription = null, tint = CyanGlow, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("Ekspor .SRT", fontSize = 12.sp, color = CrispWhite)
+        }
     }
 
+    // Prompt Cards
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
-            text = "Klip 5 Detik Siap (${readySceneClips.size}/6 Scene):",
-            fontSize = 12.sp,
+            text = "DAFTAR PROMPT ($scCount SCENE)",
+            fontSize = 11.sp,
             fontWeight = FontWeight.Bold,
-            color = if (readySceneClips.size >= 6) EmeraldSuccess else NavyPrimary
+            letterSpacing = 0.6.sp,
+            color = CoolGray
         )
         OutlinedButton(
-            onClick = onResetProduction,
-            shape = RoundedCornerShape(8.dp),
+            onClick = {
+                val allText = state.scenes.joinToString("\n\n") { scene ->
+                    val durSec = scene.durationSec.coerceAtLeast(perSceneSec)
+                    val startSec = (scene.sceneIndex - 1) * durSec
+                    val endSec = scene.sceneIndex * durSec
+                    val timeLabel = scene.timeWindow.ifBlank {
+                        String.format("%02d:%02d - %02d:%02d", startSec / 60, startSec % 60, endSec / 60, endSec % 60)
+                    }
+                    val roleText = if (scene.roleLabel.isNotBlank()) " — ${scene.roleLabel}" else ""
+                    "Scene ${scene.sceneIndex} ($timeLabel)$roleText\n[VO]: ${scene.voiceOverLine}\n[Prompt Meta AI]: ${scene.visualPrompt}"
+                }
+                onCopyPromptText("Semua Prompt ($scCount Scene)", allText)
+            },
+            modifier = Modifier.defaultMinSize(minHeight = 40.dp),
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(1.dp, CardBorder),
             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
         ) {
-            Icon(
-                imageVector = Icons.Default.Refresh,
-                contentDescription = null,
-                modifier = Modifier.size(14.dp)
-            )
-            Spacer(modifier = Modifier.width(4.dp))
-            Text(
-                text = "Reset & Ulangi Produksi",
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold
-            )
+            Icon(Icons.Rounded.ContentCopy, contentDescription = null, tint = CyanGlow, modifier = Modifier.size(14.dp))
+            Spacer(modifier = Modifier.width(5.dp))
+            Text("Salin Semua", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = CrispWhite)
         }
     }
 
-    (1..6).forEach { idx ->
-        val clip = readySceneClips.firstOrNull { it.sceneIndex == idx }
-        Text(
-            text = if (clip != null) {
-                "✓ Scene $idx (5s): Movies/KARYAFLOW_AI/${clip.fileName}" +
-                    if (clip.driveBackedUp) " [Drive ✓]" else ""
-            } else {
-                "• Scene $idx (5s): Menunggu giliran (karyaflow_scene_$idx.mp4)"
-            },
-            fontSize = 11.sp,
-            color = if (clip != null) EmeraldSuccess else MutedText
-        )
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        state.scenes.forEach { scene ->
+            val durSec = scene.durationSec.coerceAtLeast(perSceneSec)
+            val startSec = (scene.sceneIndex - 1) * durSec
+            val endSec = scene.sceneIndex * durSec
+            val timeLabel = scene.timeWindow.ifBlank {
+                String.format("%02d:%02d - %02d:%02d", startSec / 60, startSec % 60, endSec / 60, endSec % 60)
+            }
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = StudioInputBg,
+                border = BorderStroke(1.dp, CardBorder)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Scene ${scene.sceneIndex} · $timeLabel",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = CyanGlow
+                        )
+                        Surface(
+                            modifier = Modifier.clickable {
+                                onCopyPromptText("Prompt Scene ${scene.sceneIndex}", scene.visualPrompt)
+                            },
+                            shape = RoundedCornerShape(8.dp),
+                            color = ElevatedIndigo,
+                            border = BorderStroke(1.dp, ElectricIndigo.copy(alpha = 0.5f))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(Icons.Rounded.ContentCopy, contentDescription = null, tint = CyanGlow, modifier = Modifier.size(12.dp))
+                                Text("Salin", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = CrispWhite)
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = scene.voiceOverLine,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = CrispWhite
+                    )
+
+                    Text(
+                        text = scene.visualPrompt,
+                        fontSize = 11.sp,
+                        color = CoolGray,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+
+    // Drive Backup & Continuity Card
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = StudioInputBg,
+        border = BorderStroke(1.dp, CardBorder)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Backup Otomatis Google Drive",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = CrispWhite
+                    )
+                    val folderLabel = remember(state.driveFolderUri) {
+                        state.driveFolderUri?.let { uriStr ->
+                            DocumentFile.fromTreeUri(context, Uri.parse(uriStr))?.name ?: "Folder terpilih"
+                        } ?: "Belum pilih folder Drive"
+                    }
+                    Text(text = folderLabel, fontSize = 11.sp, color = CoolGray)
+                }
+                Switch(
+                    checked = state.autoDriveBackup,
+                    onCheckedChange = { checked ->
+                        if (checked && state.driveFolderUri == null) {
+                            onPickDriveFolder()
+                        } else {
+                            onToggleAutoDriveBackup(checked)
+                        }
+                    },
+                    colors = SwitchDefaults.colors(
+                        checkedTrackColor = ElectricIndigo,
+                        checkedThumbColor = CrispWhite,
+                        uncheckedTrackColor = SlateNavy,
+                        uncheckedThumbColor = CoolGray
+                    )
+                )
+            }
+            OutlinedButton(
+                onClick = onPickDriveFolder,
+                modifier = Modifier.defaultMinSize(minHeight = 42.dp),
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, CardBorder)
+            ) {
+                Icon(Icons.Rounded.FolderOpen, contentDescription = null, tint = CyanGlow, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Pilih Folder Drive", fontSize = 12.sp, color = CrispWhite)
+            }
+        }
     }
 
     if (!state.finalVideoFileName.isNullOrBlank()) {
         Surface(
             shape = RoundedCornerShape(12.dp),
-            color = Color(0xFFECFDF5),
-            border = BorderStroke(1.dp, Color(0xFFA7F3D0))
+            color = StudioEmerald.copy(alpha = 0.14f),
+            border = BorderStroke(1.dp, StudioEmerald.copy(alpha = 0.6f))
         ) {
             Text(
-                text = "Video Final 30s Siap: Movies/KARYAFLOW_AI/${state.finalVideoFileName}",
+                text = "Ekspor Final ${totalSeconds}s Siap: Movies/KARYAFLOW_AI/${state.finalVideoFileName}",
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(10.dp),
+                    .padding(12.dp),
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Bold,
-                color = EmeraldSuccess
+                color = StudioEmerald
             )
         }
     }
 
     Button(
         onClick = onMergeFinal30sVideo,
-        enabled = !state.isMergingVideo && !state.isLoading && readySceneClips.size >= 6,
-        modifier = Modifier.fillMaxWidth(),
+        enabled = !state.isMergingVideo && !state.isLoading && readySceneClips.size >= scCount,
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 48.dp),
         shape = RoundedCornerShape(12.dp),
-        colors = ButtonDefaults.buttonColors(containerColor = NavyPrimary)
+        colors = ButtonDefaults.buttonColors(
+            containerColor = ElectricIndigo,
+            contentColor = CrispWhite,
+            disabledContainerColor = ElevatedIndigo.copy(alpha = 0.45f),
+            disabledContentColor = CoolGray
+        )
     ) {
         Text(
             text = if (state.isMergingVideo) {
-                "Menggabungkan 6 Klip + VO TTS (30s)..."
+                "Menggabungkan $scCount Klip + VO + Backsound (${totalSeconds}s)..."
             } else {
-                "Gabungkan 6 Klip + VO TTS (Media3 30 Detik)"
+                "Gabungkan $scCount Klip + Gemini VO (${totalSeconds}s)"
             },
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 13.sp
+            fontWeight = FontWeight.Bold,
+            fontSize = 12.sp
         )
     }
 
     OutlinedButton(
         onClick = onProceedToVideoCheck,
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp)
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 44.dp),
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, CardBorder)
     ) {
-        Text("Lanjut Cek Video (Titik Cek 2)", fontWeight = FontWeight.SemiBold)
+        Text("Buka Pratinjau Video", fontWeight = FontWeight.SemiBold, color = CrispWhite)
     }
 }
 
@@ -1055,9 +1483,9 @@ private fun MetaAiAutoLoginCard(
     var showPassword by remember { mutableStateOf(false) }
 
     Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = SoftLightGray,
-        border = BorderStroke(1.dp, if (hasSavedCreds) EmeraldSuccess else SubtleBorder)
+        shape = RoundedCornerShape(14.dp),
+        color = StudioInputBg,
+        border = BorderStroke(1.dp, if (hasSavedCreds) StudioEmerald.copy(alpha = 0.7f) else CardBorder)
     ) {
         Column(
             modifier = Modifier
@@ -1068,6 +1496,7 @@ private fun MetaAiAutoLoginCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .defaultMinSize(minHeight = 44.dp)
                     .clickable { expanded = !expanded },
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
@@ -1075,54 +1504,55 @@ private fun MetaAiAutoLoginCard(
                 Row(
                     modifier = Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Default.Lock,
+                        imageVector = Icons.Rounded.Lock,
                         contentDescription = null,
-                        tint = if (hasSavedCreds) EmeraldSuccess else NavyPrimary,
+                        tint = if (hasSavedCreds) StudioEmerald else CyanGlow,
                         modifier = Modifier.size(18.dp)
                     )
                     Column {
                         Text(
-                            text = "Pengaturan Auto-Login Meta AI",
+                            text = "Auto-Login Meta AI (Lokal)",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
-                            color = DarkText
+                            color = CrispWhite
                         )
                         Text(
                             text = if (hasSavedCreds) {
-                                "Tersimpan lokal di HP (auto-fill saat halaman login muncul)"
+                                "Tersimpan terenkripsi di perangkat"
                             } else {
-                                "Opsional · Isi sekali agar form login Meta/FB/IG terisi otomatis"
+                                "Opsional · Isi sekali untuk auto-fill login"
                             },
-                            fontSize = 10.sp,
-                            color = if (hasSavedCreds) EmeraldSuccess else MutedText
+                            fontSize = 11.sp,
+                            color = if (hasSavedCreds) StudioEmerald else CoolGray
                         )
                     }
                 }
                 Icon(
-                    imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                    contentDescription = if (expanded) "Tutup pengaturan" else "Buka pengaturan",
-                    tint = DarkText
+                    imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = if (expanded) "Tutup" else "Buka",
+                    tint = CoolGray
                 )
             }
 
             AnimatedVisibility(visible = expanded) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "Kredensial hanya disimpan terenkripsi di HP kamu (EncryptedSharedPreferences) dan tidak pernah disimpan di kode sumber atau server.",
+                        text = "Disimpan terenkripsi lokal di perangkat melalui EncryptedSharedPreferences.",
                         fontSize = 11.sp,
-                        color = MutedText
+                        color = CoolGray
                     )
 
                     OutlinedTextField(
                         value = emailInput,
                         onValueChange = { emailInput = it },
                         modifier = Modifier.fillMaxWidth(),
-                        label = { Text("Email / Username Instagram atau Facebook", fontSize = 11.sp) },
+                        label = { Text("Email / Username Instagram / Facebook", fontSize = 11.sp) },
                         placeholder = { Text("nama@email.com atau username_ig", fontSize = 11.sp) },
                         singleLine = true,
+                        colors = studioTextFieldColors(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
                         shape = RoundedCornerShape(10.dp)
                     )
@@ -1132,8 +1562,9 @@ private fun MetaAiAutoLoginCard(
                         onValueChange = { passwordInput = it },
                         modifier = Modifier.fillMaxWidth(),
                         label = { Text("Password", fontSize = 11.sp) },
-                        placeholder = { Text("Masukkan password akun Meta/FB/IG", fontSize = 11.sp) },
+                        placeholder = { Text("Masukkan password akun", fontSize = 11.sp) },
                         singleLine = true,
+                        colors = studioTextFieldColors(),
                         visualTransformation = if (showPassword) {
                             VisualTransformation.None
                         } else {
@@ -1144,10 +1575,11 @@ private fun MetaAiAutoLoginCard(
                             IconButton(onClick = { showPassword = !showPassword }) {
                                 Icon(
                                     imageVector = if (showPassword) {
-                                        Icons.Default.VisibilityOff
+                                        Icons.Rounded.VisibilityOff
                                     } else {
-                                        Icons.Default.Visibility
+                                        Icons.Rounded.Visibility
                                     },
+                                    tint = CoolGray,
                                     contentDescription = if (showPassword) "Sembunyikan password" else "Lihat password"
                                 )
                             }
@@ -1161,12 +1593,13 @@ private fun MetaAiAutoLoginCard(
                     ) {
                         Button(
                             onClick = { onSaveCredentials(emailInput, passwordInput) },
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 44.dp),
                             shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = NavyPrimary)
+                            colors = ButtonDefaults.buttonColors(containerColor = ElectricIndigo, contentColor = CrispWhite)
                         ) {
-                            Text("Simpan di HP", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Simpan Lokal", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
 
                         if (hasSavedCreds) {
@@ -1176,10 +1609,11 @@ private fun MetaAiAutoLoginCard(
                                     passwordInput = ""
                                     onClearCredentials()
                                 },
+                                modifier = Modifier.defaultMinSize(minHeight = 44.dp),
                                 shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                                border = BorderStroke(1.dp, CardBorder)
                             ) {
-                                Text("Hapus", fontSize = 12.sp)
+                                Text("Hapus", fontSize = 12.sp, color = CoolGray)
                             }
                         }
                     }
@@ -1189,7 +1623,6 @@ private fun MetaAiAutoLoginCard(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun VideoCheckWorkspaceSection(
     state: KaryaFlowUiState,
@@ -1198,21 +1631,26 @@ private fun VideoCheckWorkspaceSection(
     onApproveVideo: () -> Unit,
     onRepeatProduction: () -> Unit
 ) {
-    val sceneClips = remember(state.downloadedClips, state.scannedLocalClips) {
+    val isDrama = state.contentGoal == ContentGoal.DRAMA_SERIES
+    val aspectOption = AspectRatioOption.fromCode(state.selectedAspectRatio)
+    val scCount = state.scenes.size.takeIf { it > 0 } ?: if (isDrama) 6 else state.selectedSceneCount
+    val perSceneSec = state.scenes.firstOrNull()?.durationSec?.coerceAtLeast(5) ?: if (isDrama) 10 else 5
+    val totalSeconds = state.scenes.sumOf { it.durationSec.coerceAtLeast(5) }.takeIf { it > 0 } ?: (scCount * perSceneSec)
+    val sceneClips = remember(state.downloadedClips, state.scannedLocalClips, scCount) {
         (state.downloadedClips + state.scannedLocalClips)
-            .filter { it.sceneIndex in 1..6 }
+            .filter { it.sceneIndex in 1..scCount }
             .sortedBy { it.sceneIndex }
             .distinctBy { it.sceneIndex }
     }
-    val finalVideoClip = remember(state.finalVideoUri, state.finalVideoFileName, state.scannedLocalClips) {
+    val finalVideoClip = remember(state.finalVideoUri, state.finalVideoFileName, state.scannedLocalClips, totalSeconds) {
         if (!state.finalVideoUri.isNullOrBlank()) {
             com.karyaflow.ai.domain.model.DownloadedClip(
                 sceneIndex = 0,
-                fileName = state.finalVideoFileName ?: "FINAL_30s.mp4",
+                fileName = state.finalVideoFileName ?: "FINAL_${totalSeconds}s.mp4",
                 localUri = state.finalVideoUri
             )
         } else {
-            state.scannedLocalClips.firstOrNull { it.fileName.startsWith("FINAL_30s", ignoreCase = true) }
+            state.scannedLocalClips.firstOrNull { it.fileName.startsWith("FINAL_", ignoreCase = true) }
         }
     }
     val previewItems = remember(finalVideoClip, sceneClips) {
@@ -1230,56 +1668,113 @@ private fun VideoCheckWorkspaceSection(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(
-            text = "Pratinjau 30s dari Movies/KARYAFLOW_AI/",
-            fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = DarkText
-        )
-        OutlinedButton(onClick = onRefreshLocalClips, shape = RoundedCornerShape(10.dp)) {
-            Text("Scan Folder", fontSize = 11.sp)
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "PRATINJAU TIMELINE (${totalSeconds}s · ${aspectOption.code})",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.6.sp,
+                color = CyanGlow
+            )
+            Text(
+                text = activeClip?.fileName ?: "Movies/KARYAFLOW_AI/",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                color = CrispWhite,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        OutlinedButton(
+            onClick = onRefreshLocalClips,
+            modifier = Modifier.defaultMinSize(minHeight = 40.dp),
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(1.dp, CardBorder)
+        ) {
+            Icon(Icons.Rounded.Refresh, contentDescription = null, tint = CyanGlow, modifier = Modifier.size(14.dp))
+            Spacer(modifier = Modifier.width(4.dp))
+            Text("Scan", fontSize = 11.sp, color = CrispWhite)
         }
     }
 
+    // Timeline Clip Strip
     if (previewItems.isNotEmpty()) {
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             previewItems.forEachIndexed { idx, clip ->
-                FilterChip(
-                    selected = selectedClipIdx == idx,
-                    onClick = { selectedClipIdx = idx },
-                    label = {
-                        Text(
-                            text = if (clip.sceneIndex == 0) "Video Final 30s" else "Scene ${clip.sceneIndex} (5s)",
-                            fontSize = 11.sp
+                val isSelected = selectedClipIdx == idx
+                val startSec = if (clip.sceneIndex == 0) 0 else (clip.sceneIndex - 1) * perSceneSec
+                val endSec = if (clip.sceneIndex == 0) totalSeconds else clip.sceneIndex * perSceneSec
+                val tc = String.format("%02d:%02d-%02d:%02d", startSec / 60, startSec % 60, endSec / 60, endSec % 60)
+
+                Surface(
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 48.dp)
+                        .clickable { selectedClipIdx = idx },
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (isSelected) ElevatedIndigo else StudioInputBg,
+                    border = BorderStroke(
+                        width = if (isSelected) 1.5.dp else 1.dp,
+                        color = if (isSelected) ElectricIndigo else CardBorder
+                    )
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .background(
+                                    color = if (clip.sceneIndex == 0) StudioEmerald else CyanGlow,
+                                    shape = CircleShape
+                                )
                         )
+                        Column {
+                            Text(
+                                text = if (clip.sceneIndex == 0) "Final ${totalSeconds}s" else "Scene ${clip.sceneIndex}",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = CrispWhite
+                            )
+                            Text(
+                                text = tc,
+                                fontSize = 9.sp,
+                                color = CoolGray
+                            )
+                        }
                     }
-                )
+                }
             }
         }
     }
 
-    activeClip?.let {
-        Text(
-            text = "File: Movies/KARYAFLOW_AI/${it.fileName}",
-            fontSize = 11.sp,
-            color = if (it.sceneIndex == 0) EmeraldSuccess else MutedText,
-            fontWeight = if (it.sceneIndex == 0) FontWeight.Bold else FontWeight.Normal
-        )
-    }
+    ExoVideoPlayer(
+        videoUriString = activeClip?.localUri.orEmpty(),
+        aspectRatio = aspectOption.ratioFloat
+    )
 
-    ExoVideoPlayer(videoUriString = activeClip?.localUri.orEmpty())
-
-    if (finalVideoClip == null && sceneClips.size >= 6) {
+    if (finalVideoClip == null && sceneClips.size >= scCount) {
         OutlinedButton(
             onClick = onMergeFinal30sVideo,
             enabled = !state.isMergingVideo && !state.isLoading,
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(12.dp)
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 46.dp),
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, ElectricIndigo)
         ) {
-            Text("Gabungkan 6 Klip + VO TTS (Media3 30 Detik)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            Text(
+                text = "Gabungkan $scCount Klip + VO + Backsound (${totalSeconds}s)",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                color = CyanGlow
+            )
         }
     }
 
@@ -1289,18 +1784,23 @@ private fun VideoCheckWorkspaceSection(
     ) {
         OutlinedButton(
             onClick = onRepeatProduction,
-            modifier = Modifier.weight(1f),
-            shape = RoundedCornerShape(12.dp)
+            modifier = Modifier
+                .weight(1f)
+                .defaultMinSize(minHeight = 46.dp),
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, CardBorder)
         ) {
-            Text("Ulangi Produksi", fontWeight = FontWeight.SemiBold)
+            Text("Ulangi Produksi", fontWeight = FontWeight.SemiBold, color = CrispWhite)
         }
         Button(
             onClick = onApproveVideo,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier
+                .weight(1f)
+                .defaultMinSize(minHeight = 46.dp),
             shape = RoundedCornerShape(12.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = NavyPrimary)
+            colors = ButtonDefaults.buttonColors(containerColor = ElectricIndigo, contentColor = CrispWhite)
         ) {
-            Text("Setuju Tayang", fontWeight = FontWeight.SemiBold)
+            Text("Setuju & Publikasi", fontWeight = FontWeight.Bold)
         }
     }
 }
@@ -1313,18 +1813,23 @@ private fun PostingWorkspaceSection(
     onCopyBestCaption: (String) -> Unit,
     onTriggerSlotNow: (ScheduleSlot) -> Unit,
     onShareToPlatform: (ScheduleSlot, SocialPlatform) -> Unit,
-    onProceedToAnalytics: () -> Unit
+    onProceedToAnalytics: () -> Unit,
+    onGenerateDramaEpisode: (Boolean) -> Unit
 ) {
+    val isDrama = state.contentGoal == ContentGoal.DRAMA_SERIES
+    val aspectOption = AspectRatioOption.fromCode(state.selectedAspectRatio)
+    val scCount = state.scenes.size.takeIf { it > 0 } ?: if (isDrama) 6 else state.selectedSceneCount
+    val perSceneSec = state.scenes.firstOrNull()?.durationSec?.coerceAtLeast(5) ?: if (isDrama) 10 else 5
+    val totalSeconds = state.scenes.sumOf { it.durationSec.coerceAtLeast(5) }.takeIf { it > 0 } ?: (scCount * perSceneSec)
     val bestCaption = state.captions.firstOrNull()
     val fullCaptionText = bestCaption?.let { "${it.caption}\n\n${it.hashtags}".trim() }
         ?: state.selectedIdea?.title.orEmpty()
-    val finalFileName = state.finalVideoFileName ?: "FINAL_30s.mp4"
+    val finalFileName = state.finalVideoFileName ?: "FINAL_${totalSeconds}s.mp4"
 
-    // Master toggle: Jadwal Otomatis 3x Sehari (06:00, 13:00, 18:00 WIB)
     Surface(
         shape = RoundedCornerShape(14.dp),
-        color = if (state.scheduleAutoUploadEnabled) Color(0xFFEEF2FF) else SoftLightGray,
-        border = BorderStroke(1.dp, if (state.scheduleAutoUploadEnabled) NavyPrimary else SubtleBorder)
+        color = if (state.scheduleAutoUploadEnabled) ElevatedIndigo else StudioInputBg,
+        border = BorderStroke(1.dp, if (state.scheduleAutoUploadEnabled) ElectricIndigo else CardBorder)
     ) {
         Column(
             modifier = Modifier
@@ -1340,49 +1845,58 @@ private fun PostingWorkspaceSection(
                 Row(
                     modifier = Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Default.Alarm,
+                        imageVector = Icons.Rounded.Alarm,
                         contentDescription = null,
-                        tint = NavyPrimary,
+                        tint = CyanGlow,
                         modifier = Modifier.size(20.dp)
                     )
                     Column {
                         Text(
-                            text = "Aktifkan Pengingat & Auto-Upload 3x Sehari (06:00, 13:00, 18:00)",
+                            text = "Pengingat & Jadwal Rilis 3x Sehari",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
-                            color = DarkText
+                            color = CrispWhite
                         )
                         Text(
                             text = if (state.scheduleAutoUploadEnabled) {
-                                "AlarmManager (Exact) & WorkManager aktif setiap hari WIB"
+                                "Aktif harian · 06:00, 13:00, 18:00 WIB"
                             } else {
-                                "Jadwal otomatis nonaktif — aktifkan untuk notifikasi 3x sehari"
+                                "Nonaktif · Aktifkan untuk pengingat otomatis"
                             },
                             fontSize = 11.sp,
-                            color = if (state.scheduleAutoUploadEnabled) NavyPrimary else MutedText
+                            color = if (state.scheduleAutoUploadEnabled) CyanGlow else CoolGray
                         )
                     }
                 }
                 Switch(
                     checked = state.scheduleAutoUploadEnabled,
                     onCheckedChange = onToggleScheduleAutoUpload,
-                    colors = SwitchDefaults.colors(checkedTrackColor = NavyPrimary)
+                    colors = SwitchDefaults.colors(
+                        checkedTrackColor = ElectricIndigo,
+                        checkedThumbColor = CrispWhite,
+                        uncheckedTrackColor = SlateNavy,
+                        uncheckedThumbColor = CoolGray
+                    )
                 )
             }
 
             if (state.scheduleAutoUploadEnabled && !state.canScheduleExactAlarms) {
                 OutlinedButton(
                     onClick = onOpenExactAlarmSettings,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(10.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 42.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, StudioAmber)
                 ) {
                     Text(
-                        text = "Izinkan Alarm Tepat Waktu (SCHEDULE_EXACT_ALARM)",
+                        text = "Izinkan Alarm Tepat Waktu",
                         fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold
+                        fontWeight = FontWeight.SemiBold,
+                        color = StudioAmber
                     )
                 }
             }
@@ -1391,39 +1905,38 @@ private fun PostingWorkspaceSection(
 
     Surface(
         shape = RoundedCornerShape(12.dp),
-        color = Color(0xFFECFDF5),
-        border = BorderStroke(1.dp, Color(0xFFA7F3D0))
+        color = StudioEmerald.copy(alpha = 0.14f),
+        border = BorderStroke(1.dp, StudioEmerald.copy(alpha = 0.55f))
     ) {
         Text(
-            text = "Antrean Video 30s (9:16): Movies/KARYAFLOW_AI/$finalFileName",
+            text = "Siap Upload (${totalSeconds}s · ${aspectOption.code}): Movies/KARYAFLOW_AI/$finalFileName",
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(10.dp),
             fontSize = 12.sp,
             fontWeight = FontWeight.SemiBold,
-            color = EmeraldSuccess
+            color = StudioEmerald
         )
     }
 
     if (bestCaption == null) {
         Surface(
             shape = RoundedCornerShape(12.dp),
-            color = SoftLightGray,
-            border = BorderStroke(1.dp, SubtleBorder)
+            color = StudioInputBg,
+            border = BorderStroke(1.dp, CardBorder)
         ) {
             Text(
-                text = "Setujui video di Langkah 6 untuk meracik 1 Caption Terbaik Otomatis + menyalin ke Clipboard. Tombol Facebook, TikTok & YouTube di bawah tetap siap dipakai.",
+                text = "Setujui video pada langkah Pratinjau untuk menghasilkan caption & hashtag otomatis.",
                 modifier = Modifier.padding(12.dp),
                 fontSize = 12.sp,
-                color = MutedText
+                color = CoolGray
             )
         }
     } else {
-        // 1 Caption Terbaik Otomatis (otomatis tersalin ke Clipboard HP)
         Surface(
             shape = RoundedCornerShape(14.dp),
-            color = SoftLightGray,
-            border = BorderStroke(1.dp, SubtleBorder)
+            color = StudioInputBg,
+            border = BorderStroke(1.dp, CardBorder)
         ) {
             Column(
                 modifier = Modifier
@@ -1437,44 +1950,49 @@ private fun PostingWorkspaceSection(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "1 Caption Terbaik Otomatis",
-                        fontSize = 12.sp,
+                        text = "CAPTION & HASHTAG UTAMA",
+                        fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
-                        color = NavyPrimary
+                        letterSpacing = 0.6.sp,
+                        color = CyanGlow
                     )
                     Surface(
                         shape = RoundedCornerShape(6.dp),
-                        color = Color(0xFFECFDF5)
+                        color = StudioEmerald.copy(alpha = 0.16f)
                     ) {
                         Text(
-                            text = if (state.captionAutoCopied) "Tersalin ke Clipboard ✓" else "Siap Tempel",
+                            text = if (state.captionAutoCopied) "Tersalin ✓" else "Siap Salin",
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
-                            color = EmeraldSuccess
+                            color = StudioEmerald
                         )
                     }
                 }
-                Text(text = bestCaption.caption, fontSize = 13.sp, color = DarkText)
-                Text(text = bestCaption.hashtags, fontSize = 12.sp, color = MutedText)
+                Text(text = bestCaption.caption, fontSize = 13.sp, color = CrispWhite)
+                Text(text = bestCaption.hashtags, fontSize = 12.sp, color = CoolGray)
                 OutlinedButton(
                     onClick = { onCopyBestCaption(fullCaptionText) },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(10.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 42.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, CardBorder)
                 ) {
-                    Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, tint = CyanGlow, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Salin Ulang Caption ke Clipboard", fontSize = 12.sp)
+                    Text("Salin Caption ke Clipboard", fontSize = 12.sp, color = CrispWhite)
                 }
             }
         }
     }
 
     Text(
-        text = "3 Kartu Jadwal Tayang Harian (06:00 • 13:00 • 18:00 WIB):",
-        fontSize = 12.sp,
+        text = "SLOT JADWAL HARIAN",
+        fontSize = 11.sp,
         fontWeight = FontWeight.Bold,
-        color = DarkText
+        letterSpacing = 0.6.sp,
+        color = CoolGray
     )
 
     val slotsToShow = if (state.scheduleSlots.isNotEmpty()) {
@@ -1488,9 +2006,8 @@ private fun PostingWorkspaceSection(
             val slot = slotState.slot
             Surface(
                 shape = RoundedCornerShape(14.dp),
-                color = PureWhite,
-                border = BorderStroke(1.dp, SubtleBorder),
-                shadowElevation = 1.dp
+                color = StudioInputBg,
+                border = BorderStroke(1.dp, CardBorder)
             ) {
                 Column(
                     modifier = Modifier
@@ -1507,37 +2024,29 @@ private fun PostingWorkspaceSection(
                             text = slot.title,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold,
-                            color = NavyPrimary
+                            color = CrispWhite
                         )
                         Surface(
                             shape = RoundedCornerShape(8.dp),
-                            color = Color(0xFFFEF3C7)
+                            color = StudioAmber.copy(alpha = 0.16f)
                         ) {
                             Text(
                                 text = slot.timeLabel,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.ExtraBold,
-                                color = Color(0xFF92400E)
+                                color = StudioAmber
                             )
                         }
                     }
 
                     Text(
-                        text = "Antrean: $finalFileName • ${slotState.statusText}" +
+                        text = "$finalFileName • ${slotState.statusText}" +
                             if (slotState.lastTriggeredLabel.isNotBlank()) " (${slotState.lastTriggeredLabel})" else "",
                         fontSize = 11.sp,
-                        color = if (slotState.webhookSent) EmeraldSuccess else MutedText,
+                        color = if (slotState.webhookSent) StudioEmerald else CoolGray,
                         fontWeight = FontWeight.Medium
                     )
-
-                    if (fullCaptionText.isNotBlank()) {
-                        Text(
-                            text = "Caption otomatis: \"${fullCaptionText.take(90)}${if (fullCaptionText.length > 90) "..." else ""}\"",
-                            fontSize = 11.sp,
-                            color = DarkText
-                        )
-                    }
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1546,24 +2055,23 @@ private fun PostingWorkspaceSection(
                         SocialPlatform.entries.forEach { platform ->
                             val btnColor = when (platform) {
                                 SocialPlatform.FACEBOOK -> Color(0xFF1877F2)
-                                SocialPlatform.TIKTOK -> Color(0xFF111827)
+                                SocialPlatform.TIKTOK -> ElevatedIndigo
                                 SocialPlatform.YOUTUBE -> Color(0xFFDC2626)
                             }
                             Button(
                                 onClick = { onShareToPlatform(slot, platform) },
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = 42.dp),
                                 shape = RoundedCornerShape(10.dp),
-                                contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                                    horizontal = 4.dp,
-                                    vertical = 8.dp
-                                ),
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = btnColor,
-                                    contentColor = PureWhite
+                                    contentColor = CrispWhite
                                 )
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.Share,
+                                    imageVector = Icons.Rounded.Share,
                                     contentDescription = null,
                                     modifier = Modifier.size(13.dp)
                                 )
@@ -1580,22 +2088,27 @@ private fun PostingWorkspaceSection(
 
                     OutlinedButton(
                         onClick = { onTriggerSlotNow(slot) },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(10.dp)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 42.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, CardBorder)
                     ) {
                         Icon(
-                            imageVector = Icons.Default.NotificationsActive,
+                            imageVector = Icons.Rounded.NotificationsActive,
                             contentDescription = null,
+                            tint = CyanGlow,
                             modifier = Modifier.size(15.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = if (state.webhookUrl.isNotBlank()) {
-                                "Uji Notifikasi + Salin Caption + Kirim Webhook"
+                                "Kirim Notifikasi + Webhook (${slot.timeLabel})"
                             } else {
-                                "Uji Notifikasi Jadwal ${slot.timeLabel} + Salin Caption"
+                                "Uji Notifikasi ${slot.timeLabel}"
                             },
-                            fontSize = 11.sp
+                            fontSize = 11.sp,
+                            color = CrispWhite
                         )
                     }
                 }
@@ -1605,10 +2118,30 @@ private fun PostingWorkspaceSection(
 
     OutlinedButton(
         onClick = onProceedToAnalytics,
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp)
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 44.dp),
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, CardBorder)
     ) {
-        Text("Sudah Tayang • Catat Analisa (Langkah 8)")
+        Text("Catat Analisa Performa", color = CrispWhite)
+    }
+
+    if (isDrama) {
+        Button(
+            onClick = { onGenerateDramaEpisode(true) },
+            enabled = !state.isLoading,
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 46.dp),
+            shape = RoundedCornerShape(12.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = ElectricIndigo, contentColor = CrispWhite)
+        ) {
+            Text(
+                text = "Lanjut Otomatis Episode ${state.dramaSeriesProfile.episodeNumber + 1}",
+                fontWeight = FontWeight.Bold
+            )
+        }
     }
 }
 
@@ -1616,16 +2149,17 @@ private fun PostingWorkspaceSection(
 private fun AnalyticsWorkspaceSection(
     state: KaryaFlowUiState,
     onSaveAnalytics: (Long, Long, String) -> Unit,
-    onStartNextCycle: () -> Unit
+    onStartNextCycle: () -> Unit,
+    onGenerateDramaEpisode: (Boolean) -> Unit
 ) {
     var viewsText by remember { mutableStateOf("") }
     var likesText by remember { mutableStateOf("") }
     var notesText by remember { mutableStateOf("") }
 
     Text(
-        text = "Catat hasil tayangan video ini agar Karyawan AI membuat ide berikutnya lebih tepat sasaran:",
+        text = "Catat metrik penayangan untuk memperkuat strategi konsep episode berikutnya.",
         fontSize = 13.sp,
-        color = MutedText
+        color = CoolGray
     )
 
     Row(
@@ -1639,6 +2173,7 @@ private fun AnalyticsWorkspaceSection(
             label = { Text("Views") },
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             singleLine = true,
+            colors = studioTextFieldColors(),
             shape = RoundedCornerShape(12.dp)
         )
         OutlinedTextField(
@@ -1648,6 +2183,7 @@ private fun AnalyticsWorkspaceSection(
             label = { Text("Likes") },
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             singleLine = true,
+            colors = studioTextFieldColors(),
             shape = RoundedCornerShape(12.dp)
         )
     }
@@ -1656,8 +2192,9 @@ private fun AnalyticsWorkspaceSection(
         value = notesText,
         onValueChange = { notesText = it },
         modifier = Modifier.fillMaxWidth(),
-        label = { Text("Catatan evaluasi (hook, komentar, retention)") },
-        placeholder = { Text("Misal: Hook pertanyaan berhasil tarik banyak komentar") },
+        label = { Text("Catatan evaluasi") },
+        placeholder = { Text("Misal: Hook pembuka kuat, retensi tinggi") },
+        colors = studioTextFieldColors(),
         shape = RoundedCornerShape(12.dp)
     )
 
@@ -1672,25 +2209,29 @@ private fun AnalyticsWorkspaceSection(
             likesText = ""
             notesText = ""
         },
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 46.dp),
         shape = RoundedCornerShape(12.dp),
-        colors = ButtonDefaults.buttonColors(containerColor = NavyPrimary)
+        colors = ButtonDefaults.buttonColors(containerColor = ElectricIndigo, contentColor = CrispWhite)
     ) {
-        Text("Simpan Analisa untuk Ide Besok", fontWeight = FontWeight.SemiBold)
+        Text("Simpan Analisa", fontWeight = FontWeight.Bold)
     }
 
     if (state.recentInsights.isNotEmpty()) {
-        HorizontalDivider(color = SubtleBorder)
+        HorizontalDivider(color = CardBorder)
         Text(
-            text = "Riwayat Insight Tersimpan (Konteks AI):",
-            fontSize = 12.sp,
+            text = "RIWAYAT INSIGHT",
+            fontSize = 10.sp,
             fontWeight = FontWeight.Bold,
-            color = DarkText
+            letterSpacing = 0.6.sp,
+            color = CoolGray
         )
         state.recentInsights.take(4).forEach { insight ->
             Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = SoftLightGray
+                shape = RoundedCornerShape(12.dp),
+                color = StudioInputBg,
+                border = BorderStroke(1.dp, CardBorder)
             ) {
                 Column(
                     modifier = Modifier
@@ -1702,23 +2243,43 @@ private fun AnalyticsWorkspaceSection(
                         text = "${insight.ideaTitle} (${insight.niche})",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = DarkText
+                        color = CrispWhite
                     )
                     Text(
                         text = "${insight.views} views • ${insight.likes} likes — ${insight.notes}",
                         fontSize = 11.sp,
-                        color = MutedText
+                        color = CoolGray
                     )
                 }
             }
         }
     }
 
+    if (state.contentGoal == ContentGoal.DRAMA_SERIES) {
+        Button(
+            onClick = { onGenerateDramaEpisode(true) },
+            enabled = !state.isLoading,
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 46.dp),
+            shape = RoundedCornerShape(12.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = ElectricIndigo, contentColor = CrispWhite)
+        ) {
+            Text(
+                text = "Lanjut Otomatis Episode ${state.dramaSeriesProfile.episodeNumber + 1}",
+                fontWeight = FontWeight.Bold
+            )
+        }
+    }
+
     OutlinedButton(
         onClick = onStartNextCycle,
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp)
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 44.dp),
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, CardBorder)
     ) {
-        Text("Mulai Siklus Baru dengan Insight Ini")
+        Text("Mulai Produksi Baru", color = CrispWhite)
     }
 }

@@ -4,11 +4,19 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKeys
+import com.karyaflow.ai.domain.model.AspectRatioOption
+import com.karyaflow.ai.domain.model.AudienceTarget
 import com.karyaflow.ai.domain.model.ContentGoal
+import com.karyaflow.ai.domain.model.DramaSeriesProfile
+import com.karyaflow.ai.domain.model.GeminiVoiceOption
 import com.karyaflow.ai.domain.model.NichePreset
+import com.karyaflow.ai.domain.model.SCENE_COUNT_OPTIONS
 import com.karyaflow.ai.domain.model.SalesProductBrief
 import com.karyaflow.ai.domain.model.ScheduleSlot
 import com.karyaflow.ai.domain.model.ScheduleSlotStatus
+import com.karyaflow.ai.domain.model.StoryGenre
+import com.karyaflow.ai.domain.model.VideoIdea
+import org.json.JSONArray
 
 class PreferencesStore(context: Context) {
     private val appContext = context.applicationContext
@@ -29,6 +37,80 @@ class PreferencesStore(context: Context) {
         }.getOrElse {
             appContext.getSharedPreferences("karyaflow_secure_fallback", Context.MODE_PRIVATE)
         }
+    }
+
+    var selectedAspectRatio: String
+        get() = AspectRatioOption.fromCode(prefs.getString(KEY_ASPECT_RATIO, AspectRatioOption.VERTICAL_9_16.code)).code
+        set(value) = prefs.edit().putString(KEY_ASPECT_RATIO, AspectRatioOption.fromCode(value).code).apply()
+
+    var selectedGenre: StoryGenre
+        get() = StoryGenre.fromName(prefs.getString(KEY_STORY_GENRE, StoryGenre.DRAMA_ID.name))
+        set(value) = prefs.edit().putString(KEY_STORY_GENRE, value.name).apply()
+
+    var dramaSeriesProfile: DramaSeriesProfile
+        get() = DramaSeriesProfile(
+            seriesTitle = prefs.getString(KEY_DRAMA_SERIES_TITLE, "") ?: "",
+            episodeNumber = prefs.getInt(KEY_DRAMA_EPISODE_NUMBER, 1).coerceAtLeast(1),
+            synopsis = prefs.getString(KEY_DRAMA_SYNOPSIS, "") ?: "",
+            characterBible = prefs.getString(KEY_DRAMA_CHARACTER_BIBLE, "") ?: "",
+            lastCliffhangerSummary = prefs.getString(KEY_DRAMA_LAST_CLIFFHANGER, "") ?: ""
+        )
+        set(value) {
+            prefs.edit()
+                .putString(KEY_DRAMA_SERIES_TITLE, value.seriesTitle.trim())
+                .putInt(KEY_DRAMA_EPISODE_NUMBER, value.episodeNumber.coerceAtLeast(1))
+                .putString(KEY_DRAMA_SYNOPSIS, value.synopsis.trim())
+                .putString(KEY_DRAMA_CHARACTER_BIBLE, value.characterBible.trim())
+                .putString(KEY_DRAMA_LAST_CLIFFHANGER, value.lastCliffhangerSummary.trim())
+                .apply()
+        }
+
+    var audienceTarget: AudienceTarget
+        get() = AudienceTarget.fromCode(prefs.getString(KEY_AUDIENCE_TARGET, AudienceTarget.INDONESIA.code))
+        set(value) = prefs.edit().putString(KEY_AUDIENCE_TARGET, value.code).apply()
+
+    var selectedSceneCount: Int
+        get() {
+            val stored = prefs.getInt(KEY_SELECTED_SCENE_COUNT, 6)
+            return if (stored in SCENE_COUNT_OPTIONS) stored else 6
+        }
+        set(value) {
+            val valid = if (value in SCENE_COUNT_OPTIONS) value else 6
+            prefs.edit().putInt(KEY_SELECTED_SCENE_COUNT, valid).apply()
+        }
+
+    var selectedVoiceOption: GeminiVoiceOption
+        get() = GeminiVoiceOption.fromVoiceName(prefs.getString(KEY_GEMINI_VOICE, GeminiVoiceOption.AOEDE.voiceName))
+        set(value) = prefs.edit().putString(KEY_GEMINI_VOICE, value.voiceName).apply()
+
+    var recentIdeaHistory: List<String>
+        get() {
+            val raw = prefs.getString(KEY_RECENT_IDEA_HISTORY, null) ?: return emptyList()
+            return runCatching {
+                val arr = JSONArray(raw)
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val item = arr.optString(i).trim()
+                        if (item.isNotBlank()) add(item)
+                    }
+                }.take(15)
+            }.getOrDefault(emptyList())
+        }
+        set(value) {
+            val arr = JSONArray()
+            value.filter { it.isNotBlank() }.distinct().take(15).forEach { arr.put(it) }
+            prefs.edit().putString(KEY_RECENT_IDEA_HISTORY, arr.toString()).apply()
+        }
+
+    fun recordRecentIdeas(ideas: List<VideoIdea>) {
+        if (ideas.isEmpty()) return
+        val newEntries = ideas.mapNotNull { idea ->
+            val title = idea.title.trim()
+            val hook = idea.hookAngle.trim()
+            if (title.isBlank()) null else "$title | Hook: $hook"
+        }
+        val merged = (newEntries + recentIdeaHistory).distinct().take(15)
+        recentIdeaHistory = merged
     }
 
     var selectedNichePreset: String
@@ -79,7 +161,7 @@ class PreferencesStore(context: Context) {
         get() {
             val raw = prefs.getString(KEY_PRODUCT_PHOTO_URIS, null) ?: return emptyList()
             return runCatching {
-                val arr = org.json.JSONArray(raw)
+                val arr = JSONArray(raw)
                 buildList {
                     for (i in 0 until arr.length()) {
                         val item = arr.optString(i)
@@ -89,7 +171,7 @@ class PreferencesStore(context: Context) {
             }.getOrDefault(emptyList())
         }
         set(value) {
-            val arr = org.json.JSONArray()
+            val arr = JSONArray()
             value.filter { it.isNotBlank() }.distinct().take(3).forEach { arr.put(it) }
             prefs.edit().putString(KEY_PRODUCT_PHOTO_URIS, arr.toString()).apply()
         }
@@ -170,6 +252,17 @@ class PreferencesStore(context: Context) {
     }
 
     companion object {
+        private const val KEY_ASPECT_RATIO = "selected_aspect_ratio"
+        private const val KEY_STORY_GENRE = "selected_story_genre"
+        private const val KEY_DRAMA_SERIES_TITLE = "drama_series_title"
+        private const val KEY_DRAMA_EPISODE_NUMBER = "drama_episode_number"
+        private const val KEY_DRAMA_SYNOPSIS = "drama_synopsis"
+        private const val KEY_DRAMA_CHARACTER_BIBLE = "drama_character_bible"
+        private const val KEY_DRAMA_LAST_CLIFFHANGER = "drama_last_cliffhanger"
+        private const val KEY_AUDIENCE_TARGET = "audience_target"
+        private const val KEY_SELECTED_SCENE_COUNT = "selected_scene_count"
+        private const val KEY_GEMINI_VOICE = "gemini_voice_option"
+        private const val KEY_RECENT_IDEA_HISTORY = "recent_idea_history_15"
         private const val KEY_NICHE_PRESET = "niche_preset"
         private const val KEY_CUSTOM_NICHE = "custom_niche"
         private const val KEY_DEMO_MODE = "demo_mode"

@@ -10,6 +10,7 @@ import android.os.Bundle
 import android.provider.Settings
 import android.webkit.ValueCallback
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -48,12 +49,15 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        )
         handleScheduleIntent(intent)
 
         setContent {
             val state by viewModel.uiState.collectAsStateWithLifecycle()
-            val voiceOverPlayer = remember { VoiceOverPlayer(this) }
+            val voiceOverPlayer = remember { VoiceOverPlayer(this, viewModel.geminiService) }
             val isSpeakingVo by voiceOverPlayer.isSpeaking.collectAsStateWithLifecycle()
 
             DisposableEffect(Unit) {
@@ -145,6 +149,15 @@ class MainActivity : ComponentActivity() {
                 KaryaFlowDashboardScreen(
                     state = state,
                     isSpeakingVo = isSpeakingVo,
+                    onSelectAspectRatio = viewModel::selectAspectRatio,
+                    onSelectGenre = viewModel::selectGenre,
+                    onUpdateDramaSeriesProfile = viewModel::updateDramaSeriesProfile,
+                    onGenerateDramaEpisode = viewModel::generateDramaEpisode,
+                    onSelectAudienceTarget = viewModel::selectAudienceTarget,
+                    onSelectSceneCount = viewModel::selectSceneCount,
+                    onSelectVoiceOption = viewModel::selectVoiceOption,
+                    onToggleTrendsFilterByNiche = viewModel::toggleTrendsFilterByNiche,
+                    onRefreshTrendingTopics = { viewModel.refreshTrendingTopics() },
                     onSelectContentGoal = viewModel::selectContentGoal,
                     onUpdateSalesProductName = viewModel::updateSalesProductName,
                     onUpdateSalesBenefitPromo = viewModel::updateSalesBenefitPromo,
@@ -161,7 +174,15 @@ class MainActivity : ComponentActivity() {
                     onApproveScript = viewModel::approveScript,
                     onRegenerateScript = viewModel::regenerateScript,
                     onCopyPromptText = viewModel::copyPromptToClipboard,
-                    onSpeakVo = voiceOverPlayer::speak,
+                    onSpeakVo = { text ->
+                        voiceOverPlayer.speak(
+                            text = text,
+                            audienceTarget = state.audienceTarget,
+                            voiceOption = state.selectedVoiceOption,
+                            storyGenre = state.selectedGenre,
+                            useDemoMode = state.isDemoMode
+                        )
+                    },
                     onStopVo = voiceOverPlayer::stop,
                     onShareSrt = viewModel::shareSrtSubtitle,
                     onPickModelPhoto = { modelPhotoPickerLauncher.launch("image/*") },

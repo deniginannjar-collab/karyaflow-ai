@@ -19,6 +19,7 @@ object JsonMapper {
                     put("title", idea.title)
                     put("hookAngle", idea.hookAngle)
                     put("angleTag", idea.angleTag)
+                    put("trendSource", idea.trendSource)
                 }
             )
         }
@@ -37,7 +38,8 @@ object JsonMapper {
                             id = obj.optString("id", "idea_${i + 1}"),
                             title = obj.optString("title", ""),
                             hookAngle = obj.optString("hookAngle", ""),
-                            angleTag = obj.optString("angleTag", "Viral")
+                            angleTag = obj.optString("angleTag", "Viral"),
+                            trendSource = obj.optString("trendSource", "")
                         )
                     )
                 }
@@ -54,6 +56,7 @@ object JsonMapper {
             put("selfCritiqueNote", script.selfCritiqueNote)
             put("estimatedSeconds", script.estimatedSeconds)
             put("masterVisualAnchor", script.masterVisualAnchor)
+            put("cliffhangerSummary", script.cliffhangerSummary)
             put("scenes", JSONArray(scenesToJson(script.scenes)))
         }.toString()
     }
@@ -64,14 +67,20 @@ object JsonMapper {
             val obj = JSONObject(json)
             val scenesArr = obj.optJSONArray("scenes")
             val parsedScenes = if (scenesArr != null) jsonToScenes(scenesArr.toString()) else emptyList()
+            val fallbackSeconds = if (parsedScenes.isNotEmpty()) {
+                parsedScenes.sumOf { it.durationSec.coerceAtLeast(5) }
+            } else {
+                30
+            }
             VideoScript(
                 hook = obj.optString("hook", ""),
                 body = obj.optString("body", ""),
                 cta = obj.optString("cta", ""),
                 selfCritiqueNote = obj.optString("selfCritiqueNote", ""),
-                estimatedSeconds = obj.optInt("estimatedSeconds", 30),
+                estimatedSeconds = obj.optInt("estimatedSeconds", fallbackSeconds),
                 scenes = parsedScenes,
-                masterVisualAnchor = obj.optString("masterVisualAnchor", "")
+                masterVisualAnchor = obj.optString("masterVisualAnchor", ""),
+                cliffhangerSummary = obj.optString("cliffhangerSummary", "")
             )
         }.getOrNull()
     }
@@ -102,13 +111,14 @@ object JsonMapper {
                 for (i in 0 until arr.length()) {
                     val obj = arr.getJSONObject(i)
                     val sceneNum = obj.optInt("sceneIndex", i + 1)
-                    val defaultWindow = defaultTimeWindow(sceneNum)
+                    val dur = obj.optInt("durationSec", 5).coerceAtLeast(5)
+                    val defaultWindow = defaultTimeWindow(sceneNum, dur)
                     add(
                         ScenePrompt(
                             sceneIndex = sceneNum,
                             visualPrompt = obj.optString("visualPrompt", ""),
                             voiceOverLine = obj.optString("voiceOverLine", ""),
-                            durationSec = obj.optInt("durationSec", 5),
+                            durationSec = dur,
                             roleLabel = obj.optString("roleLabel", ""),
                             referenceType = obj.optString("referenceType", ""),
                             timeWindow = obj.optString("timeWindow", "").ifBlank { defaultWindow }
@@ -119,10 +129,17 @@ object JsonMapper {
         }.getOrDefault(emptyList())
     }
 
-    private fun defaultTimeWindow(sceneIndex: Int): String {
-        val start = ((sceneIndex - 1).coerceAtLeast(0)) * 5
-        val end = start + 5
-        return String.format("00:%02d - 00:%02d", start, end)
+    private fun defaultTimeWindow(sceneIndex: Int, durationSec: Int = 5): String {
+        val dur = durationSec.coerceAtLeast(5)
+        val start = ((sceneIndex - 1).coerceAtLeast(0)) * dur
+        val end = start + dur
+        return "${formatTime(start)} - ${formatTime(end)}"
+    }
+
+    private fun formatTime(totalSeconds: Int): String {
+        val mins = totalSeconds / 60
+        val secs = totalSeconds % 60
+        return String.format("%02d:%02d", mins, secs)
     }
 
     fun clipsToJson(clips: List<DownloadedClip>): String {

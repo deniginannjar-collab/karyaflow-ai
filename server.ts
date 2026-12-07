@@ -54,6 +54,20 @@ function getGeminiClient(): GoogleGenAI | null {
   });
 }
 
+function getTtsClient(): GoogleGenAI | null {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey || apiKey === "MY_GEMINI_API_KEY") return null;
+  return new GoogleGenAI({
+    apiKey,
+    apiVersion: "v1beta",
+    httpOptions: {
+      headers: {
+        "User-Agent": "aistudio-build",
+      },
+    },
+  });
+}
+
 app.get("/api/android-files", (_req, res) => {
   const rootDir = process.cwd();
   const files = ANDROID_FILES_ALLOWLIST.map((relPath) => {
@@ -73,40 +87,306 @@ app.get("/api/android-files", (_req, res) => {
   res.json({ files });
 });
 
+interface ParsedTrendTopic {
+  title: string;
+  approxTraffic: string;
+  pubDate: string;
+}
+
+function decodeXmlEntities(raw: string): string {
+  return raw
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, "\"")
+    .replace(/&#39;/g, "'")
+    .trim();
+}
+
+function parseGoogleTrendsRssXml(xml: string): ParsedTrendTopic[] {
+  const items: ParsedTrendTopic[] = [];
+  const itemMatches = xml.match(/<item\b[\s\S]*?<\/item>/gi) ?? [];
+  for (const block of itemMatches) {
+    const titleMatch = block.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+    const trafficMatch = block.match(/<ht:approx_traffic[^>]*>([\s\S]*?)<\/ht:approx_traffic>/i);
+    const pubDateMatch = block.match(/<pubDate[^>]*>([\s\S]*?)<\/pubDate>/i);
+    const title = titleMatch ? decodeXmlEntities(titleMatch[1]) : "";
+    if (!title) continue;
+    items.push({
+      title,
+      approxTraffic: trafficMatch ? decodeXmlEntities(trafficMatch[1]) : "",
+      pubDate: pubDateMatch ? decodeXmlEntities(pubDateMatch[1]) : "",
+    });
+    if (items.length >= 15) break;
+  }
+  return items;
+}
+
+app.get("/api/trends", async (req, res) => {
+  const geo = req.query.geo === "US" ? "US" : "ID";
+  const url =
+    geo === "US"
+      ? "https://trends.google.com/trending/rss?geo=US"
+      : "https://trends.google.co.id/trending/rss?geo=ID";
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12000);
+    try {
+      const upstream = await fetch(url, {
+        headers: {
+          "User-Agent": "Mozilla/5.0 (compatible; KARYAFLOW-AI/1.0)",
+          Accept: "application/rss+xml, application/xml, text/xml",
+        },
+        signal: controller.signal,
+      });
+      if (!upstream.ok) {
+        res.status(502).json({ error: `Google Trends RSS HTTP ${upstream.status}`, topics: [] });
+        return;
+      }
+      const xml = await upstream.text();
+      const topics = parseGoogleTrendsRssXml(xml);
+      res.json({ geo, topics });
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Gagal memuat Google Trends RSS.";
+    res.status(502).json({ error: message, topics: [] });
+  }
+});
+
 const PHOTOREALISTIC_KEYWORDS =
-  "Photorealistic raw candid footage, real Indonesian person, natural skin texture with pores, shot on 35mm lens, natural lighting, slight handheld camera movement, 4k realistic video, no 3D render, no cartoon, no CGI";
+  "Photorealistic raw candid footage, real person, natural skin texture with pores, shot on 35mm lens, natural lighting, slight handheld camera movement, 4k realistic video, no 3D render, no cartoon, no CGI";
+
+const ANIMATION_3D_KEYWORDS =
+  "High-end 3D CGI cinematic animated movie style, Pixar and DreamWorks inspired expressive characters, rich volumetric lighting, finely detailed 3D textures, vibrant colors, 4k CGI animation, no live-action";
 
 const DEFAULT_MASTER_VISUAL_ANCHOR =
-  "Indonesian young person in early 20s, short textured black hair, wearing a clean navy blue crewneck t-shirt and dark grey chinos, seated in a warm sunlit modern minimalist Indonesian workspace with light wooden desk and indoor green plant, natural warm daylight from side window, 35mm lens, candid angle";
+  "Young adult in early 20s, short textured dark hair, wearing a clean navy blue crewneck t-shirt and dark grey chinos, seated in a warm sunlit modern minimalist workspace with light wooden desk and indoor green plant, natural warm daylight from side window, 35mm lens, candid angle";
 
-function ensurePhotorealisticPrompt(prompt: string): string {
-  const cleaned = prompt.trim();
-  if (cleaned.toLowerCase().includes("photorealistic raw candid footage")) {
-    return cleaned;
-  }
-  const base = cleaned.endsWith(",") ? cleaned.slice(0, -1).trim() : cleaned;
-  return `${base}, ${PHOTOREALISTIC_KEYWORDS}`;
+const GENRE_META: Record<
+  string,
+  { label: string; stylePrompt: string; bgmMood: string; ttsId: string; ttsEn: string; isAnimated3D: boolean }
+> = {
+  DRAMA_ID: {
+    label: "Drama Indonesia",
+    stylePrompt:
+      "cinematic Indonesian family/romantic TV drama photography, warm emotional lighting, expressive authentic Indonesian faces, 35mm lens shallow depth of field",
+    bgmMood: "warm emotional acoustic piano and gentle Indonesian strings instrumental mood",
+    ttsId: "Penuh penghayatan emosional ala film drama Indonesia yang hangat, dramatis, dan menyentuh",
+    ttsEn: "Warm, heartfelt cinematic drama storytelling tone with expressive emotional pacing",
+    isAnimated3D: false,
+  },
+  KDRAMA: {
+    label: "Drama Korea (K-Drama)",
+    stylePrompt:
+      "Korean drama (K-Drama) cinematic aesthetic, soft pastel golden-hour rim light, clean romantic urban atmosphere, 50mm anamorphic bokeh, expressive glances",
+    bgmMood: "romantic sentimental K-Drama OST piano and delicate strings instrumental mood",
+    ttsId: "Gaya penceritaan K-Drama yang lembut, romantis, penuh ketegangan hati, dan ekspresif",
+    ttsEn: "Sentimental K-Drama OST narration tone with intimate emotional cadence",
+    isAnimated3D: false,
+  },
+  ACTION: {
+    label: "Film Action / Laga",
+    stylePrompt:
+      "high-octane theatrical action cinema look, dynamic tracking camera motion, dramatic high-contrast teal-amber lighting, crisp motion detail, intense expressions",
+    bgmMood: "intense rhythmic cinematic action percussion and dark bass pulse instrumental mood",
+    ttsId: "Tegas, cepat, penuh adrenalin, berwibawa, dan memacu ketegangan ala trailer film laga",
+    ttsEn: "Bold, urgent theatrical action trailer voice with high intensity and punch",
+    isAnimated3D: false,
+  },
+  HORROR: {
+    label: "Horor / Misteri",
+    stylePrompt:
+      "eerie atmospheric mystery thriller cinematography, moody low-key shadows, cold moonlit blue & dim amber corridor light, suspenseful slow camera push-in",
+    bgmMood: "eerie tense mystery suspense drone and subtle haunting strings instrumental mood",
+    ttsId: "Pelan, mencekam, misterius, berbisik penuh ketegangan ala cerita horor malam",
+    ttsEn: "Low, eerie suspenseful mystery voice with chilling deliberate pauses",
+    isAnimated3D: false,
+  },
+  ANIMATION_3D: {
+    label: "Animasi 3D Sinematik",
+    stylePrompt: ANIMATION_3D_KEYWORDS,
+    bgmMood: "whimsical sweeping orchestral cinematic 3D animated film score instrumental mood",
+    ttsId: "Hidup, ekspresif, ceria dan imajinatif ala pengisi suara film animasi 3D layar lebar",
+    ttsEn: "Vibrant expressive theatrical 3D animated movie storyteller voice",
+    isAnimated3D: true,
+  },
+  COMEDY: {
+    label: "Komedi / Sketsa",
+    stylePrompt:
+      "bright lively modern comedy sketch cinematography, vibrant crisp indoor/outdoor daylight, expressive comedic timing and reaction shots, natural handheld punch",
+    bgmMood: "lighthearted bouncy playful pizzicato comedy sketch instrumental mood",
+    ttsId: "Santai, jenaka, ekspresif, penuh energi komedi sketsa yang mengundang tawa",
+    ttsEn: "Upbeat, witty comedic sketch timing with playful expressive inflection",
+    isAnimated3D: false,
+  },
+};
+
+function resolveGenreMeta(storyGenre?: string) {
+  return GENRE_META[String(storyGenre || "DRAMA_ID").toUpperCase()] ?? GENRE_META.DRAMA_ID;
+}
+
+function defaultTimeWindow(sceneIndex: number, durationSec = 5): string {
+  const step = Math.max(5, durationSec);
+  const start = Math.max(0, (sceneIndex - 1) * step);
+  const end = start + step;
+  const fmt = (sec: number) => {
+    const m = String(Math.floor(sec / 60)).padStart(2, "0");
+    const s = String(sec % 60).padStart(2, "0");
+    return `${m}:${s}`;
+  };
+  return `${fmt(start)} - ${fmt(end)}`;
 }
 
 function buildConsistentVisualPrompt(
   rawPrompt: string,
   masterVisualAnchor = DEFAULT_MASTER_VISUAL_ANCHOR,
-  sceneIndex = 1
+  sceneIndex = 1,
+  aspectRatio = "9:16",
+  storyGenre = "DRAMA_ID"
 ): string {
+  const isLandscape = aspectRatio === "16:9";
+  const aspectPrefix = isLandscape
+    ? "Horizontal 16:9 widescreen cinema aspect ratio, wide cinematic framing, "
+    : "Vertical 9:16 portrait aspect ratio, framed for mobile vertical screen, ";
+  const genre = resolveGenreMeta(storyGenre);
+  const styleKw = genre.isAnimated3D
+    ? ANIMATION_3D_KEYWORDS
+    : `${genre.stylePrompt}, ${PHOTOREALISTIC_KEYWORDS}`;
   const anchor = (masterVisualAnchor || DEFAULT_MASTER_VISUAL_ANCHOR).trim().replace(/\.$/, "");
   let base = rawPrompt.trim();
-  base = base.replace(/^Vertical 9:16 aspect ratio,?\s*/i, "");
-  base = base.replace(/,?\s*Photorealistic raw candid footage.*$/i, "").trim();
+  base = base.replace(/^(Vertical 9:16|Horizontal 16:9)[^,]*aspect ratio,?\s*(framed[^,]*,\s*|wide cinematic framing,?\s*)?/i, "");
+  base = base.replace(/,?\s*(Photorealistic raw candid footage|High-end 3D CGI cinematic).*$/i, "").trim();
   base = base.replace(/^Master Visual Anchor:?\s*[^.]+\.\s*/i, "").trim();
   base = base.replace(/^Continuing smoothly from previous scene[^:]*:\s*/i, "").trim();
+  base = base.replace(/^Continuing smoothly from Scene \d+[^:]*:\s*/i, "").trim();
+  base = base.replace(/^Scene 1 Hook setup:\s*/i, "").trim();
 
   const transition =
     sceneIndex > 1
       ? `Continuing smoothly from Scene ${sceneIndex - 1} end position with exact same character, identical outfit, same room, and consistent lighting angle: `
       : "Scene 1 Hook setup: ";
 
-  return `Vertical 9:16 aspect ratio, Master Visual Anchor: ${anchor}. ${transition}${base}, ${PHOTOREALISTIC_KEYWORDS}`;
+  return `${aspectPrefix}Master Visual Anchor: ${anchor}. ${transition}${base}, ${styleKw}`;
 }
+
+function extractJsonPayload(rawText: string): unknown {
+  const cleaned = rawText
+    .replace(/^```json\s*/i, "")
+    .replace(/^```\s*/i, "")
+    .replace(/```\s*$/i, "")
+    .trim();
+  try {
+    return JSON.parse(cleaned);
+  } catch {
+    const arrStart = cleaned.indexOf("[");
+    const arrEnd = cleaned.lastIndexOf("]");
+    const objStart = cleaned.indexOf("{");
+    const objEnd = cleaned.lastIndexOf("}");
+    if (arrStart !== -1 && arrEnd > arrStart && (objStart === -1 || arrStart < objStart)) {
+      return JSON.parse(cleaned.slice(arrStart, arrEnd + 1));
+    }
+    if (objStart !== -1 && objEnd > objStart) {
+      return JSON.parse(cleaned.slice(objStart, objEnd + 1));
+    }
+    throw new Error("Respons Gemini tidak berisi JSON valid.");
+  }
+}
+
+function wrapPcmAsWav(pcm: Buffer, sampleRate = 24000, channels = 1, bitsPerSample = 16): Buffer {
+  const byteRate = (sampleRate * channels * bitsPerSample) / 8;
+  const blockAlign = (channels * bitsPerSample) / 8;
+  const dataSize = pcm.length;
+  const header = Buffer.alloc(44);
+  header.write("RIFF", 0);
+  header.writeUInt32LE(36 + dataSize, 4);
+  header.write("WAVE", 8);
+  header.write("fmt ", 12);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(channels, 22);
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(byteRate, 28);
+  header.writeUInt16LE(blockAlign, 32);
+  header.writeUInt16LE(bitsPerSample, 34);
+  header.write("data", 36);
+  header.writeUInt32LE(dataSize, 40);
+  return Buffer.concat([header, pcm]);
+}
+
+app.post("/api/tts", async (req, res) => {
+  const ttsAi = getTtsClient();
+  if (!ttsAi) {
+    res.status(503).json({ error: "GEMINI_API_KEY belum dikonfigurasi." });
+    return;
+  }
+  const { text, voiceName, audienceTarget, storyGenre } = req.body ?? {};
+  const safeText = typeof text === "string" ? text.trim() : "";
+  if (!safeText) {
+    res.status(400).json({ error: "Teks Voice-Over kosong." });
+    return;
+  }
+  const safeVoice =
+    voiceName === "Puck" || voiceName === "Zephyr" || voiceName === "Aoede"
+      ? voiceName
+      : "Aoede";
+  const genre = resolveGenreMeta(typeof storyGenre === "string" ? storyGenre : "DRAMA_ID");
+  const ttsStyle =
+    audienceTarget === "US"
+      ? `${genre.ttsEn}, natural native American English voiceover`
+      : `${genre.ttsId}, intonasi Bahasa Indonesia yang natural dan jelas`;
+
+  try {
+    const response = await ttsAi.models.generateContent({
+      model: "gemini-3.8-flash-lite-tts",
+      contents: [
+        {
+          role: "user",
+          parts: [
+            {
+              text: safeText,
+              speechMetadata: {
+                style: ttsStyle,
+              },
+            } as Record<string, unknown>,
+          ],
+        },
+      ],
+      config: {
+        responseModalities: ["AUDIO"],
+        speechConfig: {
+          voiceConfig: {
+            prebuiltVoiceConfig: {
+              voiceName: safeVoice,
+            },
+          },
+        },
+      } as Record<string, unknown>,
+    });
+
+    const parts = response.candidates?.[0]?.content?.parts ?? [];
+    const inlineAudio = parts.find((p) => p.inlineData?.data)?.inlineData;
+    if (!inlineAudio?.data) {
+      res.status(502).json({ error: "Gemini TTS tidak mengembalikan audio." });
+      return;
+    }
+
+    const mime = inlineAudio.mimeType || "audio/wav";
+    const rawBuf = Buffer.from(inlineAudio.data, "base64");
+    const isWav = mime.includes("wav") || rawBuf.subarray(0, 4).toString("ascii") === "RIFF";
+    const wavBuf = isWav ? rawBuf : wrapPcmAsWav(rawBuf);
+    res.json({
+      audioBase64: wavBuf.toString("base64"),
+      mimeType: "audio/wav",
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Gemini TTS gagal.";
+    res.status(502).json({ error: message });
+  }
+});
 
 app.post("/api/studio/generate", async (req, res) => {
   const ai = getGeminiClient();
@@ -121,6 +401,13 @@ app.post("/api/studio/generate", async (req, res) => {
     action,
     niche,
     contentGoal,
+    audienceTarget,
+    aspectRatio,
+    storyGenre,
+    dramaProfile,
+    sceneCount,
+    trendingTopics,
+    recentIdeaHistory,
     salesBrief,
     insightContext,
     idea,
@@ -128,102 +415,180 @@ app.post("/api/studio/generate", async (req, res) => {
     script,
     referenceSummary,
   } = req.body ?? {};
+
   const safeNiche = typeof niche === "string" && niche.trim() ? niche.trim() : "Teknologi & HP";
   const isSales = contentGoal === "sales_affiliate";
+  const isDrama = contentGoal === "drama_series";
+  const isEnglish = audienceTarget === "US";
+  const safeAspectRatio = aspectRatio === "16:9" ? "16:9" : "9:16";
+  const aspectLabel = safeAspectRatio === "16:9" ? "Horizontal 16:9 landscape" : "Vertical 9:16 portrait";
+  const genre = resolveGenreMeta(typeof storyGenre === "string" ? storyGenre : "DRAMA_ID");
+  const safeSceneCount = isDrama
+    ? 6
+    : typeof sceneCount === "number" && Number.isFinite(sceneCount)
+    ? Math.max(3, Math.min(12, Math.round(sceneCount)))
+    : 6;
+  const perSceneDuration = isDrama ? 10 : 5;
+  const totalSeconds = safeSceneCount * perSceneDuration;
   const hasModelPhoto = Boolean(referenceSummary?.hasModelPhoto);
-  const productPhotoCount = isSales && typeof referenceSummary?.productPhotoCount === "number"
-    ? Math.max(0, Math.min(3, referenceSummary.productPhotoCount))
-    : 0;
-  const productName = typeof salesBrief?.productName === "string" && salesBrief.productName.trim()
-    ? salesBrief.productName.trim()
-    : `Produk Unggulan (${safeNiche})`;
-  const benefitPromo = typeof salesBrief?.mainBenefitPromo === "string" && salesBrief.mainBenefitPromo.trim()
-    ? salesBrief.mainBenefitPromo.trim()
-    : "Promo spesial & bergaransi";
-  const targetProblem = typeof salesBrief?.targetProblem === "string" && salesBrief.targetProblem.trim()
-    ? salesBrief.targetProblem.trim()
-    : `Masalah harian calon pembeli di niche ${safeNiche}`;
+  const productPhotoCount =
+    isSales && typeof referenceSummary?.productPhotoCount === "number"
+      ? Math.max(0, Math.min(3, referenceSummary.productPhotoCount))
+      : 0;
+  const productName =
+    typeof salesBrief?.productName === "string" && salesBrief.productName.trim()
+      ? salesBrief.productName.trim()
+      : isEnglish
+      ? `Featured ${safeNiche} Product`
+      : `Produk Unggulan (${safeNiche})`;
+  const benefitPromo =
+    typeof salesBrief?.mainBenefitPromo === "string" && salesBrief.mainBenefitPromo.trim()
+      ? salesBrief.mainBenefitPromo.trim()
+      : isEnglish
+      ? "special offer & official warranty"
+      : "Promo spesial & bergaransi";
+  const targetProblem =
+    typeof salesBrief?.targetProblem === "string" && salesBrief.targetProblem.trim()
+      ? salesBrief.targetProblem.trim()
+      : isEnglish
+      ? `everyday pain points in ${safeNiche}`
+      : `Masalah harian calon pembeli di niche ${safeNiche}`;
 
+  const trendsList: ParsedTrendTopic[] = Array.isArray(trendingTopics) ? trendingTopics.slice(0, 15) : [];
+  const trendsSummary =
+    trendsList.length > 0
+      ? trendsList
+          .map((t) => (t.approxTraffic ? `- ${t.title} (${t.approxTraffic})` : `- ${t.title}`))
+          .join("\n")
+      : isEnglish
+      ? "No cached RSS trends; use live Google Search Grounding."
+      : "Belum ada cache RSS; gunakan Google Search Grounding real-time.";
+
+  const blacklistList: string[] = Array.isArray(recentIdeaHistory)
+    ? recentIdeaHistory.filter((x): x is string => typeof x === "string" && x.trim().length > 0).slice(0, 15)
+    : [];
+  const blacklistText =
+    blacklistList.length > 0
+      ? blacklistList.map((t, idx) => `${idx + 1}. ${t}`).join("\n")
+      : isEnglish
+      ? "None yet."
+      : "Belum ada.";
+
+  const languageStrictRule = isEnglish
+    ? `STRICT LANGUAGE RULE:
+Target audience is GLOBAL / INTERNATIONAL (Native English). You MUST write 100% of titles, hooks, angle tags, role labels, voiceOverLine dialogues, selfCritiqueNote, cliffhangerSummary, and captions in natural native English. ZERO Indonesian words or mixed language allowed.`
+    : `ATURAN BAHASA INDONESIA:
+Target audiens adalah INDONESIA. Tulis judul, hook, roleLabel, voiceOverLine, selfCritiqueNote, cliffhangerSummary, dan caption dalam Bahasa Indonesia natural yang conversational (prompt visual Meta AI tetap Bahasa Inggris sinematik).`;
+
+  const useGrounding = action === "ideas" || action === "script";
   let prompt = "";
-  if (action === "ideas") {
-    const modeDirective = isSales
-      ? `MODE: KONTEN JUALAN (PRODUK & AFFILIATE).
-Produk/Jasa: "${productName}" | Keunggulan/Promo: "${benefitPromo}" | Target/Masalah: "${targetProblem}".
-Fokus hasilkan 5 sudut pandang jualan soft-selling & hard-selling:
-1. Problem-Agitate-Solve
-2. Review Jujur
-3. Sebelum vs Sesudah
-4. Unboxing / Demo Hasil
-5. Promo Terbatas`
-      : `MODE: KONTEN BIASA (EDUKASI & VIRAL).
-Fokus menghasilkan 5 ide yang memancing rasa penasaran tinggi, share, save, dan komentar aktif.`;
 
-    prompt = `Kamu adalah Kepala Strategi Konten AI di KARYAFLOW AI.
-Buat tepat 5 ide video pendek vertikal (TikTok / Reels / Shorts) berbahasa Indonesia untuk niche: "${safeNiche}".
+  if (action === "drama_bible") {
+    prompt = `You are Showrunner & Series Creator at KARYAFLOW AI.
+${languageStrictRule}
+Create an original serialized 1-minute micro-drama series concept for genre: "${genre.label}" and theme/niche: "${safeNiche}".
+Aspect Ratio: ${aspectLabel}.
+Requirements:
+1. "seriesTitle": short catchy episodic title.
+2. "synopsis": 2 crisp sentences setting up the ongoing mystery/conflict.
+3. "characterBible": detailed ENGLISH description of 2 recurring leads (exact names, ages, hairstyles, outfits with colors, signature room/location, lighting aesthetic matching "${genre.label}").
+Reply ONLY with valid JSON object:
+{"seriesTitle":"...","synopsis":"...","characterBible":"..."}`;
+  } else if (action === "ideas") {
+    const modeDirective = isDrama
+      ? `MODE: SERIALIZED 1-MINUTE DRAMA SERIES (${genre.label}).
+Series: "${dramaProfile?.seriesTitle || safeNiche}" — Episode ${dramaProfile?.episodeNumber || 1}.
+Generate 5 gripping episode concepts.`
+      : isSales
+      ? `MODE: SALES / AFFILIATE VIDEO.
+Product: "${productName}" | Key Benefit: "${benefitPromo}" | Pain Point: "${targetProblem}".
+Cover 5 distinct angles: Problem-Agitate-Solve, Honest Review, Before vs After, Hands-On Demo, Limited Offer.`
+      : `MODE: EDUCATION & VIRAL SHORT VIDEO (${genre.label}).
+Focus on fresh viral hooks, high saves/shares, and non-repetitive discoveries.`;
+
+    prompt = `You are Head of Content Strategy at KARYAFLOW AI.
+${languageStrictRule}
+Use Google Search Grounding + live Google Trends data below to generate EXACTLY 5 fresh ${aspectLabel} video ideas (${safeSceneCount} scenes × ${perSceneDuration}s = ${totalSeconds}s) for niche: "${safeNiche}" (${genre.label}).
 ${modeDirective}
-Konteks analisa sebelumnya: ${typeof insightContext === "string" && insightContext ? insightContext : "Belum ada data sebelumnya."}
-Balas HANYA dalam JSON array of objects:
-[{"id":"idea_1","title":"Judul singkat","hookAngle":"Hook 3 detik pertama","angleTag":"Problem-Agitate-Solve / Edukasi"}]`;
+
+LIVE GOOGLE TRENDS (${isEnglish ? "US / Global" : "Indonesia"}):
+${trendsSummary}
+
+ANTI-MONOTON BLACKLIST (DO NOT REPEAT OR CLOSELY PARAPHRASE ANY OF THESE ${blacklistList.length} RECENT IDEAS):
+${blacklistText}
+
+Previous analytics context: ${typeof insightContext === "string" && insightContext ? insightContext : "None."}
+
+Reply ONLY with valid JSON array (no markdown fences):
+[{"id":"idea_1","title":"Fresh compelling title","hookAngle":"3-second scroll-stopping hook","angleTag":"Angle tag","trendSource":"Google Trends / Search evidence"}]`;
   } else if (action === "script") {
     const modelDirective = hasModelPhoto
-      ? `Pada Scene 1, 2, dan 6, WAJIB sertakan di visualPrompt: "Keep the exact same face, hairstyle, skin tone, and character identity matching the attached Model reference photo".`
-      : `Gunakan deskripsi manusia Indonesia nyata yang natural & fotorealistik pada Scene 1, 2, dan 6.`;
+      ? `On Scene 1, 2, and ${safeSceneCount}, include in visualPrompt: "Keep the exact same face, hairstyle, skin tone, and character identity matching the attached Model reference photo".`
+      : `Describe consistent recurring human/3D characters in visualPrompt.`;
     const productDirective =
       isSales && productPhotoCount > 0
-        ? `Pada Scene 3, 4, 5, dan 6, WAJIB sertakan di visualPrompt: "Keep the exact shape, color, texture, label, and packaging 100% identical to the attached real Product reference photo(s) without distortion".`
+        ? `On Scenes 3..${safeSceneCount}, include in visualPrompt: "Keep the exact shape, color, texture, label, and packaging 100% identical to the attached real Product reference photo(s) without distortion".`
         : "";
 
-    const formulaDirective = isSales
-      ? `MODE: KONTEN JUALAN (PRODUK & AFFILIATE).
-Produk: "${productName}" | Keunggulan/Promo: "${benefitPromo}" | Masalah: "${targetProblem}".
-WAJIB gunakan formula copywriting jualan TEPAT 30 DETIK (6 Scene × 5 detik):
-- Scene 1 (00:00 - 00:05) Hook: Sentuh langsung masalah "${targetProblem}".
-- Scene 2 (00:05 - 00:10) Masalah & Solusi: Perkenalkan "${productName}".
-- Scene 3 (00:10 - 00:15) Demonstrasi Produk: Tunjukkan aksi/fitur nyata "${productName}".
-- Scene 4 (00:15 - 00:20) Bukti Nyata: Highlight keunggulan "${benefitPromo}".
-- Scene 5 (00:20 - 00:25) Hasil Harian: Nyaman dipakai sehari-hari.
-- Scene 6 (00:25 - 00:30) CTA: "Klik Keranjang Kuning sekarang atau chat WA di bio mumpung promo masih aktif!".`
-      : `MODE: KONTEN BIASA (EDUKASI & VIRAL).
-WAJIB gunakan formula TEPAT 30 DETIK (6 Scene × 5 detik):
-- Scene 1 (00:00 - 00:05) Hook: Kalimat pembuka memancing rasa penasaran.
-- Scene 2 (00:05 - 00:10) Masalah Umum: Kebiasaan keliru di "${safeNiche}".
-- Scene 3 (00:10 - 00:15) Langkah 1: Penjelasan praktis pertama.
-- Scene 4 (00:15 - 00:20) Langkah 2: Detail teknik/fakta penting.
-- Scene 5 (00:20 - 00:25) Hasil Nyata: Dampak positif harian.
-- Scene 6 (00:25 - 00:30) CTA: Ajakan Follow, Simpan, dan Komentar.`;
+    const dramaRoles = ["Hook Konflik", "Reaksi & Emosi", "Konflik Memanas", "Titik Balik", "Klimaks", "Cliffhanger Menggantung"];
+    const timeSlotsDesc = Array.from({ length: safeSceneCount }, (_, idx) => {
+      const n = idx + 1;
+      const role = isDrama
+        ? dramaRoles[idx] ?? `Adegan ${n}`
+        : n === 1
+        ? "Hook"
+        : n === safeSceneCount
+        ? "CTA"
+        : `Beat ${n}`;
+      return `Scene ${n} (${defaultTimeWindow(n, perSceneDuration)}) ${role}`;
+    }).join(", ");
 
-    prompt = `Kamu adalah Penulis Naskah, Sutradara Visual, + Editor Self-Critique AI untuk video pendek TEPAT 30 DETIK (6 Scene × 5 detik, rasio 9:16).
+    const dramaBibleBlock = isDrama
+      ? `
+DRAMA SERIES 1-MINUTE MODE (EPISODE ${dramaProfile?.episodeNumber || 1}):
+Series Title: "${dramaProfile?.seriesTitle || idea?.title || safeNiche}"
+Synopsis: "${dramaProfile?.synopsis || ""}"
+Locked Character Bible (MUST use as masterVisualAnchor): "${dramaProfile?.characterBible || ""}"
+Previous Episode Cliffhanger (continue directly if non-empty): "${dramaProfile?.lastCliffhangerSummary || "None (Pilot Episode 1)"}"
+DRAMATURGY:
+- Scene 1: Hook Konflik (00:00-00:10)
+- Scene 2: Reaksi & Emosi (00:10-00:20)
+- Scene 3: Konflik Memanas (00:20-00:30)
+- Scene 4: Titik Balik (00:30-00:40)
+- Scene 5: Klimaks (00:40-00:50)
+- Scene 6: Cliffhanger Menggantung (00:50-01:00)
+Also return "cliffhangerSummary" (1-2 sentences summarizing the final suspense moment so Episode ${(dramaProfile?.episodeNumber || 1) + 1} continues seamlessly).`
+      : "";
+
+    const wordsTarget = isDrama ? "22–26 natural spoken words (for a 10-second scene)" : "10–15 natural spoken words (for a 5-second scene)";
+
+    prompt = `You are Scriptwriter, Visual Director & Self-Critique AI Editor for a ${aspectLabel} video of EXACTLY ${totalSeconds} SECONDS (${safeSceneCount} scenes × ${perSceneDuration}s each), Genre: ${genre.label}.
+${languageStrictRule}
 Niche: "${safeNiche}"
-Judul: "${idea?.title ?? ""}"
+Title: "${idea?.title ?? ""}"
 Hook: "${idea?.hookAngle ?? ""}"
-${formulaDirective}
+Mode: ${isDrama ? "Serialized 1-Minute Drama Series" : isSales ? `Sales/Affiliate for "${productName}" (${benefitPromo}, solving "${targetProblem}")` : "Education/Viral"}
+${dramaBibleBlock}
 ${modelDirective}
 ${productDirective}
-Catatan revisi: ${revisionNote ? revisionNote : "Tidak ada."}
+Revision note: ${revisionNote ? revisionNote : "None."}
 
-KONSISTENSI VISUAL MASTER ANCHOR (WAJIB):
-1. Tentukan satu "masterVisualAnchor" di awal: deskripsikan secara spesifik satu karakter utama (usia, gaya rambut, pakaian warna/jenis tertentu) dan ruangan/lokasi kerja/rumah minimalis Indonesia yang SAMA PERSIS untuk Scene 1 sampai 6 dalam Bahasa Inggris.
-2. Suntikkan deskripsi Master Visual Anchor tersebut ke setiap "visualPrompt" Scene 1..6 dengan instruksi transisi aksi berlanjut yang konsisten tanpa mengubah wajah, pakaian, atau ruangan.
+SCENE STRUCTURE (${safeSceneCount} SCENES):
+${timeSlotsDesc}
 
-ATURAN WAJIB SETIAP SCENE (1..6):
-1. Wajib hasilkan TEPAT 6 objek dalam array "scenes".
-2. "timeWindow": wajib tepat "00:00 - 00:05", "00:05 - 00:10", "00:10 - 00:15", "00:15 - 00:20", "00:20 - 00:25", "00:25 - 00:30".
-3. "voiceOverLine": WAJIB dialog / narasi Voice Over Bahasa Indonesia siap diucapkan pengisi suara (MINIMAL 10–15 kata per scene, DILARANG KOSONG atau hanya deskripsi aksi).
-4. "visualPrompt": WAJIB prompt sinematik Bahasa Inggris rasio 9:16 bergaya B-Roll (NO talking head, NO lip-sync) dimulai dengan "Vertical 9:16 aspect ratio" + "${PHOTOREALISTIC_KEYWORDS}".
+MASTER VISUAL ANCHOR CONSISTENCY (MANDATORY):
+1. Define one detailed "masterVisualAnchor" in English (${isDrama && dramaProfile?.characterBible ? "preserving the locked Character Bible" : "describing character age, hair, exact outfit colors, room/location, lighting"}).
+2. Inject the exact same "masterVisualAnchor" into all ${safeSceneCount} scene visualPrompts with smooth continuous transitions.
 
-Balas HANYA dalam JSON object valid:
-{"masterVisualAnchor":"Indonesian young person in early 20s, short textured black hair, wearing navy blue crewneck t-shirt...","hook":"...","body":"...","cta":"...","selfCritiqueNote":"...","estimatedSeconds":30,"scenes":[{"sceneIndex":1,"timeWindow":"00:00 - 00:05","roleLabel":"Hook","voiceOverLine":"Dialog VO Bahasa Indonesia minimal 10-15 kata...","visualPrompt":"Vertical 9:16 aspect ratio, Master Visual Anchor: ... Scene 1 Hook setup: ..., ${PHOTOREALISTIC_KEYWORDS}"}]}`;
+MANDATORY PER-SCENE RULES (1..${safeSceneCount}):
+1. Generate EXACTLY ${safeSceneCount} objects in "scenes".
+2. Each "voiceOverLine" MUST be ${wordsTarget} in ${isEnglish ? "100% native English" : "natural conversational Indonesian"} (NEVER empty).
+3. Each "visualPrompt" MUST be English ${genre.label} visual direction matching ${aspectLabel} (NO talking head, NO lip-sync) with style: "${genre.stylePrompt}".
+
+Reply ONLY with valid JSON object (no markdown fences):
+{"masterVisualAnchor":"...","cliffhangerSummary":"...","hook":"...","body":"...","cta":"...","selfCritiqueNote":"...","estimatedSeconds":${totalSeconds},"scenes":[{"sceneIndex":1,"timeWindow":"${defaultTimeWindow(1, perSceneDuration)}","roleLabel":"${isDrama ? "Hook Konflik" : "Hook"}","voiceOverLine":"...","visualPrompt":"..."}]}`;
   } else if (action === "production") {
-    if (Array.isArray(script?.scenes) && script.scenes.length === 6) {
-      const defaultTimes = [
-        "00:00 - 00:05",
-        "00:05 - 00:10",
-        "00:10 - 00:15",
-        "00:15 - 00:20",
-        "00:20 - 00:25",
-        "00:25 - 00:30",
-      ];
-      const defaultRoles = ["Hook", "Masalah & Solusi", "Demonstrasi", "Bukti Nyata", "Hasil Harian", "CTA"];
+    if (Array.isArray(script?.scenes) && script.scenes.length > 0) {
       const hasProduct = isSales && productPhotoCount > 0;
       const anchor =
         typeof script?.masterVisualAnchor === "string" && script.masterVisualAnchor.trim()
@@ -240,7 +605,7 @@ Balas HANYA dalam JSON object valid:
         return sceneIndex === 1 ? (hasModelPhoto ? "MODEL" : "") : "CONTINUITY_FRAME";
       };
 
-      const preserved = script.scenes.map((item: Record<string, unknown>, idx: number) => {
+      const preserved = script.scenes.slice(0, safeSceneCount).map((item: Record<string, unknown>, idx: number) => {
         const sceneIndex = idx + 1;
         return {
           ...item,
@@ -248,97 +613,84 @@ Balas HANYA dalam JSON object valid:
           timeWindow:
             typeof item?.timeWindow === "string" && item.timeWindow.trim()
               ? item.timeWindow.trim()
-              : defaultTimes[idx],
-          durationSec: 5,
+              : defaultTimeWindow(sceneIndex, perSceneDuration),
+          durationSec: perSceneDuration,
           roleLabel:
             typeof item?.roleLabel === "string" && item.roleLabel.trim()
               ? item.roleLabel.trim()
-              : defaultRoles[idx],
+              : sceneIndex === 1
+              ? "Hook"
+              : sceneIndex === safeSceneCount
+              ? "CTA"
+              : `Scene ${sceneIndex}`,
           referenceType: resolveRefTypeForScene(sceneIndex),
-          visualPrompt: buildConsistentVisualPrompt(String(item?.visualPrompt ?? ""), anchor, sceneIndex),
+          visualPrompt: buildConsistentVisualPrompt(
+            String(item?.visualPrompt ?? ""),
+            anchor,
+            sceneIndex,
+            safeAspectRatio,
+            String(storyGenre || "DRAMA_ID")
+          ),
         };
       });
       res.json({ data: preserved });
       return;
     }
 
-    const modelDirective = hasModelPhoto
-      ? `REFERENSI FOTO MODEL DIUNGGAH:
-- Pada Scene 1, Scene 2 (Hook), dan Scene 6 (CTA), WAJIB sertakan instruksi Bahasa Inggris: "Keep the exact same face, hairstyle, skin tone, and character identity matching the attached Model reference photo" agar wajah karakter konsisten 100%.`
-      : `TIDAK ADA FOTO MODEL DIUNGGAH:
-- Gunakan deskripsi manusia Indonesia nyata yang natural & fotorealistik pada Scene 1, 2, dan 6.`;
-
-    const productDirective =
-      isSales && productPhotoCount > 0
-        ? `REFERENSI FOTO PRODUK ASLI DIUNGGAH (${productPhotoCount} foto):
-- Pada Scene 3, Scene 4, Scene 5, dan Scene 6, WAJIB sertakan instruksi Bahasa Inggris: "Keep the exact shape, color, texture, label, and packaging 100% identical to the attached real Product reference photo(s) without distortion".`
-        : "";
-
-    const visualDirective = isSales
-      ? `MODE: KONTEN JUALAN (PRODUK & AFFILIATE) — WAJIB 6 SCENE × 5 DETIK = 30 DETIK UTUH.
-- Scene 1 (00:00 - 00:05 · Hook): orang mengalami masalah "${targetProblem}" dengan ekspresi kaget/kesal melihat HP.
-- Scene 2 (00:05 - 00:10 · Masalah & Solusi): karakter melihat dan memegang produk "${productName}".
-- Scene 3 (00:10 - 00:15 · Demonstrasi Produk): close-up produk "${productName}" menonjolkan keunggulan "${benefitPromo}".
-- Scene 4 (00:15 - 00:20 · Bukti Nyata): perbandingan nyata sebelum vs sesudah memakai "${productName}".
-- Scene 5 (00:20 - 00:25 · Hasil Harian): produk "${productName}" digunakan dalam aktivitas sehari-hari yang nyaman.
-- Scene 6 (00:25 - 00:30 · CTA): karakter yang sama tersenyum puas dan meyakinkan sambil memegang produk (tanpa bicara ke kamera).`
-      : `MODE: KONTEN BIASA (EDUKASI & VIRAL) — WAJIB 6 SCENE × 5 DETIK = 30 DETIK UTUH.
-- Scene 1 (00:00 - 00:05 · Hook): ekspresi kaget/penasaran melihat layar HP terkait "${safeNiche}".
-- Scene 2 (00:05 - 00:10 · Masalah Umum): karakter yang sama memperhatikan kondisi masalah di "${safeNiche}".
-- Scene 3 (00:10 - 00:15 · Langkah 1): langkah praktis pertama dalam aktivitas nyata.
-- Scene 4 (00:15 - 00:20 · Langkah 2): close-up detail proses/bukti nyata di dunia asli.
-- Scene 5 (00:20 - 00:25 · Hasil Nyata): hasil perubahan positif yang terlihat jelas.
-- Scene 6 (00:25 - 00:30 · CTA): karakter yang sama tersenyum puas dan meyakinkan sambil memegang HP/catatan (tanpa bicara ke kamera).`;
-
-    prompt = `Buat TEPAT 6 adegan video vertikal 9:16 (masing-masing 5 detik, total 30 detik utuh tanpa slow-motion/looping) untuk Meta AI berdasarkan naskah ini.
-Niche: "${safeNiche}", Judul: "${idea?.title ?? ""}", Hook: "${script?.hook ?? ""}", Body: "${script?.body ?? ""}", CTA: "${script?.cta ?? ""}".
-${visualDirective}
-${modelDirective}
-${productDirective}
-
-ATURAN WAJIB VISUAL PROMPT:
-1. JUMLAH & DURASI: Wajib tepat 6 scene (sceneIndex 1..6), masing-masing durationSec = 5.
-2. HINDARI LIP-SYNC KAKU (GAYA B-ROLL CINEMATIC): Audio memakai Voice Over TTS terpisah 30 detik, jadi karakter DILARANG berbicara langsung menghadap kamera (no talking head, no lip-sync). Arahkan karakter melakukan aksi nyata natural sesuai naskah.
-3. DIALOG VO WAJIB LENGKAP: Setiap "voiceOverLine" wajib minimal 10–15 kata Bahasa Indonesia siap diucapkan pengisi suara.
-4. KATA KUNCI WAJIB: Setiap "visualPrompt" dalam Bahasa Inggris WAJIB dimulai dengan "Vertical 9:16 aspect ratio" dan WAJIB menyertakan persis kata kunci ini: "${PHOTOREALISTIC_KEYWORDS}".
-
-Balas HANYA dalam JSON array (TEPAT 6 item):
-[{"sceneIndex":1,"timeWindow":"00:00 - 00:05","roleLabel":"Hook","visualPrompt":"Vertical 9:16 aspect ratio, ..., ${PHOTOREALISTIC_KEYWORDS}","voiceOverLine":"Kalimat ucapan VO 5 detik Bahasa Indonesia minimal 10-15 kata...","durationSec":5}]`;
+    prompt = `Create EXACTLY ${safeSceneCount} ${aspectLabel} video scenes (${perSceneDuration}s each, total ${totalSeconds}s) for Meta AI in ${genre.label} style.
+${languageStrictRule}
+Niche: "${safeNiche}", Title: "${idea?.title ?? ""}", Hook: "${script?.hook ?? ""}", Body: "${script?.body ?? ""}", CTA: "${script?.cta ?? ""}".
+Reply ONLY with valid JSON array of ${safeSceneCount} items:
+[{"sceneIndex":1,"timeWindow":"${defaultTimeWindow(1, perSceneDuration)}","roleLabel":"Hook","visualPrompt":"...","voiceOverLine":"...","durationSec":${perSceneDuration}}]`;
   } else if (action === "captions") {
-    const captionDirective = isSales
-      ? `MODE: KONTEN JUALAN (PRODUK & AFFILIATE).
-Buat TEPAT 1 caption jualan terbaik lintas platform (Facebook Reels, TikTok, YouTube Shorts) untuk "${productName}" lengkap dengan poin manfaat ("${benefitPromo}"), ajakan beli urgency, dan hashtag jualan/affiliate.`
-      : `MODE: KONTEN BIASA (EDUKASI & VIRAL).
-Buat TEPAT 1 caption terbaik paling memancing klik, diskusi, share, dan komentar untuk Facebook Reels, TikTok, dan YouTube Shorts + hashtag relevan.`;
-
-    prompt = `${captionDirective}
-Niche: "${safeNiche}", Judul: "${idea?.title ?? ""}", CTA: "${script?.cta ?? ""}".
-Balas HANYA dalam JSON array (TEPAT 1 item terbaik):
-[{"label":"Caption Terbaik Otomatis","caption":"...","hashtags":"#..."}]`;
+    prompt = `${languageStrictRule}
+Create EXACTLY 1 best high-converting cross-platform caption (Facebook Reels, TikTok, YouTube Shorts) + relevant hashtags.
+Mode: ${isDrama ? `Serialized Micro-Drama Episode ${dramaProfile?.episodeNumber || 1} (${genre.label})` : isSales ? `Sales for "${productName}" (${benefitPromo})` : `Education/Viral (${genre.label})`}
+Niche: "${safeNiche}", Title: "${idea?.title ?? ""}", CTA: "${script?.cta ?? ""}".
+Reply ONLY with valid JSON array (1 item):
+[{"label":"${isEnglish ? "Best Auto-Caption" : "Caption Terbaik Otomatis"}","caption":"...","hashtags":"#..."}]`;
   } else {
     res.status(400).json({ error: "Action tidak dikenali." });
     return;
   }
 
   try {
-    const response = await ai.models.generateContent({
-      model: "gemini-4-hydrogen",
-      contents: prompt,
-      config: {
-        responseMimeType: "application/json",
-      },
-    });
-    const text = (response.text ?? "").trim();
-    const parsed = JSON.parse(text);
-    const defaultTimes = [
-      "00:00 - 00:05",
-      "00:05 - 00:10",
-      "00:10 - 00:15",
-      "00:15 - 00:20",
-      "00:20 - 00:25",
-      "00:25 - 00:30",
-    ];
-    const defaultRoles = ["Hook", "Masalah & Solusi", "Demonstrasi", "Bukti Nyata", "Hasil Harian", "CTA"];
+    let rawText = "";
+    if (useGrounding) {
+      try {
+        const grounded = await ai.models.generateContent({
+          model: "gemini-4-hydrogen",
+          contents: prompt,
+          config: {
+            tools: [{ googleSearch: {} }],
+          },
+        });
+        rawText = (grounded.text ?? "").trim();
+      } catch {
+        // Fallback below if grounding tool is unavailable in this environment
+      }
+    }
+
+    if (!rawText) {
+      const response = await ai.models.generateContent({
+        model: "gemini-4-hydrogen",
+        contents: prompt,
+        config: {
+          responseMimeType: "application/json",
+        },
+      });
+      rawText = (response.text ?? "").trim();
+    }
+
+    const parsed = extractJsonPayload(rawText) as Record<string, unknown> & {
+      masterVisualAnchor?: string;
+      cliffhangerSummary?: string;
+      scenes?: Record<string, unknown>[];
+      hook?: string;
+      body?: string;
+      cta?: string;
+    };
+
     const resolveRefType = (sceneIndex: number): "MODEL" | "PRODUCT" | "MODEL_AND_PRODUCT" | "CONTINUITY_FRAME" | "" => {
       const hasProduct = isSales && productPhotoCount > 0;
       if (isSales) {
@@ -350,34 +702,45 @@ Balas HANYA dalam JSON array (TEPAT 1 item terbaik):
       return sceneIndex === 1 ? (hasModelPhoto ? "MODEL" : "") : "CONTINUITY_FRAME";
     };
 
-    let normalized = parsed;
+    let normalized: unknown = parsed;
     if (action === "script" && parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
       const anchor =
         typeof parsed.masterVisualAnchor === "string" && parsed.masterVisualAnchor.trim()
           ? parsed.masterVisualAnchor.trim()
-          : DEFAULT_MASTER_VISUAL_ANCHOR;
-      const rawScenes = Array.isArray(parsed.scenes) ? parsed.scenes.slice(0, 6) : [];
-      const normalizedScenes = rawScenes.map((item: Record<string, unknown>, idx: number) => {
+          : (isDrama && dramaProfile?.characterBible) || DEFAULT_MASTER_VISUAL_ANCHOR;
+      const rawScenes = Array.isArray(parsed.scenes) ? parsed.scenes.slice(0, safeSceneCount) : [];
+      const normalizedScenes = rawScenes.map((item, idx) => {
         const sceneIndex = idx + 1;
         return {
           sceneIndex,
           timeWindow:
             typeof item?.timeWindow === "string" && item.timeWindow.trim()
               ? item.timeWindow.trim()
-              : defaultTimes[idx],
+              : defaultTimeWindow(sceneIndex, perSceneDuration),
           roleLabel:
             typeof item?.roleLabel === "string" && item.roleLabel.trim()
               ? item.roleLabel.trim()
-              : defaultRoles[idx],
+              : sceneIndex === 1
+              ? "Hook"
+              : sceneIndex === safeSceneCount
+              ? "CTA"
+              : `Scene ${sceneIndex}`,
           voiceOverLine: String(item?.voiceOverLine ?? "").trim(),
-          visualPrompt: buildConsistentVisualPrompt(String(item?.visualPrompt ?? ""), anchor, sceneIndex),
-          durationSec: 5,
+          visualPrompt: buildConsistentVisualPrompt(
+            String(item?.visualPrompt ?? ""),
+            anchor,
+            sceneIndex,
+            safeAspectRatio,
+            String(storyGenre || "DRAMA_ID")
+          ),
+          durationSec: perSceneDuration,
           referenceType: resolveRefType(sceneIndex),
         };
       });
       normalized = {
         ...parsed,
         masterVisualAnchor: anchor,
+        cliffhangerSummary: typeof parsed.cliffhangerSummary === "string" ? parsed.cliffhangerSummary.trim() : "",
         hook:
           typeof parsed.hook === "string" && parsed.hook.trim()
             ? parsed.hook.trim()
@@ -385,12 +748,12 @@ Balas HANYA dalam JSON array (TEPAT 1 item terbaik):
         body:
           typeof parsed.body === "string" && parsed.body.trim()
             ? parsed.body.trim()
-            : normalizedScenes.slice(1, 5).map((s: { voiceOverLine: string }) => s.voiceOverLine).join(" "),
+            : normalizedScenes.slice(1, Math.max(2, normalizedScenes.length - 1)).map((s) => s.voiceOverLine).join(" "),
         cta:
           typeof parsed.cta === "string" && parsed.cta.trim()
             ? parsed.cta.trim()
             : normalizedScenes[normalizedScenes.length - 1]?.voiceOverLine ?? "",
-        estimatedSeconds: 30,
+        estimatedSeconds: (normalizedScenes.length || safeSceneCount) * perSceneDuration,
         scenes: normalizedScenes,
       };
     } else if (action === "production" && Array.isArray(parsed)) {
@@ -398,7 +761,7 @@ Balas HANYA dalam JSON array (TEPAT 1 item terbaik):
         typeof script?.masterVisualAnchor === "string" && script.masterVisualAnchor.trim()
           ? script.masterVisualAnchor.trim()
           : DEFAULT_MASTER_VISUAL_ANCHOR;
-      normalized = parsed.slice(0, 6).map((item, idx) => {
+      normalized = parsed.slice(0, safeSceneCount).map((item, idx) => {
         const sceneIndex = idx + 1;
         return {
           ...item,
@@ -406,20 +769,30 @@ Balas HANYA dalam JSON array (TEPAT 1 item terbaik):
           timeWindow:
             typeof item?.timeWindow === "string" && item.timeWindow.trim()
               ? item.timeWindow.trim()
-              : defaultTimes[idx],
-          durationSec: 5,
+              : defaultTimeWindow(sceneIndex, perSceneDuration),
+          durationSec: perSceneDuration,
           roleLabel:
             typeof item?.roleLabel === "string" && item.roleLabel.trim()
               ? item.roleLabel.trim()
-              : defaultRoles[idx],
+              : sceneIndex === 1
+              ? "Hook"
+              : sceneIndex === safeSceneCount
+              ? "CTA"
+              : `Scene ${sceneIndex}`,
           referenceType: resolveRefType(sceneIndex),
-          visualPrompt: buildConsistentVisualPrompt(String(item?.visualPrompt ?? ""), anchor, sceneIndex),
+          visualPrompt: buildConsistentVisualPrompt(
+            String(item?.visualPrompt ?? ""),
+            anchor,
+            sceneIndex,
+            safeAspectRatio,
+            String(storyGenre || "DRAMA_ID")
+          ),
         };
       });
     } else if (action === "captions" && Array.isArray(parsed)) {
       normalized = parsed.slice(0, 1).map((item) => ({
         ...item,
-        label: "Caption Terbaik Otomatis",
+        label: isEnglish ? "Best Auto-Caption" : "Caption Terbaik Otomatis",
       }));
     }
     res.json({ data: normalized });
