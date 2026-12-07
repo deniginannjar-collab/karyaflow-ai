@@ -900,7 +900,7 @@ fun MetaAiWebViewPanel(
 @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
 @Composable
 fun MetaAiAutoWebView(
-    modifier: Modifier = Modifier.fillMaxSize(),
+    modifier: Modifier = Modifier,
     contentGoal: ContentGoal,
     isAutoPromptRunning: Boolean,
     autoStartProduction: Boolean = false,
