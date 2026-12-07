@@ -174,6 +174,7 @@ class MainActivity : ComponentActivity() {
                     onToggleAutoPrompt = viewModel::setAutoPromptRunning,
                     onSaveMetaAiLoginCredentials = viewModel::saveMetaAiLoginCredentials,
                     onClearMetaAiLoginCredentials = viewModel::clearMetaAiLoginCredentials,
+                    onResetProduction = { viewModel.resetProduction(true) },
                     onVideoReadyFromWebView = viewModel::handleMetaAiVideoReady,
                     onOpenManualWebViewFilePicker = { callback ->
                         pendingWebViewFileCallback?.onReceiveValue(null)

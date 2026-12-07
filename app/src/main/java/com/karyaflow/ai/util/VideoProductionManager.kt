@@ -10,8 +10,11 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
 import android.media.MediaScannerConnection
 import android.net.Uri
+import java.io.FileOutputStream
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
@@ -81,7 +84,16 @@ class VideoProductionManager(private val context: Context) {
             }
 
             val publicDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
-            val localFile = File(File(publicDir, "KARYAFLOW_AI"), pending.fileName)
+            val folder = File(publicDir, "KARYAFLOW_AI")
+            var localFile = File(folder, pending.fileName)
+
+            if (!localFile.exists() && folder.exists()) {
+                val base = pending.fileName.removeSuffix(".mp4")
+                val dupFile = folder.listFiles()?.firstOrNull { it.name.startsWith("$base-") && it.name.endsWith(".mp4") }
+                if (dupFile != null) {
+                    dupFile.renameTo(localFile)
+                }
+            }
 
             pending.onComplete(
                 DownloadedClip(
@@ -151,19 +163,157 @@ class VideoProductionManager(private val context: Context) {
         return Result.success(fileName)
     }
 
+    suspend fun saveBase64SceneClip(
+        sceneIndex: Int,
+        dataUrl: String,
+        driveTreeUri: String?,
+        onComplete: (DownloadedClip) -> Unit
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val base64Part = dataUrl.substringAfter("base64,", "")
+            require(base64Part.isNotBlank()) { "Data video blob kosong." }
+            val bytes = android.util.Base64.decode(base64Part, android.util.Base64.DEFAULT)
+            val safeIndex = sceneIndex.coerceIn(1, 6)
+            val fileName = "karyaflow_scene_$safeIndex.mp4"
+            deleteExistingSceneClip(fileName)
+
+            val publicDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
+            val folder = File(publicDir, "KARYAFLOW_AI")
+            if (!folder.exists()) folder.mkdirs()
+            val outFile = File(folder, fileName)
+            FileOutputStream(outFile).use { it.write(bytes) }
+
+            val fileUri = Uri.fromFile(outFile)
+            var backedUp = false
+            if (!driveTreeUri.isNullOrBlank()) {
+                backedUp = copyUriToDocumentTree(
+                    sourceUri = fileUri,
+                    treeUriString = driveTreeUri,
+                    fileName = fileName
+                )
+            }
+
+            withContext(Dispatchers.Main) {
+                onComplete(
+                    DownloadedClip(
+                        sceneIndex = safeIndex,
+                        fileName = fileName,
+                        localUri = fileUri.toString(),
+                        localPath = outFile.absolutePath,
+                        driveBackedUp = backedUp
+                    )
+                )
+            }
+            fileName
+        }
+    }
+
     private fun deleteExistingSceneClip(fileName: String) {
         runCatching {
             val publicDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
-            val existingFile = File(File(publicDir, "KARYAFLOW_AI"), fileName)
-            if (existingFile.exists()) {
-                existingFile.delete()
+            val folder = File(publicDir, "KARYAFLOW_AI")
+            val baseName = fileName.removeSuffix(".mp4")
+            if (folder.exists() && folder.isDirectory) {
+                folder.listFiles()?.forEach { file ->
+                    if (file.name == fileName || (file.name.startsWith("$baseName-") && file.name.endsWith(".mp4"))) {
+                        file.delete()
+                    }
+                }
             }
-            val selection = "${MediaStore.Video.Media.DISPLAY_NAME} = ?"
+            val selection = "${MediaStore.Video.Media.DISPLAY_NAME} = ? OR ${MediaStore.Video.Media.DISPLAY_NAME} LIKE ?"
             context.contentResolver.delete(
                 MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
                 selection,
-                arrayOf(fileName)
+                arrayOf(fileName, "$baseName-%")
             )
+        }
+    }
+
+    fun resetProductionFiles(): Int {
+        var deletedCount = 0
+        runCatching {
+            val publicDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
+            val folder = File(publicDir, "KARYAFLOW_AI")
+            if (folder.exists() && folder.isDirectory) {
+                folder.listFiles()?.forEach { file ->
+                    val name = file.name
+                    // Delete karyaflow_scene_*.mp4 and any -1 variants, plus last_frame.jpg
+                    // Preserving FINAL_30s_*.mp4
+                    val isSceneClip = name.startsWith("karyaflow_scene_") && name.endsWith(".mp4")
+                    val isLastFrame = name == "last_frame.jpg"
+                    if (isSceneClip || isLastFrame) {
+                        if (file.delete()) {
+                            deletedCount++
+                        }
+                    }
+                }
+            }
+
+            // Also clean MediaStore entries for karyaflow_scene_*.mp4
+            val scenePattern = "karyaflow_scene_%"
+            val selection = "${MediaStore.Video.Media.DISPLAY_NAME} LIKE ?"
+            context.contentResolver.delete(
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                selection,
+                arrayOf(scenePattern)
+            )
+        }
+        return deletedCount
+    }
+
+    fun extractLastFrame(sceneIndex: Int, fallbackUri: Uri? = null): File? {
+        return runCatching {
+            val publicDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
+            val folder = File(publicDir, "KARYAFLOW_AI")
+            val videoFile = File(folder, "karyaflow_scene_$sceneIndex.mp4")
+
+            val retriever = MediaMetadataRetriever()
+            try {
+                when {
+                    videoFile.exists() && videoFile.length() > 0L -> {
+                        retriever.setDataSource(videoFile.absolutePath)
+                    }
+                    fallbackUri != null -> {
+                        retriever.setDataSource(context, fallbackUri)
+                    }
+                    else -> return null
+                }
+
+                val durationStr = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                val durationMs = durationStr?.toLongOrNull() ?: 5000L
+                val targetTimeUs = ((durationMs * 1000L) - 100_000L).coerceAtLeast(0L)
+                val bitmap = retriever.getFrameAtTime(targetTimeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    ?: retriever.getFrameAtTime(targetTimeUs)
+
+                if (bitmap != null) {
+                    if (!folder.exists()) folder.mkdirs()
+                    val outJpg = File(folder, "last_frame.jpg")
+                    if (outJpg.exists()) outJpg.delete()
+                    FileOutputStream(outJpg).use { fos ->
+                        bitmap.compress(Bitmap.CompressFormat.JPEG, 92, fos)
+                    }
+                    outJpg
+                } else {
+                    null
+                }
+            } finally {
+                runCatching { retriever.release() }
+            }
+        }.getOrNull()
+    }
+
+    fun getLastFrameFile(): File? {
+        val publicDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
+        val file = File(File(publicDir, "KARYAFLOW_AI"), "last_frame.jpg")
+        return if (file.exists() && file.length() > 0L) file else null
+    }
+
+    fun getLastFrameUri(): Uri? {
+        val file = getLastFrameFile() ?: return null
+        return runCatching {
+            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        }.getOrElse {
+            Uri.fromFile(file)
         }
     }
 

@@ -72,7 +72,8 @@ data class KaryaFlowUiState(
     val scheduleSlots: List<ScheduleSlotStatus> = emptyList(),
     val captionAutoCopied: Boolean = false,
     val metaAiLoginEmail: String = "",
-    val metaAiLoginPassword: String = ""
+    val metaAiLoginPassword: String = "",
+    val lastFrameUri: String? = null
 )
 
 class KaryaFlowViewModel(
@@ -162,7 +163,8 @@ class KaryaFlowViewModel(
             scheduleSlots = local.scheduleSlots,
             captionAutoCopied = local.captionAutoCopied,
             metaAiLoginEmail = local.metaAiLoginEmail,
-            metaAiLoginPassword = local.metaAiLoginPassword
+            metaAiLoginPassword = local.metaAiLoginPassword,
+            lastFrameUri = local.lastFrameUri
         )
     }.stateIn(
         scope = viewModelScope,
@@ -269,8 +271,11 @@ class KaryaFlowViewModel(
     fun startDailyCycle() {
         val niche = prefs.getEffectiveNiche()
         viewModelScope.launch {
+            videoManager.resetProductionFiles()
+            refreshLocalVideos()
             localControlState.update {
                 it.copy(
+                    lastFrameUri = null,
                     isLoading = true,
                     loadingMessage = "Karyawan AI sedang meriset 5 ide viral ($niche)...",
                     errorMessage = null,
@@ -451,8 +456,12 @@ class KaryaFlowViewModel(
         val idea = uiState.value.selectedIdea ?: return
         val script = uiState.value.script ?: return
         viewModelScope.launch {
+            videoManager.resetProductionFiles()
+            repository.resetProjectClips(project.id)
+            refreshLocalVideos()
             localControlState.update {
                 it.copy(
+                    lastFrameUri = null,
                     isLoading = true,
                     loadingMessage = "Menyiapkan 6 prompt video 9:16 (5 detik/scene = 30 detik), VO & .SRT...",
                     errorMessage = null
@@ -585,33 +594,73 @@ class KaryaFlowViewModel(
         }
     }
 
-    fun handleMetaAiVideoReady(sceneIndex: Int, videoUrl: String) {
+    fun handleMetaAiVideoReady(
+        sceneIndex: Int,
+        videoUrl: String,
+        onFinished: (() -> Unit)? = null
+    ) {
         val projectId = uiState.value.currentProject?.id ?: 0L
         val driveUri = if (prefs.autoDriveBackup) prefs.driveFolderUri else null
-        val enqueueResult = videoManager.enqueueMetaAiDownload(
-            projectId = projectId,
-            sceneIndex = sceneIndex,
-            videoUrl = videoUrl,
-            driveTreeUri = driveUri
-        ) { downloadedClip ->
+
+        val onClipSaved: (DownloadedClip) -> Unit = { downloadedClip ->
             viewModelScope.launch {
                 if (projectId > 0L) {
                     repository.addDownloadedClip(projectId, downloadedClip)
                 }
                 refreshLocalVideos()
+
+                var frameUriStr: String? = null
+                if (sceneIndex in 1..5) {
+                    val clipUri = runCatching { Uri.parse(downloadedClip.localUri) }.getOrNull()
+                    val frameFile = videoManager.extractLastFrame(sceneIndex, clipUri)
+                    if (frameFile != null) {
+                        frameUriStr = videoManager.getLastFrameUri()?.toString()
+                    }
+                }
+
                 localControlState.update {
                     it.copy(
+                        lastFrameUri = frameUriStr ?: it.lastFrameUri,
                         statusBanner = "Scene ${downloadedClip.sceneIndex} tersimpan: Movies/KARYAFLOW_AI/${downloadedClip.fileName}" +
                             if (downloadedClip.driveBackedUp) " + Backup Google Drive" else ""
                     )
                 }
+
+                onFinished?.invoke()
             }
         }
+
+        if (videoUrl.startsWith("data:")) {
+            viewModelScope.launch {
+                val saveRes = videoManager.saveBase64SceneClip(
+                    sceneIndex = sceneIndex,
+                    dataUrl = videoUrl,
+                    driveTreeUri = driveUri,
+                    onComplete = onClipSaved
+                )
+                saveRes.onFailure { err ->
+                    localControlState.update {
+                        it.copy(errorMessage = err.message ?: "Gagal menyimpan blob video Meta AI.")
+                    }
+                    onFinished?.invoke()
+                }
+            }
+            return
+        }
+
+        val enqueueResult = videoManager.enqueueMetaAiDownload(
+            projectId = projectId,
+            sceneIndex = sceneIndex,
+            videoUrl = videoUrl,
+            driveTreeUri = driveUri,
+            onComplete = onClipSaved
+        )
 
         enqueueResult.onFailure { err ->
             localControlState.update {
                 it.copy(errorMessage = err.message ?: "Gagal mengunduh klip Meta AI.")
             }
+            onFinished?.invoke()
         }
     }
 
@@ -711,14 +760,41 @@ class KaryaFlowViewModel(
         }
     }
 
+    fun resetProduction(clearFiles: Boolean = true) {
+        val projectId = uiState.value.currentProject?.id ?: 0L
+        viewModelScope.launch {
+            if (clearFiles) {
+                videoManager.resetProductionFiles()
+            }
+            if (projectId > 0L) {
+                repository.resetProjectClips(projectId)
+            }
+            refreshLocalVideos()
+            localControlState.update {
+                it.copy(
+                    lastFrameUri = null,
+                    statusBanner = if (clearFiles) {
+                        "Produksi direset dari nol: antrean 6 Scene dikosongkan & klip video lama dihapus bersih."
+                    } else {
+                        "Antrean produksi dikosongkan."
+                    }
+                )
+            }
+        }
+    }
+
     fun repeatProduction() {
         val project = uiState.value.currentProject ?: return
         viewModelScope.launch {
+            videoManager.resetProductionFiles()
+            repository.resetProjectClips(project.id)
+            refreshLocalVideos()
             repository.goToStep(project, 5)
             localControlState.update {
                 it.copy(
+                    lastFrameUri = null,
                     manualStepOverride = WorkflowStep.PRODUKSI,
-                    statusBanner = "Kembali ke studio produksi Meta AI."
+                    statusBanner = "Produksi diulang dari nol: antrean 6 Scene dikosongkan & file lama dibersihkan."
                 )
             }
         }
@@ -971,7 +1047,8 @@ class KaryaFlowViewModel(
         val scheduleSlots: List<ScheduleSlotStatus> = emptyList(),
         val captionAutoCopied: Boolean = false,
         val metaAiLoginEmail: String = "",
-        val metaAiLoginPassword: String = ""
+        val metaAiLoginPassword: String = "",
+        val lastFrameUri: String? = null
     )
 
     class Factory(

@@ -34,6 +34,8 @@ class GeminiService {
     companion object {
         const val PHOTOREALISTIC_KEYWORDS =
             "Photorealistic raw candid footage, real Indonesian person, natural skin texture with pores, shot on 35mm lens, natural lighting, slight handheld camera movement, 4k realistic video, no 3D render, no cartoon, no CGI"
+        const val DEFAULT_MASTER_VISUAL_ANCHOR =
+            "Indonesian young person in early 20s, short textured black hair, wearing a clean navy blue crewneck t-shirt and dark grey chinos, seated in a warm sunlit modern minimalist Indonesian workspace with light wooden desk and indoor green plant, natural warm daylight from side window, 35mm lens, candid angle"
     }
 
     private fun ensurePhotorealisticPrompt(prompt: String): String {
@@ -44,6 +46,27 @@ class GeminiService {
             val base = if (cleaned.endsWith(",")) cleaned.dropLast(1).trim() else cleaned
             "$base, $PHOTOREALISTIC_KEYWORDS"
         }
+    }
+
+    private fun buildConsistentVisualPrompt(
+        rawPrompt: String,
+        masterVisualAnchor: String,
+        sceneIndex: Int
+    ): String {
+        val anchor = masterVisualAnchor.ifBlank { DEFAULT_MASTER_VISUAL_ANCHOR }.trim().trimEnd('.')
+        var base = rawPrompt.trim()
+        base = base.replace(Regex("^Vertical 9:16 aspect ratio,?\\s*", RegexOption.IGNORE_CASE), "")
+        base = base.replace(Regex(",?\\s*Photorealistic raw candid footage.*$", RegexOption.IGNORE_CASE), "").trim()
+        base = base.replace(Regex("^Master Visual Anchor:?\\s*[^.]+\\.\\s*", RegexOption.IGNORE_CASE), "").trim()
+        base = base.replace(Regex("^Continuing smoothly from previous scene[^:]*:\\s*", RegexOption.IGNORE_CASE), "").trim()
+
+        val transition = if (sceneIndex > 1) {
+            "Continuing smoothly from Scene ${sceneIndex - 1} end position with exact same character, identical outfit, same room, and consistent lighting angle: "
+        } else {
+            "Scene 1 Hook setup: "
+        }
+
+        return "Vertical 9:16 aspect ratio, Master Visual Anchor: $anchor. $transition$base, $PHOTOREALISTIC_KEYWORDS"
     }
 
     suspend fun generateDailyIdeas(
@@ -210,14 +233,22 @@ class GeminiService {
             $modelDirective
             $productDirective
 
+            KUNCI KONSISTENSI VISUAL (MASTER VISUAL ANCHOR):
+            Tentukan SATU "masterVisualAnchor" di awal dalam Bahasa Inggris yang sangat spesifik dan konsisten untuk seluruh video 30 detik:
+            - Tokoh/Karakter: usia spesifik, ras/etnis Indonesia, bentuk dan gaya rambut detail.
+            - Pakaian/Outfit LENGKAP dengan warna spesifik (contoh: "wearing a navy blue plain cotton crewneck t-shirt and charcoal grey chinos").
+            - Latar & Ruangan spesifik (contoh: "in a warm sunlit modern minimalist Indonesian home room with light wooden desk, indoor monstera plant, warm side window daylight").
+            - Pencahayaan: "natural warm daylight, soft ambient shadows, shot on 35mm lens, candid angle".
+
             ATURAN WAJIB SETIAP SCENE (1 sampai 6):
             1. Wajib hasilkan TEPAT 6 objek dalam array "scenes" (sceneIndex 1..6).
             2. "timeWindow": wajib tepat "00:00 - 00:05", "00:05 - 00:10", "00:10 - 00:15", "00:15 - 00:20", "00:20 - 00:25", "00:25 - 00:30".
             3. "voiceOverLine": WAJIB berisi kalimat dialog / narasi Voice Over Bahasa Indonesia yang natural, hidup, dan siap diucapkan pengisi suara (MINIMAL 10–15 kata per scene, DILARANG KOSONG atau hanya deskripsi aksi kamera).
-            4. "visualPrompt": WAJIB prompt sinematik Bahasa Inggris rasio 9:16 bergaya B-Roll realistis (NO talking head, NO lip-sync) dimulai dengan "Vertical 9:16 aspect ratio" dan menyertakan persis kalimat: "$PHOTOREALISTIC_KEYWORDS".
+            4. "visualPrompt": WAJIB prompt sinematik Bahasa Inggris rasio 9:16 bergaya B-Roll realistis (NO talking head, NO lip-sync). SETIAP scene WAJIB memuat Master Visual Anchor yang SAMA PERSIS dan Scene 2–6 memuat kalimat transisi aksi berlanjut ("Continuing smoothly from previous scene..."), diakhiri dengan: "$PHOTOREALISTIC_KEYWORDS".
 
             Balas HANYA dalam JSON object valid:
             {
+              "masterVisualAnchor": "Indonesian young person in early 20s, short textured black hair, wearing a clean navy blue crewneck t-shirt and dark grey chinos, in a warm sunlit modern minimalist Indonesian room with wooden desk and indoor plant, natural daylight from window",
               "hook": "Ringkasan dialog Scene 1",
               "body": "Gabungan dialog Scene 2-5",
               "cta": "Ringkasan dialog Scene 6",
@@ -229,7 +260,7 @@ class GeminiService {
                   "timeWindow": "00:00 - 00:05",
                   "roleLabel": "Hook",
                   "voiceOverLine": "Kalimat ucapan VO Bahasa Indonesia minimal 10-15 kata...",
-                  "visualPrompt": "Vertical 9:16 aspect ratio, ..., $PHOTOREALISTIC_KEYWORDS"
+                  "visualPrompt": "Vertical 9:16 aspect ratio, Master Visual Anchor: ..., Scene 1 Hook setup: ..., $PHOTOREALISTIC_KEYWORDS"
                 }
               ]
             }
@@ -248,6 +279,9 @@ class GeminiService {
                 hasModelPhoto = hasModelPhoto,
                 productPhotoCount = productPhotoCount
             )
+            val masterAnchor = obj.optString("masterVisualAnchor").trim().ifBlank {
+                fallbackScript.masterVisualAnchor.ifBlank { DEFAULT_MASTER_VISUAL_ANCHOR }
+            }
             val arr = obj.optJSONArray("scenes")
             val parsedScenes = buildList {
                 if (arr != null) {
@@ -257,13 +291,18 @@ class GeminiService {
                         val fb = fallbackScript.scenes[i]
                         val vo = sObj.optString("voiceOverLine").trim()
                         val vp = sObj.optString("visualPrompt").trim()
+                        val finalVp = buildConsistentVisualPrompt(
+                            rawPrompt = if (vp.isNotBlank()) vp else fb.visualPrompt,
+                            masterVisualAnchor = masterAnchor,
+                            sceneIndex = idx
+                        )
                         add(
                             ScenePrompt(
                                 sceneIndex = idx,
                                 timeWindow = sObj.optString("timeWindow").ifBlank { fb.timeWindow },
                                 roleLabel = sObj.optString("roleLabel").ifBlank { fb.roleLabel },
                                 voiceOverLine = if (vo.split(Regex("\\s+")).size >= 6) vo else fb.voiceOverLine,
-                                visualPrompt = if (vp.isNotBlank()) ensurePhotorealisticPrompt(vp) else fb.visualPrompt,
+                                visualPrompt = finalVp,
                                 durationSec = 5,
                                 referenceType = resolveSceneReferenceType(idx, contentGoal, hasModelPhoto, productPhotoCount)
                             )
@@ -287,7 +326,8 @@ class GeminiService {
                 cta = ctaText,
                 selfCritiqueNote = obj.optString("selfCritiqueNote").ifBlank { fallbackScript.selfCritiqueNote },
                 estimatedSeconds = 30,
-                scenes = finalScenes
+                scenes = finalScenes,
+                masterVisualAnchor = masterAnchor
             )
         }
     }
@@ -308,16 +348,17 @@ class GeminiService {
         productPhotoCount: Int
     ): String {
         val hasProduct = contentGoal == ContentGoal.SALES_AFFILIATE && productPhotoCount > 0
-        return when (sceneIndex) {
-            1, 2 -> if (hasModelPhoto) "MODEL" else ""
-            3, 4, 5 -> if (hasProduct) "PRODUCT" else ""
-            6 -> when {
+        if (contentGoal == ContentGoal.SALES_AFFILIATE) {
+            return when {
                 hasModelPhoto && hasProduct -> "MODEL_AND_PRODUCT"
                 hasModelPhoto -> "MODEL"
                 hasProduct -> "PRODUCT"
                 else -> ""
             }
-            else -> ""
+        }
+        return when (sceneIndex) {
+            1 -> if (hasModelPhoto) "MODEL" else ""
+            else -> "CONTINUITY_FRAME"
         }
     }
 
@@ -331,6 +372,7 @@ class GeminiService {
         hasModelPhoto: Boolean = false,
         productPhotoCount: Int = 0
     ): Result<Pair<List<ScenePrompt>, String>> = withContext(Dispatchers.IO) {
+        val masterAnchor = script.masterVisualAnchor.ifBlank { DEFAULT_MASTER_VISUAL_ANCHOR }
         if (script.scenes.size == 6) {
             val preserved = script.scenes.mapIndexed { idx, scene ->
                 val sceneNum = idx + 1
@@ -338,7 +380,7 @@ class GeminiService {
                     sceneIndex = sceneNum,
                     timeWindow = scene.timeWindow.ifBlank { defaultTimeWindow(sceneNum) },
                     durationSec = 5,
-                    visualPrompt = ensurePhotorealisticPrompt(scene.visualPrompt),
+                    visualPrompt = buildConsistentVisualPrompt(scene.visualPrompt, masterAnchor, sceneNum),
                     referenceType = resolveSceneReferenceType(
                         sceneIndex = sceneNum,
                         contentGoal = contentGoal,
@@ -720,7 +762,8 @@ class GeminiService {
             cta = scenes.last().voiceOverLine,
             selfCritiqueNote = critique,
             estimatedSeconds = 30,
-            scenes = scenes
+            scenes = scenes,
+            masterVisualAnchor = DEFAULT_MASTER_VISUAL_ANCHOR
         )
     }
 
@@ -761,8 +804,10 @@ class GeminiService {
                     timeWindow = "00:00 - 00:05",
                     roleLabel = "Hook",
                     referenceType = resolveSceneReferenceType(1, contentGoal, hasModelPhoto, productPhotoCount),
-                    visualPrompt = ensurePhotorealisticPrompt(
-                        "Vertical 9:16 aspect ratio, ${modelIdentityLock}candid B-roll action of a person looking at a smartphone screen with a surprised and frustrated expression while experiencing problem: $problemEn, not speaking to camera, no talking head, no lip-sync"
+                    visualPrompt = buildConsistentVisualPrompt(
+                        "${modelIdentityLock}candid B-roll action of a person looking at a smartphone screen with a surprised and frustrated expression while experiencing problem: $problemEn, not speaking to camera, no talking head, no lip-sync",
+                        DEFAULT_MASTER_VISUAL_ANCHOR,
+                        1
                     ),
                     voiceOverLine = script.hook.ifBlank {
                         "Masih sering pusing gara-gara $problemId tiap hari? Coba deh lihat cara paling gampang buat beresin masalah ini."
@@ -774,8 +819,10 @@ class GeminiService {
                     timeWindow = "00:05 - 00:10",
                     roleLabel = "Masalah & Solusi",
                     referenceType = resolveSceneReferenceType(2, contentGoal, hasModelPhoto, productPhotoCount),
-                    visualPrompt = ensurePhotorealisticPrompt(
-                        "Vertical 9:16 aspect ratio, ${modelIdentityLock}candid B-roll of the same person picking up and inspecting $productEn naturally indoors, not speaking to camera, no talking head, no lip-sync"
+                    visualPrompt = buildConsistentVisualPrompt(
+                        "${modelIdentityLock}candid B-roll of the same person picking up and inspecting $productEn naturally indoors, not speaking to camera, no talking head, no lip-sync",
+                        DEFAULT_MASTER_VISUAL_ANCHOR,
+                        2
                     ),
                     voiceOverLine = "Stop buang tenaga pakai cara lama yang ribet, sekarang kamu bisa langsung andalkan $productId setiap hari.$revisionTail",
                     durationSec = 5
@@ -785,8 +832,10 @@ class GeminiService {
                     timeWindow = "00:10 - 00:15",
                     roleLabel = "Demonstrasi Produk",
                     referenceType = resolveSceneReferenceType(3, contentGoal, hasModelPhoto, productPhotoCount),
-                    visualPrompt = ensurePhotorealisticPrompt(
-                        "Vertical 9:16 aspect ratio, ${productLock}candid close-up B-roll demonstrating key feature of $productEn highlighting $benefitEn during real everyday use, focused hands in motion, no talking head, no lip-sync"
+                    visualPrompt = buildConsistentVisualPrompt(
+                        "${productLock}candid close-up B-roll demonstrating key feature of $productEn highlighting $benefitEn during real everyday use, focused hands in motion, no talking head, no lip-sync",
+                        DEFAULT_MASTER_VISUAL_ANCHOR,
+                        3
                     ),
                     voiceOverLine = "Yang bikin banyak orang langsung suka karena punya keunggulan nyata yaitu $benefitId tanpa harus keluar biaya besar.",
                     durationSec = 5
@@ -796,8 +845,10 @@ class GeminiService {
                     timeWindow = "00:15 - 00:20",
                     roleLabel = "Bukti Nyata",
                     referenceType = resolveSceneReferenceType(4, contentGoal, hasModelPhoto, productPhotoCount),
-                    visualPrompt = ensurePhotorealisticPrompt(
-                        "Vertical 9:16 aspect ratio, ${productLock}natural before-and-after B-roll comparison showing $productEn solving $problemEn smoothly and cleanly on a sunlit table, person focused on task without speaking to camera"
+                    visualPrompt = buildConsistentVisualPrompt(
+                        "${productLock}natural before-and-after B-roll comparison showing $productEn solving $problemEn smoothly and cleanly on a sunlit table, person focused on task without speaking to camera",
+                        DEFAULT_MASTER_VISUAL_ANCHOR,
+                        4
                     ),
                     voiceOverLine = "Coba lihat perbedaannya sebelum dan sesudah dipakai, cara pakainya super simpel dan hasilnya langsung kelihatan rapi banget.",
                     durationSec = 5
@@ -807,8 +858,10 @@ class GeminiService {
                     timeWindow = "00:20 - 00:25",
                     roleLabel = "Hasil Harian",
                     referenceType = resolveSceneReferenceType(5, contentGoal, hasModelPhoto, productPhotoCount),
-                    visualPrompt = ensurePhotorealisticPrompt(
-                        "Vertical 9:16 aspect ratio, ${productLock}everyday candid B-roll showing comfortable stress-free daily use of $productEn at home, warm natural window daylight, no talking head, no lip-sync"
+                    visualPrompt = buildConsistentVisualPrompt(
+                        "${productLock}everyday candid B-roll showing comfortable stress-free daily use of $productEn at home, warm natural window daylight, no talking head, no lip-sync",
+                        DEFAULT_MASTER_VISUAL_ANCHOR,
+                        5
                     ),
                     voiceOverLine = "Aktivitas harian jadi jauh lebih hemat waktu, lebih tenang, dan kualitasnya beneran terasa sejak pemakaian hari pertama.",
                     durationSec = 5
@@ -818,8 +871,10 @@ class GeminiService {
                     timeWindow = "00:25 - 00:30",
                     roleLabel = "CTA",
                     referenceType = resolveSceneReferenceType(6, contentGoal, hasModelPhoto, productPhotoCount),
-                    visualPrompt = ensurePhotorealisticPrompt(
-                        "Vertical 9:16 aspect ratio, ${modelIdentityLock}${productLock}candid lifestyle B-roll of the satisfied character smiling warmly and convincingly while holding $productEn comfortably by a window, mouth closed without talking to camera, no lip-sync"
+                    visualPrompt = buildConsistentVisualPrompt(
+                        "${modelIdentityLock}${productLock}candid lifestyle B-roll of the satisfied character smiling warmly and convincingly while holding $productEn comfortably by a window, mouth closed without talking to camera, no lip-sync",
+                        DEFAULT_MASTER_VISUAL_ANCHOR,
+                        6
                     ),
                     voiceOverLine = script.cta.ifBlank {
                         "Mumpung promo hari ini masih aktif dan stoknya aman, buruan klik Keranjang Kuning atau hubungi link bio sekarang!"
@@ -835,8 +890,10 @@ class GeminiService {
                 timeWindow = "00:00 - 00:05",
                 roleLabel = "Hook",
                 referenceType = resolveSceneReferenceType(1, contentGoal, hasModelPhoto, productPhotoCount),
-                visualPrompt = ensurePhotorealisticPrompt(
-                    "Vertical 9:16 aspect ratio, ${modelIdentityLock}candid B-roll of a person reacting with genuine surprise while looking down at a glowing smartphone screen on a wooden desk in an Indonesian home, not talking to camera, no talking head, no lip-sync, topic: ${idea.title}"
+                visualPrompt = buildConsistentVisualPrompt(
+                    "${modelIdentityLock}candid B-roll of a person reacting with genuine surprise while looking down at a glowing smartphone screen on a wooden desk in an Indonesian home, not talking to camera, no talking head, no lip-sync, topic: ${idea.title}",
+                    DEFAULT_MASTER_VISUAL_ANCHOR,
+                    1
                 ),
                 voiceOverLine = script.hook.ifBlank {
                     "Pernah nggak kamu merasa hasil di topik $niche masih mentok padahal sudah coba macam-macam cara setiap hari?"
@@ -848,8 +905,10 @@ class GeminiService {
                 timeWindow = "00:05 - 00:10",
                 roleLabel = "Masalah Umum",
                 referenceType = resolveSceneReferenceType(2, contentGoal, hasModelPhoto, productPhotoCount),
-                visualPrompt = ensurePhotorealisticPrompt(
-                    "Vertical 9:16 aspect ratio, ${modelIdentityLock}candid B-roll of the same person pausing during a busy daily routine related to $niche and noticing a common mistake, natural indoor daylight, no talking head, no lip-sync"
+                visualPrompt = buildConsistentVisualPrompt(
+                    "${modelIdentityLock}candid B-roll of the same person pausing during a busy daily routine related to $niche and noticing a common mistake, natural indoor daylight, no talking head, no lip-sync",
+                    DEFAULT_MASTER_VISUAL_ANCHOR,
+                    2
                 ),
                 voiceOverLine = "Faktanya banyak pemula di topik $niche masih terjebak kebiasaan lama yang bikin tenaga habis tapi hasilnya lambat.$revisionTail",
                 durationSec = 5
@@ -859,8 +918,10 @@ class GeminiService {
                 timeWindow = "00:10 - 00:15",
                 roleLabel = "Langkah 1",
                 referenceType = resolveSceneReferenceType(3, contentGoal, hasModelPhoto, productPhotoCount),
-                visualPrompt = ensurePhotorealisticPrompt(
-                    "Vertical 9:16 aspect ratio, natural over-the-shoulder B-roll showing hands demonstrating the first practical step for $niche at a sunlit wooden desk, no talking head, no lip-sync"
+                visualPrompt = buildConsistentVisualPrompt(
+                    "natural over-the-shoulder B-roll showing hands demonstrating the first practical step for $niche at a sunlit wooden desk, no talking head, no lip-sync",
+                    DEFAULT_MASTER_VISUAL_ANCHOR,
+                    3
                 ),
                 voiceOverLine = "Langkah pertama yang wajib kamu ubah adalah mengenali akar masalahnya dulu sebelum asal meniru trik yang lagi ramai.",
                 durationSec = 5
@@ -870,8 +931,10 @@ class GeminiService {
                 timeWindow = "00:15 - 00:20",
                 roleLabel = "Langkah 2",
                 referenceType = resolveSceneReferenceType(4, contentGoal, hasModelPhoto, productPhotoCount),
-                visualPrompt = ensurePhotorealisticPrompt(
-                    "Vertical 9:16 aspect ratio, close-up candid B-roll of fingers tapping a smartphone and adjusting settings cleanly in real-world Indonesian room lighting, focused action without speaking to camera"
+                visualPrompt = buildConsistentVisualPrompt(
+                    "close-up candid B-roll of fingers tapping a smartphone and adjusting settings cleanly in real-world Indonesian room lighting, focused action without speaking to camera",
+                    DEFAULT_MASTER_VISUAL_ANCHOR,
+                    4
                 ),
                 voiceOverLine = "Kedua, langsung terapkan satu pengaturan inti yang paling berpengaruh supaya proses harianmu jadi jauh lebih cepat dan ringan.",
                 durationSec = 5
@@ -881,8 +944,10 @@ class GeminiService {
                 timeWindow = "00:20 - 00:25",
                 roleLabel = "Hasil Nyata",
                 referenceType = resolveSceneReferenceType(5, contentGoal, hasModelPhoto, productPhotoCount),
-                visualPrompt = ensurePhotorealisticPrompt(
-                    "Vertical 9:16 aspect ratio, candid B-roll showing clear visible improvement and smooth workflow results in daily Indonesian life, relaxed natural motion, no talking head, no lip-sync"
+                visualPrompt = buildConsistentVisualPrompt(
+                    "candid B-roll showing clear visible improvement and smooth workflow results in daily Indonesian life, relaxed natural motion, no talking head, no lip-sync",
+                    DEFAULT_MASTER_VISUAL_ANCHOR,
+                    5
                 ),
                 voiceOverLine = "Kalau dilakukan konsisten seminggu saja, perubahan hasilnya langsung kelihatan jelas dan kerjaanmu terasa jauh lebih santai.",
                 durationSec = 5
@@ -892,8 +957,10 @@ class GeminiService {
                 timeWindow = "00:25 - 00:30",
                 roleLabel = "CTA",
                 referenceType = resolveSceneReferenceType(6, contentGoal, hasModelPhoto, productPhotoCount),
-                visualPrompt = ensurePhotorealisticPrompt(
-                    "Vertical 9:16 aspect ratio, ${modelIdentityLock}candid B-roll of the satisfied person smiling warmly and nodding convincingly while holding a smartphone or notebook by a sunlit window, mouth closed without talking to camera, no lip-sync"
+                visualPrompt = buildConsistentVisualPrompt(
+                    "${modelIdentityLock}candid B-roll of the satisfied person smiling warmly and nodding convincingly while holding a smartphone or notebook by a sunlit window, mouth closed without talking to camera, no lip-sync",
+                    DEFAULT_MASTER_VISUAL_ANCHOR,
+                    6
                 ),
                 voiceOverLine = script.cta.ifBlank {
                     "Simpan video ini sekarang biar nggak lupa, tekan follow, lalu tulis di komentar poin mana yang mau kamu coba!"

@@ -147,6 +147,16 @@ class KaryaFlowRepository(
         return updated
     }
 
+    suspend fun resetProjectClips(projectId: Long): ContentProjectEntity? {
+        val project = projectDao.getProjectById(projectId) ?: return null
+        val updated = project.copy(
+            downloadedClipsJson = "[]",
+            updatedAt = System.currentTimeMillis()
+        )
+        projectDao.updateProject(updated)
+        return updated
+    }
+
     suspend fun saveFinalMergedVideo(
         projectId: Long,
         finalClip: DownloadedClip

@@ -39,13 +39,14 @@ import {
   VideoIdea,
   VideoScript,
   WORKFLOW_STEPS,
+  DEFAULT_MASTER_VISUAL_ANCHOR,
+  buildConsistentVisualPrompt,
   buildDemoCaptions,
   buildDemoIdeas,
   buildDemoScenes,
   buildDemoScript,
   buildSrtFromScenes,
   defaultTimeWindow,
-  ensurePhotorealisticPrompt,
 } from "./data/demoStudioData";
 
 interface AndroidFileEntry {
@@ -339,6 +340,9 @@ export default function App() {
         () => buildDemoIdeas(effectiveNiche, state.insights, state.contentGoal, state.salesBrief)
       );
 
+      setAutoRunning(false);
+      setActiveMetaScene(1);
+      setSelectedClipScene(1);
       setState((prev) => ({
         ...prev,
         activeStep: 2,
@@ -508,12 +512,13 @@ export default function App() {
                 referenceSummary
               )
           );
+      const anchor = state.script.masterVisualAnchor?.trim() || DEFAULT_MASTER_VISUAL_ANCHOR;
       const scenes = rawScenes.map((sc, idx) => ({
         ...sc,
         sceneIndex: idx + 1,
         timeWindow: sc.timeWindow || defaultTimeWindow(idx + 1),
         durationSec: 5,
-        visualPrompt: ensurePhotorealisticPrompt(sc.visualPrompt),
+        visualPrompt: buildConsistentVisualPrompt(sc.visualPrompt, anchor, idx + 1),
       }));
       const srtContent = buildSrtFromScenes(scenes);
       setSelectedClipScene(1);
@@ -527,7 +532,7 @@ export default function App() {
         activeStep: 5,
       }));
       setIsFullScreenMeta(true);
-      setStatusMsg("Naskah disetujui! Membuka Meta AI Studio & menjalankan Auto-Prompt 6 Scene otomatis...");
+      setStatusMsg("Naskah disetujui! Produksi lama dibersihkan & membuka Meta AI Studio (antrean berurutan ketat)...");
       setTimeout(() => {
         runAutoPromptWithScenes(scenes);
       }, 650);
@@ -607,6 +612,20 @@ export default function App() {
     }
   }
 
+  function handleResetProductionSimulation() {
+    setAutoRunning(false);
+    setActiveMetaScene(1);
+    setSelectedClipScene(1);
+    setState((prev) => ({
+      ...prev,
+      downloadedScenes: [],
+      finalVideoFileName: null,
+    }));
+    setStatusMsg(
+      "Produksi direset dari nol: daftar klip dikosongkan (0/6 Scene), file sementara lama dihapus, dan obrolan Meta AI dimuat ulang."
+    );
+  }
+
   function runAutoPromptWithScenes(targetScenes: ScenePrompt[]) {
     if (targetScenes.length === 0) return;
     const hasModel = modelPhoto !== null;
@@ -614,45 +633,49 @@ export default function App() {
     setAutoRunning(true);
     setState((prev) => ({ ...prev, downloadedScenes: [], finalVideoFileName: null }));
     setStatusMsg(
-      `Auto-Prompt aktif: mengirim ${targetScenes.length} prompt (5s asli)${hasModel ? " • Model (Scene 1,2,6)" : ""}${
-        hasProduct ? ` • ${productPhotos.length} Foto Produk (Scene 3–6)` : ""
-      }...`
+      `Antrean Berurutan Ketat aktif: mengirim Scene 1/${targetScenes.length} & menunggu selesai sebelum lanjut Scene berikutnya...`
     );
-    targetScenes.forEach((scene, idx) => {
-      setTimeout(() => {
-        const sceneInjectionInfo =
-          scene.sceneIndex <= 2 && hasModel
-            ? `onShowFileChooser → Foto Model (${modelPhoto.name})`
-            : scene.sceneIndex >= 3 && scene.sceneIndex <= 5 && hasProduct
-            ? `onShowFileChooser → ${productPhotos.length} Foto Produk Asli`
-            : scene.sceneIndex === 6 && (hasModel || hasProduct)
-            ? `onShowFileChooser → ${[
-                hasModel ? "Foto Model" : "",
-                hasProduct ? `${productPhotos.length} Foto Produk` : "",
-              ]
-                .filter(Boolean)
-                .join(" + ")}`
-            : "Prompt realistis otomatis";
 
-        setState((prev) => ({
-          ...prev,
-          downloadedScenes: Array.from(new Set([...prev.downloadedScenes, scene.sceneIndex])).sort(
-            (a, b) => a - b
-          ),
-        }));
+    const runStep = (idx: number) => {
+      if (idx >= targetScenes.length) return;
+      const scene = targetScenes[idx];
+      setActiveMetaScene(scene.sceneIndex);
 
-        if (idx < targetScenes.length - 1) {
-          setStatusMsg(
-            `Scene ${scene.sceneIndex} selesai (${sceneInjectionInfo}) → unduh karyaflow_scene_${scene.sceneIndex}.mp4...`
-          );
-        } else {
-          setAutoRunning(false);
-          setStatusMsg(
-            `Semua ${targetScenes.length} klip asli (5 detik/klip) tersimpan sebagai karyaflow_scene_1..6.mp4 di Movies/KARYAFLOW_AI/. Klik Gabungkan Media3 untuk membuat video utuh 30 detik.`
-          );
-        }
-      }, (idx + 1) * 550);
-    });
+      const sceneInjectionInfo =
+        state.contentGoal === "sales_affiliate"
+          ? [
+              hasModel ? `Foto Model (${modelPhoto.name})` : "",
+              hasProduct ? `${productPhotos.length} Foto Produk Asli` : "",
+            ]
+              .filter(Boolean)
+              .join(" + ") || "Master Visual Anchor"
+          : scene.sceneIndex === 1
+          ? hasModel
+            ? `Foto Model (${modelPhoto.name})`
+            : "Master Visual Anchor"
+          : `last_frame.jpg (sambung frame akhir Scene ${scene.sceneIndex - 1})`;
+
+      setState((prev) => ({
+        ...prev,
+        downloadedScenes: Array.from(new Set([...prev.downloadedScenes, scene.sceneIndex])).sort(
+          (a, b) => a - b
+        ),
+      }));
+
+      if (idx < targetScenes.length - 1) {
+        setStatusMsg(
+          `Scene ${scene.sceneIndex} terunduh (${sceneInjectionInfo}) → ekstrak last_frame.jpg & jeda 2 detik sebelum Scene ${scene.sceneIndex + 1}...`
+        );
+        setTimeout(() => runStep(idx + 1), 650);
+      } else {
+        setAutoRunning(false);
+        setStatusMsg(
+          `Semua ${targetScenes.length} klip asli (5 detik/klip) tersimpan berurutan sebagai karyaflow_scene_1..6.mp4 di Movies/KARYAFLOW_AI/. Klik Gabungkan Media3 untuk membuat video utuh 30 detik.`
+        );
+      }
+    };
+
+    setTimeout(() => runStep(0), 650);
   }
 
   function handleRunAutoPromptSimulation() {
@@ -1597,6 +1620,15 @@ export default function App() {
                           Naskah Lengkap 6 Scene × 5 Detik = {state.script.estimatedSeconds} Detik (Bisa Dibaca & Diedit)
                         </div>
 
+                        {state.script.masterVisualAnchor && (
+                          <div className="rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] p-2.5 text-[11px]">
+                            <div className="font-bold text-[#0A2558]">
+                              Master Visual Anchor (Kunci Konsistensi Scene 1–6)
+                            </div>
+                            <div className="mt-0.5 text-[#1F2937]">{state.script.masterVisualAnchor}</div>
+                          </div>
+                        )}
+
                         {state.script.scenes && state.script.scenes.length > 0 ? (
                           <div className="space-y-2.5">
                             {state.script.scenes.map((sc) => {
@@ -1612,6 +1644,8 @@ export default function App() {
                                   ? "Ref: Foto Produk"
                                   : sc.referenceType === "MODEL_AND_PRODUCT"
                                   ? "Ref: Model + Produk"
+                                  : sc.referenceType === "CONTINUITY_FRAME"
+                                  ? `Ref: Frame Akhir Scene ${sc.sceneIndex - 1}`
                                   : "B-Roll Realistis";
 
                               return (
@@ -2051,23 +2085,33 @@ export default function App() {
                             </div>
                           </div>
 
-                          <button
-                            type="button"
-                            onClick={handleRunAutoPromptSimulation}
-                            disabled={autoRunning || isMergingFinal}
-                            className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-[#0A2558] px-3 py-2 text-xs font-bold text-white hover:bg-[#0D3275] disabled:opacity-60"
-                          >
-                            <Play className="h-3.5 w-3.5" />
-                            <span>
-                              {autoRunning
-                                ? "Mengirim 6 Prompt & Memantau MP4..."
-                                : "Jalankan Auto-Prompt 6 Scene & Auto-Download"}
-                            </span>
-                          </button>
+                          <div className="flex gap-2">
+                            <button
+                              type="button"
+                              onClick={handleRunAutoPromptSimulation}
+                              disabled={autoRunning || isMergingFinal}
+                              className="flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-xl bg-[#0A2558] px-3 py-2 text-xs font-bold text-white hover:bg-[#0D3275] disabled:opacity-60"
+                            >
+                              <Play className="h-3.5 w-3.5" />
+                              <span>
+                                {autoRunning
+                                  ? `Antrean Ketat Scene ${activeMetaScene}/6...`
+                                  : "Jalankan Antrean Ketat (6 Scene)"}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={handleResetProductionSimulation}
+                              className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-[#D1D5DB] bg-white px-3 py-2 text-xs font-bold text-[#374151] hover:bg-[#F3F4F6]"
+                            >
+                              <RefreshCw className="h-3.5 w-3.5" />
+                              <span>Reset & Ulangi Produksi</span>
+                            </button>
+                          </div>
 
                           <div className="space-y-1 pt-1 text-[11px]">
                             <div className="font-semibold text-[#4B5563]">
-                              Kesiapan Klip Asli 5 Detik ({state.downloadedScenes.length}/6 — tanpa slow-motion/looping):
+                              Kesiapan Klip Asli 5 Detik ({state.downloadedScenes.length}/6 — antrean berurutan & frame continuity):
                             </div>
                             {[1, 2, 3, 4, 5, 6].map((num) => {
                               const ready = state.downloadedScenes.includes(num);
@@ -2080,7 +2124,8 @@ export default function App() {
                                 >
                                   <FolderCheck className="h-3.5 w-3.5 shrink-0" />
                                   <span>
-                                    Movies/KARYAFLOW_AI/karyaflow_scene_{num}.mp4 {ready ? "(5s siap)" : "(menunggu)"}
+                                    Movies/KARYAFLOW_AI/karyaflow_scene_{num}.mp4{" "}
+                                    {ready ? "(5s siap)" : "(menunggu giliran)"}
                                   </span>
                                 </div>
                               );

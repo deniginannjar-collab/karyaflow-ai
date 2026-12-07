@@ -25,9 +25,10 @@ export interface VideoScript {
   selfCritiqueNote: string;
   estimatedSeconds: number;
   scenes?: ScenePrompt[];
+  masterVisualAnchor?: string;
 }
 
-export type SceneReferenceType = "MODEL" | "PRODUCT" | "MODEL_AND_PRODUCT" | "";
+export type SceneReferenceType = "MODEL" | "PRODUCT" | "MODEL_AND_PRODUCT" | "CONTINUITY_FRAME" | "";
 
 export interface ScenePrompt {
   sceneIndex: number;
@@ -238,11 +239,15 @@ export function buildDemoScript(
     selfCritiqueNote,
     estimatedSeconds: 30,
     scenes,
+    masterVisualAnchor: DEFAULT_MASTER_VISUAL_ANCHOR,
   };
 }
 
 export const PHOTOREALISTIC_KEYWORDS =
   "Photorealistic raw candid footage, real Indonesian person, natural skin texture with pores, shot on 35mm lens, natural lighting, slight handheld camera movement, 4k realistic video, no 3D render, no cartoon, no CGI";
+
+export const DEFAULT_MASTER_VISUAL_ANCHOR =
+  "Indonesian young person in early 20s, short textured black hair, wearing a clean navy blue crewneck t-shirt and dark grey chinos, seated in a warm sunlit modern minimalist Indonesian workspace with light wooden desk and indoor green plant, natural warm daylight from side window, 35mm lens, candid angle";
 
 export function ensurePhotorealisticPrompt(prompt: string): string {
   const cleaned = prompt.trim();
@@ -251,6 +256,26 @@ export function ensurePhotorealisticPrompt(prompt: string): string {
   }
   const base = cleaned.endsWith(",") ? cleaned.slice(0, -1).trim() : cleaned;
   return `${base}, ${PHOTOREALISTIC_KEYWORDS}`;
+}
+
+export function buildConsistentVisualPrompt(
+  rawPrompt: string,
+  masterVisualAnchor = DEFAULT_MASTER_VISUAL_ANCHOR,
+  sceneIndex = 1
+): string {
+  const anchor = (masterVisualAnchor || DEFAULT_MASTER_VISUAL_ANCHOR).trim().replace(/\.$/, "");
+  let base = rawPrompt.trim();
+  base = base.replace(/^Vertical 9:16 aspect ratio,?\s*/i, "");
+  base = base.replace(/,?\s*Photorealistic raw candid footage.*$/i, "").trim();
+  base = base.replace(/^Master Visual Anchor:?\s*[^.]+\.\s*/i, "").trim();
+  base = base.replace(/^Continuing smoothly from previous scene[^:]*:\s*/i, "").trim();
+
+  const transition =
+    sceneIndex > 1
+      ? `Continuing smoothly from Scene ${sceneIndex - 1} end position with exact same character, identical outfit, same room, and consistent lighting angle: `
+      : "Scene 1 Hook setup: ";
+
+  return `Vertical 9:16 aspect ratio, Master Visual Anchor: ${anchor}. ${transition}${base}, ${PHOTOREALISTIC_KEYWORDS}`;
 }
 
 export interface ProductionReferenceSummary {
@@ -265,19 +290,13 @@ export function resolveSceneReferenceType(
   productPhotoCount: number
 ): SceneReferenceType {
   const hasProduct = contentGoal === "sales_affiliate" && productPhotoCount > 0;
-  if (sceneIndex === 1 || sceneIndex === 2) {
-    return hasModelPhoto ? "MODEL" : "";
-  }
-  if (sceneIndex === 3 || sceneIndex === 4 || sceneIndex === 5) {
-    return hasProduct ? "PRODUCT" : "";
-  }
-  if (sceneIndex === 6) {
+  if (contentGoal === "sales_affiliate") {
     if (hasModelPhoto && hasProduct) return "MODEL_AND_PRODUCT";
     if (hasModelPhoto) return "MODEL";
     if (hasProduct) return "PRODUCT";
     return "";
   }
-  return "";
+  return sceneIndex === 1 ? (hasModelPhoto ? "MODEL" : "") : "CONTINUITY_FRAME";
 }
 
 export function buildDemoScenes(
@@ -292,6 +311,7 @@ export function buildDemoScenes(
   const hasModelPhoto = Boolean(refs?.hasModelPhoto);
   const productPhotoCount = refs?.productPhotoCount ?? 0;
   const hasProduct = contentGoal === "sales_affiliate" && productPhotoCount > 0;
+  const masterAnchor = script.masterVisualAnchor?.trim() || DEFAULT_MASTER_VISUAL_ANCHOR;
 
   const modelIdentityLock = hasModelPhoto
     ? "Use attached Model reference photo — maintain exact same face, hairstyle, skin tone, and character identity, "
@@ -314,8 +334,10 @@ export function buildDemoScenes(
         timeWindow: "00:00 - 00:05",
         roleLabel: "Hook",
         referenceType: resolveSceneReferenceType(1, contentGoal, hasModelPhoto, productPhotoCount),
-        visualPrompt: ensurePhotorealisticPrompt(
-          `Vertical 9:16 aspect ratio, ${modelIdentityLock}candid B-roll action of a person looking at a smartphone screen with a surprised and frustrated expression while experiencing problem: ${problemEn}, not speaking to camera, no talking head, no lip-sync`
+        visualPrompt: buildConsistentVisualPrompt(
+          `${modelIdentityLock}candid B-roll action of a person looking at a smartphone screen with a surprised and frustrated expression while experiencing problem: ${problemEn}, not speaking to camera, no talking head, no lip-sync`,
+          masterAnchor,
+          1
         ),
         voiceOverLine:
           script.hook.trim() ||
@@ -327,8 +349,10 @@ export function buildDemoScenes(
         timeWindow: "00:05 - 00:10",
         roleLabel: "Masalah & Solusi",
         referenceType: resolveSceneReferenceType(2, contentGoal, hasModelPhoto, productPhotoCount),
-        visualPrompt: ensurePhotorealisticPrompt(
-          `Vertical 9:16 aspect ratio, ${modelIdentityLock}candid B-roll of the same person picking up and inspecting ${productEn} naturally indoors, not speaking to camera, no talking head, no lip-sync`
+        visualPrompt: buildConsistentVisualPrompt(
+          `${modelIdentityLock}candid B-roll of the same person picking up and inspecting ${productEn} naturally indoors, not speaking to camera, no talking head, no lip-sync`,
+          masterAnchor,
+          2
         ),
         voiceOverLine: `Stop buang tenaga pakai cara lama yang ribet, sekarang kamu bisa langsung andalkan ${productId} setiap hari.${revisionTail}`,
         durationSec: 5,
@@ -338,8 +362,10 @@ export function buildDemoScenes(
         timeWindow: "00:10 - 00:15",
         roleLabel: "Demonstrasi Produk",
         referenceType: resolveSceneReferenceType(3, contentGoal, hasModelPhoto, productPhotoCount),
-        visualPrompt: ensurePhotorealisticPrompt(
-          `Vertical 9:16 aspect ratio, ${productLock}candid close-up B-roll demonstrating key feature of ${productEn} highlighting ${benefitEn} during real everyday use, focused hands in motion, no talking head, no lip-sync`
+        visualPrompt: buildConsistentVisualPrompt(
+          `${productLock}candid close-up B-roll demonstrating key feature of ${productEn} highlighting ${benefitEn} during real everyday use, focused hands in motion, no talking head, no lip-sync`,
+          masterAnchor,
+          3
         ),
         voiceOverLine: `Yang bikin banyak orang langsung suka karena punya keunggulan nyata yaitu ${benefitId} tanpa harus keluar biaya besar.`,
         durationSec: 5,
@@ -349,8 +375,10 @@ export function buildDemoScenes(
         timeWindow: "00:15 - 00:20",
         roleLabel: "Bukti Nyata",
         referenceType: resolveSceneReferenceType(4, contentGoal, hasModelPhoto, productPhotoCount),
-        visualPrompt: ensurePhotorealisticPrompt(
-          `Vertical 9:16 aspect ratio, ${productLock}natural before-and-after B-roll comparison showing ${productEn} solving ${problemEn} smoothly and cleanly on a sunlit table, person focused on task without speaking to camera`
+        visualPrompt: buildConsistentVisualPrompt(
+          `${productLock}natural before-and-after B-roll comparison showing ${productEn} solving ${problemEn} smoothly and cleanly on a sunlit table, person focused on task without speaking to camera`,
+          masterAnchor,
+          4
         ),
         voiceOverLine: "Coba lihat perbedaannya sebelum dan sesudah dipakai, cara pakainya super simpel dan hasilnya langsung kelihatan rapi banget.",
         durationSec: 5,
@@ -360,8 +388,10 @@ export function buildDemoScenes(
         timeWindow: "00:20 - 00:25",
         roleLabel: "Hasil Harian",
         referenceType: resolveSceneReferenceType(5, contentGoal, hasModelPhoto, productPhotoCount),
-        visualPrompt: ensurePhotorealisticPrompt(
-          `Vertical 9:16 aspect ratio, ${productLock}everyday candid B-roll showing comfortable stress-free daily use of ${productEn} at home, warm natural window daylight, no talking head, no lip-sync`
+        visualPrompt: buildConsistentVisualPrompt(
+          `${productLock}everyday candid B-roll showing comfortable stress-free daily use of ${productEn} at home, warm natural window daylight, no talking head, no lip-sync`,
+          masterAnchor,
+          5
         ),
         voiceOverLine: "Aktivitas harian jadi jauh lebih hemat waktu, lebih tenang, dan kualitasnya beneran terasa sejak pemakaian hari pertama.",
         durationSec: 5,
@@ -371,8 +401,10 @@ export function buildDemoScenes(
         timeWindow: "00:25 - 00:30",
         roleLabel: "CTA",
         referenceType: resolveSceneReferenceType(6, contentGoal, hasModelPhoto, productPhotoCount),
-        visualPrompt: ensurePhotorealisticPrompt(
-          `Vertical 9:16 aspect ratio, ${modelIdentityLock}${productLock}candid lifestyle B-roll of the satisfied character smiling warmly and convincingly while holding ${productEn} comfortably by a window, mouth closed without talking to camera, no lip-sync`
+        visualPrompt: buildConsistentVisualPrompt(
+          `${modelIdentityLock}${productLock}candid lifestyle B-roll of the satisfied character smiling warmly and convincingly while holding ${productEn} comfortably by a window, mouth closed without talking to camera, no lip-sync`,
+          masterAnchor,
+          6
         ),
         voiceOverLine:
           script.cta.trim() ||
@@ -388,8 +420,10 @@ export function buildDemoScenes(
       timeWindow: "00:00 - 00:05",
       roleLabel: "Hook",
       referenceType: resolveSceneReferenceType(1, contentGoal, hasModelPhoto, productPhotoCount),
-      visualPrompt: ensurePhotorealisticPrompt(
-        `Vertical 9:16 aspect ratio, ${modelIdentityLock}candid B-roll of a person reacting with genuine surprise while looking down at a glowing smartphone screen on a wooden desk in an Indonesian home, not talking to camera, no talking head, no lip-sync, topic: ${idea.title}`
+      visualPrompt: buildConsistentVisualPrompt(
+        `${modelIdentityLock}candid B-roll of a person reacting with genuine surprise while looking down at a glowing smartphone screen on a wooden desk in an Indonesian home, not talking to camera, no talking head, no lip-sync, topic: ${idea.title}`,
+        masterAnchor,
+        1
       ),
       voiceOverLine:
         script.hook.trim() ||
@@ -401,8 +435,10 @@ export function buildDemoScenes(
       timeWindow: "00:05 - 00:10",
       roleLabel: "Masalah Umum",
       referenceType: resolveSceneReferenceType(2, contentGoal, hasModelPhoto, productPhotoCount),
-      visualPrompt: ensurePhotorealisticPrompt(
-        `Vertical 9:16 aspect ratio, ${modelIdentityLock}candid B-roll of the same person pausing during a busy daily routine related to ${niche} and noticing a common mistake, natural indoor daylight, no talking head, no lip-sync`
+      visualPrompt: buildConsistentVisualPrompt(
+        `${modelIdentityLock}candid B-roll of the same person pausing during a busy daily routine related to ${niche} and noticing a common mistake, natural indoor daylight, no talking head, no lip-sync`,
+        masterAnchor,
+        2
       ),
       voiceOverLine: `Faktanya banyak pemula di topik ${niche} masih terjebak kebiasaan lama yang bikin tenaga habis tapi hasilnya lambat.${revisionTail}`,
       durationSec: 5,
@@ -412,8 +448,10 @@ export function buildDemoScenes(
       timeWindow: "00:10 - 00:15",
       roleLabel: "Langkah 1",
       referenceType: resolveSceneReferenceType(3, contentGoal, hasModelPhoto, productPhotoCount),
-      visualPrompt: ensurePhotorealisticPrompt(
-        `Vertical 9:16 aspect ratio, natural over-the-shoulder B-roll showing hands demonstrating the first practical step for ${niche} at a sunlit wooden desk, no talking head, no lip-sync`
+      visualPrompt: buildConsistentVisualPrompt(
+        `natural over-the-shoulder B-roll showing hands demonstrating the first practical step for ${niche} at a sunlit wooden desk, no talking head, no lip-sync`,
+        masterAnchor,
+        3
       ),
       voiceOverLine: "Langkah pertama yang wajib kamu ubah adalah mengenali akar masalahnya dulu sebelum asal meniru trik yang lagi ramai.",
       durationSec: 5,
@@ -423,8 +461,10 @@ export function buildDemoScenes(
       timeWindow: "00:15 - 00:20",
       roleLabel: "Langkah 2",
       referenceType: resolveSceneReferenceType(4, contentGoal, hasModelPhoto, productPhotoCount),
-      visualPrompt: ensurePhotorealisticPrompt(
-        `Vertical 9:16 aspect ratio, close-up candid B-roll of fingers tapping a smartphone and adjusting settings cleanly in real-world Indonesian room lighting, focused action without speaking to camera`
+      visualPrompt: buildConsistentVisualPrompt(
+        `close-up candid B-roll of fingers tapping a smartphone and adjusting settings cleanly in real-world Indonesian room lighting, focused action without speaking to camera`,
+        masterAnchor,
+        4
       ),
       voiceOverLine: "Kedua, langsung terapkan satu pengaturan inti yang paling berpengaruh supaya proses harianmu jadi jauh lebih cepat dan ringan.",
       durationSec: 5,
@@ -434,8 +474,10 @@ export function buildDemoScenes(
       timeWindow: "00:20 - 00:25",
       roleLabel: "Hasil Nyata",
       referenceType: resolveSceneReferenceType(5, contentGoal, hasModelPhoto, productPhotoCount),
-      visualPrompt: ensurePhotorealisticPrompt(
-        `Vertical 9:16 aspect ratio, candid B-roll showing clear visible improvement and smooth workflow results in daily Indonesian life, relaxed natural motion, no talking head, no lip-sync`
+      visualPrompt: buildConsistentVisualPrompt(
+        `candid B-roll showing clear visible improvement and smooth workflow results in daily Indonesian life, relaxed natural motion, no talking head, no lip-sync`,
+        masterAnchor,
+        5
       ),
       voiceOverLine: "Kalau dilakukan konsisten seminggu saja, perubahan hasilnya langsung kelihatan jelas dan kerjaanmu terasa jauh lebih santai.",
       durationSec: 5,
@@ -445,8 +487,10 @@ export function buildDemoScenes(
       timeWindow: "00:25 - 00:30",
       roleLabel: "CTA",
       referenceType: resolveSceneReferenceType(6, contentGoal, hasModelPhoto, productPhotoCount),
-      visualPrompt: ensurePhotorealisticPrompt(
-        `Vertical 9:16 aspect ratio, ${modelIdentityLock}candid B-roll of the satisfied person smiling warmly and nodding convincingly while holding a smartphone or notebook by a sunlit window, mouth closed without talking to camera, no lip-sync`
+      visualPrompt: buildConsistentVisualPrompt(
+        `${modelIdentityLock}candid B-roll of the satisfied person smiling warmly and nodding convincingly while holding a smartphone or notebook by a sunlit window, mouth closed without talking to camera, no lip-sync`,
+        masterAnchor,
+        6
       ),
       voiceOverLine:
         script.cta.trim() ||

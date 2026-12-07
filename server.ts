@@ -76,6 +76,9 @@ app.get("/api/android-files", (_req, res) => {
 const PHOTOREALISTIC_KEYWORDS =
   "Photorealistic raw candid footage, real Indonesian person, natural skin texture with pores, shot on 35mm lens, natural lighting, slight handheld camera movement, 4k realistic video, no 3D render, no cartoon, no CGI";
 
+const DEFAULT_MASTER_VISUAL_ANCHOR =
+  "Indonesian young person in early 20s, short textured black hair, wearing a clean navy blue crewneck t-shirt and dark grey chinos, seated in a warm sunlit modern minimalist Indonesian workspace with light wooden desk and indoor green plant, natural warm daylight from side window, 35mm lens, candid angle";
+
 function ensurePhotorealisticPrompt(prompt: string): string {
   const cleaned = prompt.trim();
   if (cleaned.toLowerCase().includes("photorealistic raw candid footage")) {
@@ -83,6 +86,26 @@ function ensurePhotorealisticPrompt(prompt: string): string {
   }
   const base = cleaned.endsWith(",") ? cleaned.slice(0, -1).trim() : cleaned;
   return `${base}, ${PHOTOREALISTIC_KEYWORDS}`;
+}
+
+function buildConsistentVisualPrompt(
+  rawPrompt: string,
+  masterVisualAnchor = DEFAULT_MASTER_VISUAL_ANCHOR,
+  sceneIndex = 1
+): string {
+  const anchor = (masterVisualAnchor || DEFAULT_MASTER_VISUAL_ANCHOR).trim().replace(/\.$/, "");
+  let base = rawPrompt.trim();
+  base = base.replace(/^Vertical 9:16 aspect ratio,?\s*/i, "");
+  base = base.replace(/,?\s*Photorealistic raw candid footage.*$/i, "").trim();
+  base = base.replace(/^Master Visual Anchor:?\s*[^.]+\.\s*/i, "").trim();
+  base = base.replace(/^Continuing smoothly from previous scene[^:]*:\s*/i, "").trim();
+
+  const transition =
+    sceneIndex > 1
+      ? `Continuing smoothly from Scene ${sceneIndex - 1} end position with exact same character, identical outfit, same room, and consistent lighting angle: `
+      : "Scene 1 Hook setup: ";
+
+  return `Vertical 9:16 aspect ratio, Master Visual Anchor: ${anchor}. ${transition}${base}, ${PHOTOREALISTIC_KEYWORDS}`;
 }
 
 app.post("/api/studio/generate", async (req, res) => {
@@ -178,6 +201,10 @@ ${modelDirective}
 ${productDirective}
 Catatan revisi: ${revisionNote ? revisionNote : "Tidak ada."}
 
+KONSISTENSI VISUAL MASTER ANCHOR (WAJIB):
+1. Tentukan satu "masterVisualAnchor" di awal: deskripsikan secara spesifik satu karakter utama (usia, gaya rambut, pakaian warna/jenis tertentu) dan ruangan/lokasi kerja/rumah minimalis Indonesia yang SAMA PERSIS untuk Scene 1 sampai 6 dalam Bahasa Inggris.
+2. Suntikkan deskripsi Master Visual Anchor tersebut ke setiap "visualPrompt" Scene 1..6 dengan instruksi transisi aksi berlanjut yang konsisten tanpa mengubah wajah, pakaian, atau ruangan.
+
 ATURAN WAJIB SETIAP SCENE (1..6):
 1. Wajib hasilkan TEPAT 6 objek dalam array "scenes".
 2. "timeWindow": wajib tepat "00:00 - 00:05", "00:05 - 00:10", "00:10 - 00:15", "00:15 - 00:20", "00:20 - 00:25", "00:25 - 00:30".
@@ -185,7 +212,7 @@ ATURAN WAJIB SETIAP SCENE (1..6):
 4. "visualPrompt": WAJIB prompt sinematik Bahasa Inggris rasio 9:16 bergaya B-Roll (NO talking head, NO lip-sync) dimulai dengan "Vertical 9:16 aspect ratio" + "${PHOTOREALISTIC_KEYWORDS}".
 
 Balas HANYA dalam JSON object valid:
-{"hook":"...","body":"...","cta":"...","selfCritiqueNote":"...","estimatedSeconds":30,"scenes":[{"sceneIndex":1,"timeWindow":"00:00 - 00:05","roleLabel":"Hook","voiceOverLine":"Dialog VO Bahasa Indonesia minimal 10-15 kata...","visualPrompt":"Vertical 9:16 aspect ratio, ..., ${PHOTOREALISTIC_KEYWORDS}"}]}`;
+{"masterVisualAnchor":"Indonesian young person in early 20s, short textured black hair, wearing navy blue crewneck t-shirt...","hook":"...","body":"...","cta":"...","selfCritiqueNote":"...","estimatedSeconds":30,"scenes":[{"sceneIndex":1,"timeWindow":"00:00 - 00:05","roleLabel":"Hook","voiceOverLine":"Dialog VO Bahasa Indonesia minimal 10-15 kata...","visualPrompt":"Vertical 9:16 aspect ratio, Master Visual Anchor: ... Scene 1 Hook setup: ..., ${PHOTOREALISTIC_KEYWORDS}"}]}`;
   } else if (action === "production") {
     if (Array.isArray(script?.scenes) && script.scenes.length === 6) {
       const defaultTimes = [
@@ -198,18 +225,23 @@ Balas HANYA dalam JSON object valid:
       ];
       const defaultRoles = ["Hook", "Masalah & Solusi", "Demonstrasi", "Bukti Nyata", "Hasil Harian", "CTA"];
       const hasProduct = isSales && productPhotoCount > 0;
+      const anchor =
+        typeof script?.masterVisualAnchor === "string" && script.masterVisualAnchor.trim()
+          ? script.masterVisualAnchor.trim()
+          : DEFAULT_MASTER_VISUAL_ANCHOR;
+
+      const resolveRefTypeForScene = (sceneIndex: number) => {
+        if (isSales) {
+          if (hasModelPhoto && hasProduct) return "MODEL_AND_PRODUCT";
+          if (hasModelPhoto) return "MODEL";
+          if (hasProduct) return "PRODUCT";
+          return "";
+        }
+        return sceneIndex === 1 ? (hasModelPhoto ? "MODEL" : "") : "CONTINUITY_FRAME";
+      };
+
       const preserved = script.scenes.map((item: Record<string, unknown>, idx: number) => {
         const sceneIndex = idx + 1;
-        let referenceType: "MODEL" | "PRODUCT" | "MODEL_AND_PRODUCT" | "" = "";
-        if (sceneIndex === 1 || sceneIndex === 2) {
-          referenceType = hasModelPhoto ? "MODEL" : "";
-        } else if (sceneIndex >= 3 && sceneIndex <= 5) {
-          referenceType = hasProduct ? "PRODUCT" : "";
-        } else if (sceneIndex === 6) {
-          if (hasModelPhoto && hasProduct) referenceType = "MODEL_AND_PRODUCT";
-          else if (hasModelPhoto) referenceType = "MODEL";
-          else if (hasProduct) referenceType = "PRODUCT";
-        }
         return {
           ...item,
           sceneIndex,
@@ -222,8 +254,8 @@ Balas HANYA dalam JSON object valid:
             typeof item?.roleLabel === "string" && item.roleLabel.trim()
               ? item.roleLabel.trim()
               : defaultRoles[idx],
-          referenceType,
-          visualPrompt: ensurePhotorealisticPrompt(String(item?.visualPrompt ?? "")),
+          referenceType: resolveRefTypeForScene(sceneIndex),
+          visualPrompt: buildConsistentVisualPrompt(String(item?.visualPrompt ?? ""), anchor, sceneIndex),
         };
       });
       res.json({ data: preserved });
@@ -307,20 +339,23 @@ Balas HANYA dalam JSON array (TEPAT 1 item terbaik):
       "00:25 - 00:30",
     ];
     const defaultRoles = ["Hook", "Masalah & Solusi", "Demonstrasi", "Bukti Nyata", "Hasil Harian", "CTA"];
-    const resolveRefType = (sceneIndex: number): "MODEL" | "PRODUCT" | "MODEL_AND_PRODUCT" | "" => {
+    const resolveRefType = (sceneIndex: number): "MODEL" | "PRODUCT" | "MODEL_AND_PRODUCT" | "CONTINUITY_FRAME" | "" => {
       const hasProduct = isSales && productPhotoCount > 0;
-      if (sceneIndex === 1 || sceneIndex === 2) return hasModelPhoto ? "MODEL" : "";
-      if (sceneIndex >= 3 && sceneIndex <= 5) return hasProduct ? "PRODUCT" : "";
-      if (sceneIndex === 6) {
+      if (isSales) {
         if (hasModelPhoto && hasProduct) return "MODEL_AND_PRODUCT";
         if (hasModelPhoto) return "MODEL";
         if (hasProduct) return "PRODUCT";
+        return "";
       }
-      return "";
+      return sceneIndex === 1 ? (hasModelPhoto ? "MODEL" : "") : "CONTINUITY_FRAME";
     };
 
     let normalized = parsed;
     if (action === "script" && parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      const anchor =
+        typeof parsed.masterVisualAnchor === "string" && parsed.masterVisualAnchor.trim()
+          ? parsed.masterVisualAnchor.trim()
+          : DEFAULT_MASTER_VISUAL_ANCHOR;
       const rawScenes = Array.isArray(parsed.scenes) ? parsed.scenes.slice(0, 6) : [];
       const normalizedScenes = rawScenes.map((item: Record<string, unknown>, idx: number) => {
         const sceneIndex = idx + 1;
@@ -335,13 +370,14 @@ Balas HANYA dalam JSON array (TEPAT 1 item terbaik):
               ? item.roleLabel.trim()
               : defaultRoles[idx],
           voiceOverLine: String(item?.voiceOverLine ?? "").trim(),
-          visualPrompt: ensurePhotorealisticPrompt(String(item?.visualPrompt ?? "")),
+          visualPrompt: buildConsistentVisualPrompt(String(item?.visualPrompt ?? ""), anchor, sceneIndex),
           durationSec: 5,
           referenceType: resolveRefType(sceneIndex),
         };
       });
       normalized = {
         ...parsed,
+        masterVisualAnchor: anchor,
         hook:
           typeof parsed.hook === "string" && parsed.hook.trim()
             ? parsed.hook.trim()
@@ -358,6 +394,10 @@ Balas HANYA dalam JSON array (TEPAT 1 item terbaik):
         scenes: normalizedScenes,
       };
     } else if (action === "production" && Array.isArray(parsed)) {
+      const anchor =
+        typeof script?.masterVisualAnchor === "string" && script.masterVisualAnchor.trim()
+          ? script.masterVisualAnchor.trim()
+          : DEFAULT_MASTER_VISUAL_ANCHOR;
       normalized = parsed.slice(0, 6).map((item, idx) => {
         const sceneIndex = idx + 1;
         return {
@@ -373,7 +413,7 @@ Balas HANYA dalam JSON array (TEPAT 1 item terbaik):
               ? item.roleLabel.trim()
               : defaultRoles[idx],
           referenceType: resolveRefType(sceneIndex),
-          visualPrompt: ensurePhotorealisticPrompt(String(item?.visualPrompt ?? "")),
+          visualPrompt: buildConsistentVisualPrompt(String(item?.visualPrompt ?? ""), anchor, sceneIndex),
         };
       });
     } else if (action === "captions" && Array.isArray(parsed)) {

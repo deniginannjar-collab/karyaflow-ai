@@ -103,7 +103,8 @@ fun WorkspaceBottomPanel(
     onToggleAutoPrompt: (Boolean) -> Unit,
     onSaveMetaAiLoginCredentials: (String, String) -> Unit,
     onClearMetaAiLoginCredentials: () -> Unit,
-    onVideoReadyFromWebView: (Int, String) -> Unit,
+    onResetProduction: () -> Unit,
+    onVideoReadyFromWebView: (Int, String, (() -> Unit)?) -> Unit,
     onOpenManualWebViewFilePicker: (ValueCallback<Array<Uri>>) -> Unit,
     onToggleAutoDriveBackup: (Boolean) -> Unit,
     onPickDriveFolder: () -> Unit,
@@ -167,6 +168,7 @@ fun WorkspaceBottomPanel(
                         onToggleAutoPrompt = onToggleAutoPrompt,
                         onSaveMetaAiLoginCredentials = onSaveMetaAiLoginCredentials,
                         onClearMetaAiLoginCredentials = onClearMetaAiLoginCredentials,
+                        onResetProduction = onResetProduction,
                         onVideoReadyFromWebView = onVideoReadyFromWebView,
                         onOpenManualWebViewFilePicker = onOpenManualWebViewFilePicker,
                         onToggleAutoDriveBackup = onToggleAutoDriveBackup,
@@ -376,6 +378,33 @@ private fun ScriptCheckWorkspaceSection(
         color = NavyPrimary
     )
 
+    if (script.masterVisualAnchor.isNotBlank()) {
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = Color(0xFFEFF6FF),
+            border = BorderStroke(1.dp, Color(0xFFBFDBFE))
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Text(
+                    text = "Master Visual Anchor (Kunci Konsistensi Scene 1–6)",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = NavyPrimary
+                )
+                Text(
+                    text = script.masterVisualAnchor,
+                    fontSize = 11.sp,
+                    color = DarkText
+                )
+            }
+        }
+    }
+
     if (script.scenes.isNotEmpty()) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             script.scenes.forEach { scene ->
@@ -389,6 +418,7 @@ private fun ScriptCheckWorkspaceSection(
                     "MODEL" -> "Ref: Foto Model"
                     "PRODUCT" -> "Ref: Foto Produk"
                     "MODEL_AND_PRODUCT" -> "Ref: Model + Produk"
+                    "CONTINUITY_FRAME" -> "Ref: Frame Akhir Scene ${scene.sceneIndex - 1}"
                     else -> "B-Roll Realistis"
                 }
                 val wordCount = scene.voiceOverLine
@@ -602,7 +632,8 @@ private fun ProductionWorkspaceSection(
     onToggleAutoPrompt: (Boolean) -> Unit,
     onSaveMetaAiLoginCredentials: (String, String) -> Unit,
     onClearMetaAiLoginCredentials: () -> Unit,
-    onVideoReadyFromWebView: (Int, String) -> Unit,
+    onResetProduction: () -> Unit,
+    onVideoReadyFromWebView: (Int, String, (() -> Unit)?) -> Unit,
     onOpenManualWebViewFilePicker: (ValueCallback<Array<Uri>>) -> Unit,
     onToggleAutoDriveBackup: (Boolean) -> Unit,
     onPickDriveFolder: () -> Unit,
@@ -835,24 +866,41 @@ private fun ProductionWorkspaceSection(
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Text(
-                text = "Referensi Otomatis Meta AI (onShowFileChooser)",
+                text = "Referensi & Kontinuitas Meta AI (Berurutan Ketat)",
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Bold,
                 color = DarkText
             )
+            val anchorText = state.script?.masterVisualAnchor.orEmpty()
+            if (anchorText.isNotBlank()) {
+                Text(
+                    text = "✓ Master Visual Anchor aktif di semua 6 Scene (tokoh, pakaian & latar terkunci).",
+                    fontSize = 11.sp,
+                    color = NavyPrimary,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
             Text(
                 text = if (!state.modelPhotoUri.isNullOrBlank()) {
-                    "✓ Foto Model aktif → otomatis disuntikkan di Scene 1, 2, dan 6."
+                    if (state.contentGoal == ContentGoal.SALES_AFFILIATE) {
+                        "✓ Foto Model aktif → dilampirkan ulang di Scene 1–6."
+                    } else {
+                        "✓ Foto Model aktif (Scene 1) → Scene 2–6 lanjut sambung last_frame.jpg."
+                    }
                 } else {
-                    "• Foto Model kosong → memakai deskripsi manusia Indonesia realistis."
+                    if (state.contentGoal == ContentGoal.SALES_AFFILIATE) {
+                        "• Foto Model kosong → memakai deskripsi Master Visual Anchor realistis."
+                    } else {
+                        "✓ Kontinuitas Frame-to-Video aktif: frame akhir Scene N (last_frame.jpg) disambung ke Scene N+1."
+                    }
                 },
                 fontSize = 11.sp,
-                color = if (!state.modelPhotoUri.isNullOrBlank()) EmeraldSuccess else MutedText
+                color = if (!state.modelPhotoUri.isNullOrBlank() || state.contentGoal == ContentGoal.EDUCATION_VIRAL) EmeraldSuccess else MutedText
             )
             if (state.contentGoal == ContentGoal.SALES_AFFILIATE) {
                 Text(
                     text = if (state.productPhotoUris.isNotEmpty()) {
-                        "✓ ${state.productPhotoUris.size} Foto Produk Asli aktif → otomatis disuntikkan di Scene 3, 4, 5 & 6."
+                        "✓ ${state.productPhotoUris.size} Foto Produk Asli aktif → dilampirkan ulang di Scene 1–6 agar bentuk barang akurat."
                     } else {
                         "• Foto Produk belum dipilih (bisa diunggah di bagian input atas)."
                     },
@@ -885,11 +933,13 @@ private fun ProductionWorkspaceSection(
         autoStartProduction = state.autoStartProduction,
         modelPhotoUri = state.modelPhotoUri,
         productPhotoUris = state.productPhotoUris,
+        lastFrameUri = state.lastFrameUri,
         metaAiLoginEmail = state.metaAiLoginEmail,
         metaAiLoginPassword = state.metaAiLoginPassword,
         onToggleFullScreen = onToggleFullScreenMetaAi,
         onConsumeAutoStartProduction = onConsumeAutoStartProduction,
         onToggleAutoPrompt = onToggleAutoPrompt,
+        onResetProduction = onResetProduction,
         onVideoReady = onVideoReadyFromWebView,
         onOpenManualFilePicker = onOpenManualWebViewFilePicker,
         onCopyPromptText = onCopyPromptText
@@ -902,12 +952,35 @@ private fun ProductionWorkspaceSection(
             .distinctBy { it.sceneIndex }
     }
 
-    Text(
-        text = "Klip 5 Detik Siap (${readySceneClips.size}/6 Scene):",
-        fontSize = 12.sp,
-        fontWeight = FontWeight.Bold,
-        color = if (readySceneClips.size >= 6) EmeraldSuccess else NavyPrimary
-    )
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = "Klip 5 Detik Siap (${readySceneClips.size}/6 Scene):",
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Bold,
+            color = if (readySceneClips.size >= 6) EmeraldSuccess else NavyPrimary
+        )
+        OutlinedButton(
+            onClick = onResetProduction,
+            shape = RoundedCornerShape(8.dp),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Default.Refresh,
+                contentDescription = null,
+                modifier = Modifier.size(14.dp)
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(
+                text = "Reset & Ulangi Produksi",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+    }
 
     (1..6).forEach { idx ->
         val clip = readySceneClips.firstOrNull { it.sceneIndex == idx }
@@ -916,7 +989,7 @@ private fun ProductionWorkspaceSection(
                 "✓ Scene $idx (5s): Movies/KARYAFLOW_AI/${clip.fileName}" +
                     if (clip.driveBackedUp) " [Drive ✓]" else ""
             } else {
-                "• Scene $idx (5s): Menunggu unduhan karyaflow_scene_$idx.mp4"
+                "• Scene $idx (5s): Menunggu giliran (karyaflow_scene_$idx.mp4)"
             },
             fontSize = 11.sp,
             color = if (clip != null) EmeraldSuccess else MutedText

@@ -34,7 +34,8 @@ data class VideoScript(
     val cta: String,
     val selfCritiqueNote: String,
     val estimatedSeconds: Int = 30,
-    val scenes: List<ScenePrompt> = emptyList()
+    val scenes: List<ScenePrompt> = emptyList(),
+    val masterVisualAnchor: String = ""
 )
 
 data class ScenePrompt(

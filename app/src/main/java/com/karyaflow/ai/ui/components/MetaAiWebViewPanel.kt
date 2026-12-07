@@ -64,6 +64,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -83,6 +84,8 @@ import com.karyaflow.ai.ui.theme.AmberGold
 import com.karyaflow.ai.ui.theme.DarkText
 import com.karyaflow.ai.ui.theme.NavyPrimary
 import com.karyaflow.ai.ui.theme.PureWhite
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -100,7 +103,7 @@ class AndroidVideoBridge(
 
     @JavascriptInterface
     fun onVideoReady(sceneIndex: Int, videoUrl: String) {
-        if (videoUrl.startsWith("https://") || videoUrl.startsWith("http://")) {
+        if (videoUrl.startsWith("https://") || videoUrl.startsWith("http://") || videoUrl.startsWith("data:")) {
             onVideoReadyCallback(sceneIndex, videoUrl)
         }
     }
@@ -169,7 +172,8 @@ internal fun resolveReferenceUrisForScene(
     sceneIndex: Int,
     contentGoal: ContentGoal,
     modelPhotoUri: String?,
-    productPhotoUris: List<String>
+    productPhotoUris: List<String>,
+    lastFrameUri: String? = null
 ): List<Uri> {
     val parsedModel = modelPhotoUri?.takeIf { it.isNotBlank() }?.let { runCatching { Uri.parse(it) }.getOrNull() }
     val parsedProducts = if (contentGoal == ContentGoal.SALES_AFFILIATE) {
@@ -179,14 +183,18 @@ internal fun resolveReferenceUrisForScene(
     } else {
         emptyList()
     }
+    val parsedLastFrame = lastFrameUri?.takeIf { it.isNotBlank() }?.let { runCatching { Uri.parse(it) }.getOrNull() }
 
-    return when (sceneIndex) {
-        1, 2 -> listOfNotNull(parsedModel)
-        3, 4, 5 -> parsedProducts
-        6 -> buildList {
+    if (contentGoal == ContentGoal.SALES_AFFILIATE) {
+        return buildList {
             if (parsedModel != null) add(parsedModel)
             addAll(parsedProducts)
         }
+    }
+
+    return when (sceneIndex) {
+        1 -> listOfNotNull(parsedModel)
+        in 2..6 -> listOfNotNull(parsedLastFrame ?: parsedModel)
         else -> emptyList()
     }
 }
@@ -200,62 +208,181 @@ fun MetaAiWebViewPanel(
     autoStartProduction: Boolean = false,
     modelPhotoUri: String? = null,
     productPhotoUris: List<String> = emptyList(),
+    lastFrameUri: String? = null,
     metaAiLoginEmail: String = "",
     metaAiLoginPassword: String = "",
     onToggleFullScreen: (Boolean) -> Unit,
     onConsumeAutoStartProduction: () -> Unit = {},
     onToggleAutoPrompt: (Boolean) -> Unit,
-    onVideoReady: (Int, String) -> Unit,
+    onResetProduction: () -> Unit = {},
+    onVideoReady: (Int, String, (() -> Unit)?) -> Unit,
     onOpenManualFilePicker: (ValueCallback<Array<Uri>>) -> Unit,
     onCopyPromptText: (String, String) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
-    var currentAutomationStatus by remember { mutableStateOf("Siap dijalankan di Meta AI") }
+    var currentAutomationStatus by remember { mutableStateOf("Siap dijalankan berurutan di Meta AI (1 Scene per antrean)") }
     var pageProgress by remember { mutableIntStateOf(0) }
     var activeSceneNumber by remember { mutableIntStateOf(1) }
+    var currentQueueIndex by remember { mutableIntStateOf(1) }
+    var isWaitingForVideo by remember { mutableStateOf(false) }
+    var queueGenerationId by remember { mutableIntStateOf(0) }
     var currentWebUrl by remember { mutableStateOf("https://www.meta.ai") }
     var isControlsExpanded by remember { mutableStateOf(true) }
     var userToggledControls by remember { mutableStateOf(false) }
     var isZoomed70 by remember { mutableStateOf(false) }
     var hasShownLoginToastForCycle by remember { mutableStateOf(false) }
 
-    LaunchedEffect(autoStartProduction) {
-        if (autoStartProduction) {
-            hasShownLoginToastForCycle = false
-        }
-    }
+    val latestAutoPromptRunning by rememberUpdatedState(isAutoPromptRunning)
+    val latestLastFrameUri by rememberUpdatedState(lastFrameUri)
 
     val hasModel = !modelPhotoUri.isNullOrBlank()
     val productCount = if (contentGoal == ContentGoal.SALES_AFFILIATE) productPhotoUris.size else 0
     val activeScene = scenes.firstOrNull { it.sceneIndex == activeSceneNumber } ?: scenes.firstOrNull()
 
+    fun resolvePrefixAndUploadForScene(sceneIndex: Int): Pair<Boolean, String> {
+        val uris = resolveReferenceUrisForScene(
+            sceneIndex = sceneIndex,
+            contentGoal = contentGoal,
+            modelPhotoUri = modelPhotoUri,
+            productPhotoUris = productPhotoUris,
+            lastFrameUri = latestLastFrameUri
+        )
+        val hasProduct = contentGoal == ContentGoal.SALES_AFFILIATE && productPhotoUris.isNotEmpty()
+        val hasLastFrame = !latestLastFrameUri.isNullOrBlank()
+
+        val refPrefix = if (contentGoal == ContentGoal.SALES_AFFILIATE) {
+            when {
+                hasModel && hasProduct ->
+                    "[Use attached Model & real Product reference photos — maintain exact same character face/outfit and 100% original product shape/color/packaging without distortion] "
+                hasModel ->
+                    "[Use attached Model reference photo — maintain exact same face, hairstyle, outfit, and character identity] "
+                hasProduct ->
+                    "[Use attached real Product reference photo(s) — preserve 100% original shape, color, texture, and packaging without distortion] "
+                else -> ""
+            }
+        } else {
+            when {
+                sceneIndex == 1 && hasModel ->
+                    "[Use attached Model photo as exact face, hair, and character identity reference] "
+                sceneIndex in 2..6 && hasLastFrame ->
+                    "Continue smoothly from this exact frame without changing character appearance, outfit, or background: "
+                sceneIndex in 2..6 && hasModel ->
+                    "[Use attached Model photo as exact face, hair, and character identity reference] "
+                else -> ""
+            }
+        }
+        return uris.isNotEmpty() to refPrefix
+    }
+
+    fun sendSceneAt(sceneIdx: Int, generationId: Int) {
+        val targetWebView = webViewRef
+        val targetScene = scenes.firstOrNull { it.sceneIndex == sceneIdx }
+        if (targetWebView == null || targetScene == null || sceneIdx > scenes.size) {
+            isWaitingForVideo = false
+            onToggleAutoPrompt(false)
+            currentAutomationStatus = "Selesai! Semua ${scenes.size} Scene diproduksi & diunduh berurutan."
+            return
+        }
+        activeSceneNumber = sceneIdx
+        currentQueueIndex = sceneIdx
+        isWaitingForVideo = true
+
+        val (needsUpload, refPrefix) = resolvePrefixAndUploadForScene(sceneIdx)
+        currentAutomationStatus = buildString {
+            append("Antrean Scene $sceneIdx/${scenes.size}: mengirim prompt")
+            if (contentGoal == ContentGoal.EDUCATION_VIRAL && sceneIdx > 1 && !latestLastFrameUri.isNullOrBlank()) {
+                append(" + Frame Akhir Scene ${sceneIdx - 1}")
+            } else if (needsUpload) {
+                append(" + Foto Referensi")
+            }
+            append(" • Menunggu video selesai & terunduh...")
+        }
+
+        targetWebView.evaluateJavascript(
+            buildSequentialSceneAndPollJs(
+                scene = targetScene,
+                needsUpload = needsUpload,
+                refPrefix = refPrefix
+            ),
+            null
+        )
+    }
+
     val startAutoPromptSequence = {
         val targetWebView = webViewRef
         if (targetWebView != null && scenes.isNotEmpty()) {
+            queueGenerationId += 1
+            val gen = queueGenerationId
             onToggleAutoPrompt(true)
-            currentAutomationStatus = buildString {
-                append("Mengirim ${scenes.size} prompt (5 detik/scene)")
-                if (hasModel) append(" • Model (Scene 1,2,6)")
-                if (productCount > 0) append(" • $productCount Foto Produk (Scene 3–6)")
-                append("...")
-            }
-            targetWebView.evaluateJavascript(
-                buildAutoPromptAndObserverJs(
-                    scenes = scenes,
-                    contentGoal = contentGoal,
-                    hasModelPhoto = hasModel,
-                    productPhotoCount = productCount
-                ),
-                null
-            )
+            sendSceneAt(1, gen)
         }
     }
 
     val stopAutoPromptSequence = {
+        queueGenerationId += 1
+        isWaitingForVideo = false
         onToggleAutoPrompt(false)
-        currentAutomationStatus = "Auto-prompt dihentikan."
-        webViewRef?.evaluateJavascript("window.__karyaflowStop = true;", null)
+        currentAutomationStatus = "Antrean produksi dihentikan (Scene $currentQueueIndex)."
+        webViewRef?.evaluateJavascript(
+            "window.__karyaflowStop = true; if (window.__karyaflowPollTimer) { clearInterval(window.__karyaflowPollTimer); window.__karyaflowPollTimer = null; }",
+            null
+        )
+    }
+
+    val resetAndReloadMetaAi = {
+        queueGenerationId += 1
+        isWaitingForVideo = false
+        currentQueueIndex = 1
+        activeSceneNumber = 1
+        onToggleAutoPrompt(false)
+        onResetProduction()
+        currentAutomationStatus = "Produksi direset dari nol (0/6 Scene) & memuat obrolan baru Meta AI..."
+        webViewRef?.evaluateJavascript(
+            "window.__karyaflowStop = true; if (window.__karyaflowPollTimer) { clearInterval(window.__karyaflowPollTimer); window.__karyaflowPollTimer = null; } window.__karyaflowReportedUrls = new Set();",
+            null
+        )
+        webViewRef?.loadUrl("https://www.meta.ai")
+    }
+
+    val handleWebViewVideoDetected: (Int, String) -> Unit = { detectedIdx, videoUrl ->
+        val effectiveIdx = if (latestAutoPromptRunning) currentQueueIndex else detectedIdx.coerceIn(1, 6)
+        val genAtTrigger = queueGenerationId
+        currentAutomationStatus = "Video Scene $effectiveIdx ditemukan! Mengunduh karyaflow_scene_$effectiveIdx.mp4..."
+
+        onVideoReady(effectiveIdx, videoUrl) {
+            if (genAtTrigger == queueGenerationId && latestAutoPromptRunning) {
+                isWaitingForVideo = false
+                if (effectiveIdx < scenes.size) {
+                    currentAutomationStatus = "Scene $effectiveIdx selesai & frame akhir diekstrak! Jeda 2 detik lalu lanjut Scene ${effectiveIdx + 1}..."
+                    coroutineScope.launch {
+                        delay(2_000L)
+                        if (genAtTrigger == queueGenerationId && latestAutoPromptRunning) {
+                            sendSceneAt(effectiveIdx + 1, genAtTrigger)
+                        }
+                    }
+                } else {
+                    onToggleAutoPrompt(false)
+                    currentAutomationStatus = "Selesai! Semua ${scenes.size} Scene berhasil diproduksi & diunduh berurutan."
+                }
+            } else {
+                currentAutomationStatus = "Scene $effectiveIdx tersimpan: Movies/KARYAFLOW_AI/karyaflow_scene_$effectiveIdx.mp4"
+            }
+        }
+    }
+
+    LaunchedEffect(autoStartProduction) {
+        if (autoStartProduction) {
+            hasShownLoginToastForCycle = false
+            currentQueueIndex = 1
+            activeSceneNumber = 1
+            isWaitingForVideo = false
+            webViewRef?.let { wv ->
+                wv.evaluateJavascript("window.__karyaflowAutoCheckPending = false;", null)
+                wv.loadUrl("https://www.meta.ai")
+            }
+        }
     }
 
     Column(
@@ -291,41 +418,65 @@ fun MetaAiWebViewPanel(
             }
         }
 
-        Button(
-            onClick = {
-                if (isAutoPromptRunning) {
-                    stopAutoPromptSequence()
-                } else {
-                    onConsumeAutoStartProduction()
-                    startAutoPromptSequence()
-                }
-            },
+        Row(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(12.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = if (isAutoPromptRunning) AmberGold else NavyPrimary,
-                contentColor = if (isAutoPromptRunning) DarkText else PureWhite
-            )
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Icon(
-                imageVector = if (isAutoPromptRunning) Icons.Default.Stop else Icons.Default.PlayArrow,
-                contentDescription = null
-            )
-            Text(
-                text = if (isAutoPromptRunning) {
-                    " Hentikan Auto-Prompt"
-                } else {
-                    " Jalankan Auto-Prompt & Auto-Download"
+            Button(
+                onClick = {
+                    if (isAutoPromptRunning) {
+                        stopAutoPromptSequence()
+                    } else {
+                        onConsumeAutoStartProduction()
+                        startAutoPromptSequence()
+                    }
                 },
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 13.sp
-            )
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (isAutoPromptRunning) AmberGold else NavyPrimary,
+                    contentColor = if (isAutoPromptRunning) DarkText else PureWhite
+                )
+            ) {
+                Icon(
+                    imageVector = if (isAutoPromptRunning) Icons.Default.Stop else Icons.Default.PlayArrow,
+                    contentDescription = null
+                )
+                Text(
+                    text = if (isAutoPromptRunning) {
+                        " Hentikan ($currentQueueIndex/${scenes.size})"
+                    } else {
+                        " Jalankan Antrean Ketat (6 Scene)"
+                    },
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 12.sp,
+                    maxLines = 1
+                )
+            }
+
+            OutlinedButton(
+                onClick = resetAndReloadMetaAi,
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Refresh,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = " Reset",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1
+                )
+            }
         }
 
         Text(
             text = currentAutomationStatus,
             fontSize = 12.sp,
-            color = Color(0xFF4B5563)
+            color = if (isWaitingForVideo) NavyPrimary else Color(0xFF4B5563),
+            fontWeight = if (isWaitingForVideo) FontWeight.SemiBold else FontWeight.Normal
         )
 
         if (!isFullScreen) {
@@ -344,6 +495,7 @@ fun MetaAiWebViewPanel(
                     isZoomed70 = isZoomed70,
                     modelPhotoUri = modelPhotoUri,
                     productPhotoUris = productPhotoUris,
+                    lastFrameUri = lastFrameUri,
                     metaAiLoginEmail = metaAiLoginEmail,
                     metaAiLoginPassword = metaAiLoginPassword,
                     onWebViewReady = { webViewRef = it },
@@ -375,13 +527,14 @@ fun MetaAiWebViewPanel(
                         currentAutomationStatus = "Menunggu login Meta AI selesai — auto-prompt berjalan otomatis begitu masuk beranda Meta AI."
                     },
                     onReferenceInjected = { sceneIdx, fileCount ->
-                        currentAutomationStatus = "Scene $sceneIdx: otomatis menyuntikkan $fileCount foto referensi..."
+                        currentAutomationStatus = if (contentGoal == ContentGoal.EDUCATION_VIRAL && sceneIdx > 1 && !latestLastFrameUri.isNullOrBlank()) {
+                            "Scene $sceneIdx: melampirkan last_frame.jpg (sambung frame akhir Scene ${sceneIdx - 1})..."
+                        } else {
+                            "Scene $sceneIdx: otomatis menyuntikkan $fileCount foto referensi..."
+                        }
                     },
                     onOpenManualFilePicker = onOpenManualFilePicker,
-                    onVideoReady = { idx, url ->
-                        currentAutomationStatus = "Video Scene $idx ditemukan — mengunduh MP4..."
-                        onVideoReady(idx, url)
-                    }
+                    onVideoReady = handleWebViewVideoDetected
                 )
             }
         }
@@ -605,7 +758,7 @@ fun MetaAiWebViewPanel(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 OutlinedButton(
-                                    onClick = { webViewRef?.reload() },
+                                    onClick = { resetAndReloadMetaAi() },
                                     shape = RoundedCornerShape(10.dp),
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                                 ) {
@@ -615,20 +768,19 @@ fun MetaAiWebViewPanel(
                                         modifier = Modifier.size(15.dp)
                                     )
                                     Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Muat Ulang", fontSize = 11.sp, maxLines = 1)
+                                    Text("Reset", fontSize = 11.sp, maxLines = 1)
                                 }
 
                                 Button(
                                     onClick = {
                                         val target = activeScene
                                         if (target != null) {
+                                            val (_, manualPrefix) = resolvePrefixAndUploadForScene(target.sceneIndex)
                                             onCopyPromptText("Prompt Scene ${target.sceneIndex}", target.visualPrompt)
                                             webViewRef?.evaluateJavascript(
                                                 buildPasteSingleSceneJs(
                                                     scene = target,
-                                                    contentGoal = contentGoal,
-                                                    hasModelPhoto = hasModel,
-                                                    productPhotoCount = productCount
+                                                    refPrefix = manualPrefix
                                                 ),
                                                 null
                                             )
@@ -674,9 +826,9 @@ fun MetaAiWebViewPanel(
                             ) {
                                 Text(
                                     text = if (isAutoPromptRunning) {
-                                        "Hentikan Auto-Prompt"
+                                        "Hentikan Antrean (Scene $currentQueueIndex/${scenes.size})"
                                     } else {
-                                        "Jalankan Auto-Prompt (${scenes.size} Scene)"
+                                        "Jalankan Antrean Ketat (${scenes.size} Scene)"
                                     },
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold
@@ -698,6 +850,7 @@ fun MetaAiWebViewPanel(
                         isZoomed70 = isZoomed70,
                         modelPhotoUri = modelPhotoUri,
                         productPhotoUris = productPhotoUris,
+                        lastFrameUri = lastFrameUri,
                         metaAiLoginEmail = metaAiLoginEmail,
                         metaAiLoginPassword = metaAiLoginPassword,
                         onWebViewReady = { webViewRef = it },
@@ -729,13 +882,14 @@ fun MetaAiWebViewPanel(
                             currentAutomationStatus = "Menunggu login Meta AI selesai — auto-prompt berjalan otomatis begitu masuk beranda Meta AI."
                         },
                         onReferenceInjected = { sceneIdx, fileCount ->
-                            currentAutomationStatus = "Scene $sceneIdx: otomatis menyuntikkan $fileCount foto referensi..."
+                            currentAutomationStatus = if (contentGoal == ContentGoal.EDUCATION_VIRAL && sceneIdx > 1 && !latestLastFrameUri.isNullOrBlank()) {
+                                "Scene $sceneIdx: melampirkan last_frame.jpg (sambung frame akhir Scene ${sceneIdx - 1})..."
+                            } else {
+                                "Scene $sceneIdx: otomatis menyuntikkan $fileCount foto referensi..."
+                            }
                         },
                         onOpenManualFilePicker = onOpenManualFilePicker,
-                        onVideoReady = { idx, url ->
-                            currentAutomationStatus = "Scene $idx siap diunduh!"
-                            onVideoReady(idx, url)
-                        }
+                        onVideoReady = handleWebViewVideoDetected
                     )
                 }
             }
@@ -753,6 +907,7 @@ fun MetaAiAutoWebView(
     isZoomed70: Boolean = false,
     modelPhotoUri: String?,
     productPhotoUris: List<String>,
+    lastFrameUri: String? = null,
     metaAiLoginEmail: String,
     metaAiLoginPassword: String,
     onWebViewReady: (WebView) -> Unit,
@@ -771,6 +926,7 @@ fun MetaAiAutoWebView(
     val latestIsZoomed70 by rememberUpdatedState(isZoomed70)
     val latestModelPhotoUri by rememberUpdatedState(modelPhotoUri)
     val latestProductPhotoUris by rememberUpdatedState(productPhotoUris)
+    val latestLastFrameUri by rememberUpdatedState(lastFrameUri)
     val latestMetaLoginEmail by rememberUpdatedState(metaAiLoginEmail)
     val latestMetaLoginPassword by rememberUpdatedState(metaAiLoginPassword)
     val latestOnLoadingProgress by rememberUpdatedState(onLoadingProgress)
@@ -853,7 +1009,7 @@ fun MetaAiAutoWebView(
                             activeSceneRef.set(sceneIdx.coerceIn(1, 6))
                         },
                         onVideoReadyCallback = { idx, url ->
-                            latestOnVideoReady(idx, url)
+                            post { latestOnVideoReady(idx, url) }
                         },
                         onLoginAutoFilledCallback = {
                             post { latestOnLoginAutoFilled() }
@@ -886,7 +1042,8 @@ fun MetaAiAutoWebView(
                             sceneIndex = sceneIndex,
                             contentGoal = latestContentGoal,
                             modelPhotoUri = latestModelPhotoUri,
-                            productPhotoUris = latestProductPhotoUris
+                            productPhotoUris = latestProductPhotoUris,
+                            lastFrameUri = latestLastFrameUri
                         )
 
                         if (latestAutoPromptRunning && sceneUris.isNotEmpty()) {
@@ -967,90 +1124,48 @@ fun MetaAiAutoWebView(
     )
 }
 
-private fun buildAutoPromptAndObserverJs(
-    scenes: List<ScenePrompt>,
-    contentGoal: ContentGoal,
-    hasModelPhoto: Boolean,
-    productPhotoCount: Int
+private fun buildSequentialSceneAndPollJs(
+    scene: ScenePrompt,
+    needsUpload: Boolean,
+    refPrefix: String
 ): String {
-    val hasProduct = contentGoal == ContentGoal.SALES_AFFILIATE && productPhotoCount > 0
-    val jsonArray = JSONArray()
-    scenes.forEach { scene ->
-        val urisNeeded = resolveReferenceUrisForScene(
-            sceneIndex = scene.sceneIndex,
-            contentGoal = contentGoal,
-            modelPhotoUri = if (hasModelPhoto) "model://ref" else null,
-            productPhotoUris = if (hasProduct) List(productPhotoCount) { "product://ref_$it" } else emptyList()
-        )
-        val refPrefix = when (scene.sceneIndex) {
-            1, 2 -> if (hasModelPhoto) {
-                "[Use attached Model photo as exact face, hair, and character identity reference] "
-            } else ""
-            3, 4, 5 -> if (hasProduct) {
-                "[Use attached real Product photo(s) as exact 100% shape, color, and packaging reference without distortion] "
-            } else ""
-            6 -> when {
-                hasModelPhoto && hasProduct ->
-                    "[Use attached Model & real Product reference photos — keep exact same character smiling warmly while holding/using exact product] "
-                hasModelPhoto ->
-                    "[Use attached Model photo — keep exact same character smiling warmly and convincingly] "
-                hasProduct ->
-                    "[Use attached real Product photo(s) — keep 100% exact product design while customer smiles in satisfaction] "
-                else -> ""
-            }
-            else -> ""
-        }
-        jsonArray.put(
-            JSONObject().apply {
-                put("sceneIndex", scene.sceneIndex)
-                put("prompt", scene.visualPrompt)
-                put("needsUpload", urisNeeded.isNotEmpty())
-                put("refPrefix", refPrefix)
-            }
-        )
-    }
-    val escapedScenes = jsonArray.toString()
+    val payload = JSONObject().apply {
+        put("sceneIndex", scene.sceneIndex)
+        put("needsUpload", needsUpload)
+        put("promptBody", "${refPrefix}Animate 9:16 vertical video (5 seconds real-time candid clip, no slow motion): ${scene.visualPrompt}")
+    }.toString()
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
 
     return """
         (function() {
+            const cfg = $payload;
             window.__karyaflowStop = false;
-            window.__karyaflowSceneIdx = 1;
-            const scenes = $escapedScenes;
-            const seenVideos = window.__karyaflowSeenVideos || new Set();
-            window.__karyaflowSeenVideos = seenVideos;
+            window.__karyaflowSceneIdx = cfg.sceneIndex;
+            if (window.__karyaflowPollTimer) {
+                clearInterval(window.__karyaflowPollTimer);
+                window.__karyaflowPollTimer = null;
+            }
+            const reportedUrls = window.__karyaflowReportedUrls || new Set();
+            window.__karyaflowReportedUrls = reportedUrls;
 
-            function inspectVideoNode(node) {
-                if (!node) return;
-                const videos = node.tagName === 'VIDEO' ? [node] : (node.querySelectorAll ? node.querySelectorAll('video') : []);
-                videos.forEach(function(v) {
-                    let src = v.currentSrc || v.src || '';
-                    if (!src) {
-                        const sourceEl = v.querySelector('source');
-                        if (sourceEl) src = sourceEl.src || '';
-                    }
-                    if (src && src.startsWith('http') && (src.includes('.mp4') || src.includes('video')) && !seenVideos.has(src)) {
-                        seenVideos.add(src);
-                        if (window.AndroidVideoBridge && window.AndroidVideoBridge.onVideoReady) {
-                            window.AndroidVideoBridge.onVideoReady(window.__karyaflowSceneIdx || 1, src);
-                        }
-                    }
-                });
+            function extractVideoSrc(v) {
+                if (!v) return '';
+                let src = v.currentSrc || v.src || '';
+                if (!src) {
+                    const sourceEl = v.querySelector('source');
+                    if (sourceEl) src = sourceEl.src || '';
+                }
+                return (src || '').trim();
             }
 
-            if (!window.__karyaflowObserverInstalled) {
-                window.__karyaflowObserverInstalled = true;
-                const observer = new MutationObserver(function(mutations) {
-                    mutations.forEach(function(m) {
-                        if (m.type === 'attributes' && m.target && m.target.tagName === 'VIDEO') {
-                            inspectVideoNode(m.target);
-                        }
-                        if (m.addedNodes) {
-                            m.addedNodes.forEach(function(n) { inspectVideoNode(n); });
-                        }
-                    });
-                });
-                observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['src'] });
-            }
+            const existingVideos = Array.from(document.querySelectorAll('video'));
+            const initialVideoCount = existingVideos.length;
+            const initialVideoSrcs = new Set();
+            existingVideos.forEach(function(v) {
+                const s = extractVideoSrc(v);
+                if (s) initialVideoSrcs.add(s);
+            });
 
             function triggerNativeFileChooserForScene(sceneIndex) {
                 if (window.AndroidVideoBridge && window.AndroidVideoBridge.onPrepareSceneUpload) {
@@ -1069,7 +1184,7 @@ private fun buildAutoPromptAndObserverJs(
                     setTimeout(function() {
                         const delayedInput = document.querySelector('input[type="file"]');
                         if (delayedInput) delayedInput.click();
-                    }, 300);
+                    }, 350);
                     return true;
                 }
                 return false;
@@ -1171,56 +1286,88 @@ private fun buildAutoPromptAndObserverJs(
                 }
             }
 
-            let step = 0;
-            function runNextScene() {
-                if (window.__karyaflowStop || step >= scenes.length) return;
-                const item = scenes[step];
-                window.__karyaflowSceneIdx = item.sceneIndex;
-
-                let uploadTriggered = false;
-                if (item.needsUpload) {
-                    uploadTriggered = triggerNativeFileChooserForScene(item.sceneIndex);
+            function isRenderIndicatorActive() {
+                const spinners = document.querySelectorAll('[role="progressbar"], [aria-busy="true"], [aria-label*="Generating" i], [aria-label*="Loading" i]');
+                for (let i = 0; i < spinners.length; i++) {
+                    if (spinners[i].offsetParent !== null) return true;
                 }
+                return false;
+            }
 
-                const input = findPromptInput();
-                if (input) {
-                    const promptBody = (item.refPrefix || '') +
-                        'Animate 9:16 vertical video (5 seconds real-time candid clip, no slow motion): ' +
-                        item.prompt;
-                    setNativeValue(input, promptBody);
-                    setTimeout(function() {
-                        submitPrompt(input);
-                    }, uploadTriggered ? 1200 : 400);
+            function notifyVideoCompleted(src) {
+                if (!src || reportedUrls.has(src)) return;
+                reportedUrls.add(src);
+                if (window.__karyaflowPollTimer) {
+                    clearInterval(window.__karyaflowPollTimer);
+                    window.__karyaflowPollTimer = null;
                 }
-                step += 1;
-                if (step < scenes.length) {
-                    setTimeout(runNextScene, 18000);
+                if (src.startsWith('blob:')) {
+                    fetch(src)
+                        .then(function(resp) { return resp.blob(); })
+                        .then(function(blob) {
+                            const reader = new FileReader();
+                            reader.onloadend = function() {
+                                if (typeof reader.result === 'string' && window.AndroidVideoBridge && window.AndroidVideoBridge.onVideoReady) {
+                                    window.AndroidVideoBridge.onVideoReady(cfg.sceneIndex, reader.result);
+                                }
+                            };
+                            reader.readAsDataURL(blob);
+                        })
+                        .catch(function() {});
+                } else if (window.AndroidVideoBridge && window.AndroidVideoBridge.onVideoReady) {
+                    window.AndroidVideoBridge.onVideoReady(cfg.sceneIndex, src);
                 }
             }
 
-            runNextScene();
+            function startPollingForSceneVideo() {
+                let delivered = false;
+                window.__karyaflowPollTimer = setInterval(function() {
+                    if (window.__karyaflowStop || delivered) {
+                        clearInterval(window.__karyaflowPollTimer);
+                        window.__karyaflowPollTimer = null;
+                        return;
+                    }
+                    const videos = Array.from(document.querySelectorAll('video'));
+                    const hasNewCount = videos.length > initialVideoCount;
+                    for (let i = videos.length - 1; i >= 0; i--) {
+                        const v = videos[i];
+                        const src = extractVideoSrc(v);
+                        const isValidUrl = src && (src.startsWith('http') || src.startsWith('blob:')) &&
+                            (src.indexOf('.mp4') !== -1 || src.indexOf('video') !== -1 || src.startsWith('blob:'));
+                        const isNewVideo = !initialVideoSrcs.has(src) && !reportedUrls.has(src);
+                        const isReadyMedia = v.readyState >= 1 || v.videoWidth > 0;
+                        if ((hasNewCount || isNewVideo) && isValidUrl && isNewVideo && (isReadyMedia || !isRenderIndicatorActive())) {
+                            delivered = true;
+                            notifyVideoCompleted(src);
+                            break;
+                        }
+                    }
+                }, 2000);
+            }
+
+            let uploadTriggered = false;
+            if (cfg.needsUpload) {
+                uploadTriggered = triggerNativeFileChooserForScene(cfg.sceneIndex);
+            }
+
+            const input = findPromptInput();
+            if (input) {
+                setNativeValue(input, cfg.promptBody);
+                setTimeout(function() {
+                    if (!window.__karyaflowStop) {
+                        submitPrompt(input);
+                        startPollingForSceneVideo();
+                    }
+                }, uploadTriggered ? 1400 : 450);
+            }
         })();
     """.trimIndent()
 }
 
 private fun buildPasteSingleSceneJs(
     scene: ScenePrompt,
-    contentGoal: ContentGoal,
-    hasModelPhoto: Boolean,
-    productPhotoCount: Int
+    refPrefix: String
 ): String {
-    val hasProduct = contentGoal == ContentGoal.SALES_AFFILIATE && productPhotoCount > 0
-    val refPrefix = when (scene.sceneIndex) {
-        1, 2 -> if (hasModelPhoto) "[Use attached Model photo as exact face, hair, and character identity reference] " else ""
-        3, 4, 5 -> if (hasProduct) "[Use attached real Product photo(s) as exact 100% shape, color, and packaging reference without distortion] " else ""
-        6 -> when {
-            hasModelPhoto && hasProduct -> "[Use attached Model & real Product reference photos — keep exact same character smiling warmly while holding/using exact product] "
-            hasModelPhoto -> "[Use attached Model photo — keep exact same character smiling warmly and convincingly] "
-            hasProduct -> "[Use attached real Product photo(s) — keep 100% exact product design while customer smiles in satisfaction] "
-            else -> ""
-        }
-        else -> ""
-    }
     val payload = JSONObject().apply {
         put("sceneIndex", scene.sceneIndex)
         put("prompt", "${refPrefix}Animate 9:16 vertical video (5 seconds real-time candid clip, no slow motion): ${scene.visualPrompt}")

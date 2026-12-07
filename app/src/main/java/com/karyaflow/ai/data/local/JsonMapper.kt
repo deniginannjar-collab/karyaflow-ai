@@ -53,6 +53,7 @@ object JsonMapper {
             put("cta", script.cta)
             put("selfCritiqueNote", script.selfCritiqueNote)
             put("estimatedSeconds", script.estimatedSeconds)
+            put("masterVisualAnchor", script.masterVisualAnchor)
             put("scenes", JSONArray(scenesToJson(script.scenes)))
         }.toString()
     }
@@ -69,7 +70,8 @@ object JsonMapper {
                 cta = obj.optString("cta", ""),
                 selfCritiqueNote = obj.optString("selfCritiqueNote", ""),
                 estimatedSeconds = obj.optInt("estimatedSeconds", 30),
-                scenes = parsedScenes
+                scenes = parsedScenes,
+                masterVisualAnchor = obj.optString("masterVisualAnchor", "")
             )
         }.getOrNull()
     }
