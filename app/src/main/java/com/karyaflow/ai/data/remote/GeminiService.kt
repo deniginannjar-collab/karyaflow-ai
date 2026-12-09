@@ -3,6 +3,7 @@ package com.karyaflow.ai.data.remote
 import android.util.Base64
 import android.util.Xml
 import com.karyaflow.ai.BuildConfig
+import com.karyaflow.ai.data.local.ApiKeyManager
 import com.karyaflow.ai.data.local.entity.AnalyticsInsightEntity
 import com.karyaflow.ai.domain.model.AspectRatioOption
 import com.karyaflow.ai.domain.model.AudienceTarget
@@ -34,7 +35,9 @@ import java.nio.ByteOrder
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
-class GeminiService {
+class GeminiService(
+    private val apiKeyManager: ApiKeyManager? = null
+) {
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(25, TimeUnit.SECONDS)
@@ -44,8 +47,11 @@ class GeminiService {
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
+    private fun resolveApiKey(): String =
+        apiKeyManager?.getApiKey()?.takeIf { it.isNotBlank() } ?: BuildConfig.GEMINI_API_KEY.trim()
+
     val hasApiKey: Boolean
-        get() = BuildConfig.GEMINI_API_KEY.isNotBlank()
+        get() = resolveApiKey().isNotBlank()
 
     companion object {
         const val PHOTOREALISTIC_KEYWORDS_ID =
@@ -1611,8 +1617,8 @@ class GeminiService {
         storyGenre: StoryGenre = StoryGenre.DRAMA_ID
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
-            val apiKey = BuildConfig.GEMINI_API_KEY
-            if (apiKey.isBlank()) throw IllegalStateException("GEMINI_API_KEY kosong.")
+            val apiKey = resolveApiKey()
+            if (apiKey.isBlank()) throw IllegalStateException("GEMINI_API_KEY belum tersedia. Silakan masukkan API Key Gemini.")
             val cleanScript = voiceOverText.trim()
             if (cleanScript.isBlank()) throw IllegalArgumentException("Teks Voice Over kosong.")
 
@@ -1744,7 +1750,10 @@ class GeminiService {
         temperature: Double = 1.0,
         topP: Double = 0.95
     ): String {
-        val apiKey = BuildConfig.GEMINI_API_KEY
+        val apiKey = resolveApiKey()
+        if (apiKey.isBlank()) {
+            throw IllegalStateException("GEMINI_API_KEY belum tersedia. Silakan masukkan API Key Gemini atau aktifkan Mode Demo.")
+        }
         val url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=$apiKey"
 
         fun executeCall(withSearchTool: Boolean): Pair<Int, String> {

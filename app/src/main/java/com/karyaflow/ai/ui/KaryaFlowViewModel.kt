@@ -63,6 +63,8 @@ data class KaryaFlowUiState(
     val isDemoMode: Boolean = false,
     val autoSelectBestIdea: Boolean = true,
     val hasApiKey: Boolean = false,
+    val showApiKeyDialog: Boolean = false,
+    val savedCustomApiKey: String = "",
     val activeStep: WorkflowStep = WorkflowStep.IDE,
     val currentProject: ContentProjectEntity? = null,
     val ideas: List<VideoIdea> = emptyList(),
@@ -131,6 +133,7 @@ class KaryaFlowViewModel(
             customNicheText = prefs.customNicheText,
             isDemoMode = prefs.isDemoMode || !repository.hasGeminiApiKey,
             autoSelectBestIdea = prefs.autoSelectBestIdea,
+            savedCustomApiKey = repository.getUserSavedGeminiApiKey(),
             autoDriveBackup = prefs.autoDriveBackup,
             driveFolderUri = prefs.driveFolderUri,
             modelPhotoUri = prefs.modelPhotoUri,
@@ -182,6 +185,8 @@ class KaryaFlowViewModel(
             isDemoMode = local.isDemoMode,
             autoSelectBestIdea = local.autoSelectBestIdea,
             hasApiKey = repository.hasGeminiApiKey,
+            showApiKeyDialog = local.showApiKeyDialog,
+            savedCustomApiKey = local.savedCustomApiKey,
             activeStep = activeStep,
             currentProject = project,
             ideas = ideas,
@@ -240,6 +245,7 @@ class KaryaFlowViewModel(
             isDemoMode = prefs.isDemoMode || !repository.hasGeminiApiKey,
             autoSelectBestIdea = prefs.autoSelectBestIdea,
             hasApiKey = repository.hasGeminiApiKey,
+            savedCustomApiKey = repository.getUserSavedGeminiApiKey(),
             autoDriveBackup = prefs.autoDriveBackup,
             driveFolderUri = prefs.driveFolderUri,
             modelPhotoUri = prefs.modelPhotoUri,
@@ -357,6 +363,17 @@ class KaryaFlowViewModel(
     }
 
     fun generateDramaEpisode(isNextEpisode: Boolean) {
+        if (!localControlState.value.isDemoMode && !repository.hasGeminiApiKey) {
+            localControlState.update {
+                it.copy(
+                    isLoading = false,
+                    showApiKeyDialog = true,
+                    savedCustomApiKey = repository.getUserSavedGeminiApiKey(),
+                    errorMessage = "GEMINI_API_KEY belum tersedia. Tempelkan Gemini API Key Anda untuk membuat episode drama."
+                )
+            }
+            return
+        }
         val niche = prefs.getEffectiveNiche()
         val audience = localControlState.value.audienceTarget
         val currentProfile = localControlState.value.dramaSeriesProfile
@@ -389,8 +406,7 @@ class KaryaFlowViewModel(
                     } else {
                         "Membuat Judul Serial, Character Bible & Naskah Episode 1 (6 Adegan × 10 Detik = 60s)..."
                     },
-                    errorMessage = null,
-                    manualStepOverride = WorkflowStep.NASKAH
+                    errorMessage = null
                 )
             }
             var trends = localControlState.value.trendingTopics
@@ -408,21 +424,37 @@ class KaryaFlowViewModel(
             )
             if (!isActive) return@launch
             result.fold(
-                onSuccess = { (finalProfile, _) ->
+                onSuccess = { (finalProfile, projectEntity) ->
+                    val generatedScript = JsonMapper.jsonToScript(projectEntity.scriptJson)
+                    val sceneCount = generatedScript?.scenes?.size ?: 0
+                    if (sceneCount < 6) {
+                        localControlState.update {
+                            it.copy(
+                                isLoading = false,
+                                errorMessage = "Data 6 adegan drama belum diterima lengkap ($sceneCount/6). Tetap di Konsep — silakan generate ulang."
+                            )
+                        }
+                        return@fold
+                    }
                     localControlState.update {
                         it.copy(
                             dramaSeriesProfile = finalProfile,
                             isLoading = false,
-                            manualStepOverride = WorkflowStep.CEK_NASKAH,
-                            statusBanner = "${finalProfile.seriesTitle} — Episode ${finalProfile.episodeNumber} (6 Adegan × 10 Detik = 60s) siap dicek di Langkah 4!"
+                            manualStepOverride = WorkflowStep.NASKAH,
+                            errorMessage = null,
+                            statusBanner = "${finalProfile.seriesTitle} — Episode ${finalProfile.episodeNumber} ($sceneCount Adegan × 10 Detik = 60s) siap dicek di Langkah 3!"
                         )
                     }
                 },
                 onFailure = { err ->
+                    val msg = err.message ?: "Gagal membuat naskah Drama Series."
+                    val isKeyMissing = msg.contains("GEMINI_API_KEY", ignoreCase = true)
                     localControlState.update {
                         it.copy(
                             isLoading = false,
-                            errorMessage = err.message ?: "Gagal membuat naskah Drama Series."
+                            showApiKeyDialog = isKeyMissing,
+                            savedCustomApiKey = if (isKeyMissing) repository.getUserSavedGeminiApiKey() else it.savedCustomApiKey,
+                            errorMessage = msg
                         )
                     }
                 }
@@ -570,11 +602,76 @@ class KaryaFlowViewModel(
         localControlState.update { it.copy(customNicheText = value) }
     }
 
+    fun openApiKeyDialog() {
+        localControlState.update {
+            it.copy(
+                showApiKeyDialog = true,
+                savedCustomApiKey = repository.getUserSavedGeminiApiKey()
+            )
+        }
+    }
+
+    fun dismissApiKeyDialog() {
+        localControlState.update { it.copy(showApiKeyDialog = false) }
+    }
+
+    fun saveGeminiApiKey(rawKey: String) {
+        val cleaned = rawKey.trim().replace("\"", "")
+        if (cleaned.isBlank()) {
+            localControlState.update {
+                it.copy(errorMessage = "Gemini API Key tidak boleh kosong.")
+            }
+            return
+        }
+        repository.saveGeminiApiKey(cleaned)
+        prefs.isDemoMode = false
+        localControlState.update {
+            it.copy(
+                isDemoMode = false,
+                showApiKeyDialog = false,
+                savedCustomApiKey = cleaned,
+                errorMessage = null,
+                statusBanner = "Gemini API Key tersimpan permanen di perangkat! Mode Live AI aktif."
+            )
+        }
+    }
+
+    fun clearSavedGeminiApiKey() {
+        repository.clearSavedGeminiApiKey()
+        val hasBuiltIn = repository.hasGeminiApiKey
+        if (!hasBuiltIn) {
+            prefs.isDemoMode = true
+        }
+        localControlState.update {
+            it.copy(
+                savedCustomApiKey = "",
+                isDemoMode = prefs.isDemoMode || !hasBuiltIn,
+                statusBanner = if (hasBuiltIn) {
+                    "Kunci kustom dihapus; kembali memakai BuildConfig bawaan."
+                } else {
+                    "Kunci tersimpan dihapus. Masukkan API Key baru atau gunakan Mode Demo."
+                }
+            )
+        }
+    }
+
     fun toggleDemoMode(enabled: Boolean) {
+        if (!enabled && !repository.hasGeminiApiKey) {
+            localControlState.update {
+                it.copy(
+                    isDemoMode = true,
+                    showApiKeyDialog = true,
+                    savedCustomApiKey = repository.getUserSavedGeminiApiKey(),
+                    errorMessage = "GEMINI_API_KEY belum tersedia. Masukkan Gemini API Key untuk mengaktifkan Live AI."
+                )
+            }
+            return
+        }
         prefs.isDemoMode = enabled
         localControlState.update {
             it.copy(
                 isDemoMode = enabled,
+                errorMessage = null,
                 statusBanner = if (enabled) {
                     "Mode Demo aktif: seluruh 8 langkah bisa diuji instan tanpa kuota API."
                 } else {
@@ -607,6 +704,17 @@ class KaryaFlowViewModel(
     }
 
     fun startDailyCycle() {
+        if (!localControlState.value.isDemoMode && !repository.hasGeminiApiKey) {
+            localControlState.update {
+                it.copy(
+                    isLoading = false,
+                    showApiKeyDialog = true,
+                    savedCustomApiKey = repository.getUserSavedGeminiApiKey(),
+                    errorMessage = "GEMINI_API_KEY belum tersedia. Masukkan Gemini API Key terlebih dahulu."
+                )
+            }
+            return
+        }
         val niche = prefs.getEffectiveNiche()
         val audience = localControlState.value.audienceTarget
         activeProductionJob?.cancel()
@@ -642,17 +750,9 @@ class KaryaFlowViewModel(
                         localControlState.update {
                             it.copy(
                                 isLoading = true,
-                                loadingMessage = "Auto-Pilih Ide: memilih Ide #1 (skor viral tertinggi)...",
+                                loadingMessage = "Auto-Pilih Ide: memilih Ide #1 & menyusun naskah ${localControlState.value.selectedSceneCount} Scene...",
                                 manualStepOverride = WorkflowStep.PILIH_IDE,
-                                statusBanner = "5 ide video berbasis tren siap. Memilih Ide #1 otomatis dalam 1 detik..."
-                            )
-                        }
-                        delay(1_000L)
-                        if (!isActive) return@launch
-                        localControlState.update {
-                            it.copy(
-                                loadingMessage = "Langkah 2 selesai • Menulis & memeriksa naskah ${localControlState.value.selectedSceneCount} Scene...",
-                                manualStepOverride = WorkflowStep.NASKAH
+                                statusBanner = "5 ide video berbasis tren siap. Menyusun naskah Ide #1 otomatis..."
                             )
                         }
                         val scriptResult = repository.selectIdeaAndDraftScript(
@@ -672,11 +772,15 @@ class KaryaFlowViewModel(
                                 }
                             },
                             onFailure = { err ->
+                                val msg = err.message ?: "Gagal menulis naskah otomatis."
+                                val isKeyMissing = msg.contains("GEMINI_API_KEY", ignoreCase = true)
                                 localControlState.update {
                                     it.copy(
                                         isLoading = false,
+                                        showApiKeyDialog = isKeyMissing,
+                                        savedCustomApiKey = if (isKeyMissing) repository.getUserSavedGeminiApiKey() else it.savedCustomApiKey,
                                         manualStepOverride = WorkflowStep.PILIH_IDE,
-                                        errorMessage = err.message ?: "Gagal menulis naskah otomatis."
+                                        errorMessage = msg
                                     )
                                 }
                             }
@@ -692,10 +796,14 @@ class KaryaFlowViewModel(
                     }
                 },
                 onFailure = { err ->
+                    val msg = err.message ?: "Gagal membuat ide. Aktifkan Mode Demo untuk uji instan."
+                    val isKeyMissing = msg.contains("GEMINI_API_KEY", ignoreCase = true)
                     localControlState.update {
                         it.copy(
                             isLoading = false,
-                            errorMessage = err.message ?: "Gagal membuat ide. Aktifkan Mode Demo untuk uji instan."
+                            showApiKeyDialog = isKeyMissing,
+                            savedCustomApiKey = if (isKeyMissing) repository.getUserSavedGeminiApiKey() else it.savedCustomApiKey,
+                            errorMessage = msg
                         )
                     }
                 }
@@ -704,6 +812,17 @@ class KaryaFlowViewModel(
     }
 
     fun selectIdea(idea: VideoIdea) {
+        if (!localControlState.value.isDemoMode && !repository.hasGeminiApiKey) {
+            localControlState.update {
+                it.copy(
+                    isLoading = false,
+                    showApiKeyDialog = true,
+                    savedCustomApiKey = repository.getUserSavedGeminiApiKey(),
+                    errorMessage = "GEMINI_API_KEY belum tersedia. Masukkan Gemini API Key terlebih dahulu."
+                )
+            }
+            return
+        }
         val project = uiState.value.currentProject ?: return
         val scCount = localControlState.value.selectedSceneCount
         val trends = localControlState.value.trendingTopics
@@ -713,8 +832,7 @@ class KaryaFlowViewModel(
                 it.copy(
                     isLoading = true,
                     loadingMessage = "Menulis naskah ${scCount * 5} detik ($scCount Scene × 5 detik) lalu diperiksa AI...",
-                    errorMessage = null,
-                    manualStepOverride = WorkflowStep.NASKAH
+                    errorMessage = null
                 )
             }
             val result = repository.selectIdeaAndDraftScript(
@@ -734,10 +852,14 @@ class KaryaFlowViewModel(
                     }
                 },
                 onFailure = { err ->
+                    val msg = err.message ?: "Gagal menulis naskah."
+                    val isKeyMissing = msg.contains("GEMINI_API_KEY", ignoreCase = true)
                     localControlState.update {
                         it.copy(
                             isLoading = false,
-                            errorMessage = err.message ?: "Gagal menulis naskah."
+                            showApiKeyDialog = isKeyMissing,
+                            savedCustomApiKey = if (isKeyMissing) repository.getUserSavedGeminiApiKey() else it.savedCustomApiKey,
+                            errorMessage = msg
                         )
                     }
                 }
@@ -746,6 +868,17 @@ class KaryaFlowViewModel(
     }
 
     suspend fun regenerateScriptLive(revisionNote: String): Result<Unit> {
+        if (!localControlState.value.isDemoMode && !repository.hasGeminiApiKey) {
+            val msg = "GEMINI_API_KEY belum tersedia. Masukkan Gemini API Key terlebih dahulu."
+            localControlState.update {
+                it.copy(
+                    showApiKeyDialog = true,
+                    savedCustomApiKey = repository.getUserSavedGeminiApiKey(),
+                    errorMessage = msg
+                )
+            }
+            return Result.failure(IllegalStateException(msg))
+        }
         val project = uiState.value.currentProject
             ?: return Result.failure(IllegalStateException("Proyek belum tersedia untuk direvisi."))
         val idea = uiState.value.selectedIdea
@@ -814,11 +947,15 @@ class KaryaFlowViewModel(
                 Result.success(Unit)
             },
             onFailure = { err ->
+                val msg = err.message ?: "Gagal menghubungi Gemini API saat merevisi naskah."
+                val isKeyMissing = msg.contains("GEMINI_API_KEY", ignoreCase = true)
                 localControlState.update {
                     it.copy(
                         isLoading = false,
+                        showApiKeyDialog = isKeyMissing,
+                        savedCustomApiKey = if (isKeyMissing) repository.getUserSavedGeminiApiKey() else it.savedCustomApiKey,
                         manualStepOverride = WorkflowStep.CEK_NASKAH,
-                        errorMessage = err.message ?: "Gagal menghubungi Gemini API saat merevisi naskah."
+                        errorMessage = msg
                     )
                 }
                 Result.failure(err)
@@ -1592,6 +1729,8 @@ class KaryaFlowViewModel(
         val customNicheText: String = "",
         val isDemoMode: Boolean = false,
         val autoSelectBestIdea: Boolean = true,
+        val showApiKeyDialog: Boolean = false,
+        val savedCustomApiKey: String = "",
         val autoDriveBackup: Boolean = false,
         val driveFolderUri: String? = null,
         val scannedLocalClips: List<DownloadedClip> = emptyList(),

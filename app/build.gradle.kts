@@ -14,12 +14,6 @@ val localProps = Properties().apply {
     }
 }
 
-val geminiApiKey: String = (
-    System.getenv("GEMINI_API_KEY")
-        ?: localProps.getProperty("GEMINI_API_KEY")
-        ?: ""
-).replace("\"", "")
-
 android {
     namespace = "com.karyaflow.ai"
     compileSdk = 35
@@ -28,10 +22,16 @@ android {
         applicationId = "com.karyaflow.ai"
         minSdk = 26
         targetSdk = 35
-        versionCode = 20
-        versionName = "1.0.19"
+        versionCode = 21
+        versionName = "1.0.20"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        val geminiApiKey = (
+            System.getenv("GEMINI_API_KEY")?.takeIf { it.isNotBlank() }
+                ?: project.findProperty("GEMINI_API_KEY")?.toString()?.takeIf { it.isNotBlank() }
+                ?: localProps.getProperty("GEMINI_API_KEY")?.takeIf { it.isNotBlank() }
+                ?: ""
+        ).replace("\"", "").trim()
         buildConfigField("String", "GEMINI_API_KEY", "\"$geminiApiKey\"")
     }
 

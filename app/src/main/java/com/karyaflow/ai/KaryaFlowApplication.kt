@@ -1,6 +1,7 @@
 package com.karyaflow.ai
 
 import android.app.Application
+import com.karyaflow.ai.data.local.ApiKeyManager
 import com.karyaflow.ai.data.local.KaryaFlowDatabase
 import com.karyaflow.ai.data.local.PreferencesStore
 import com.karyaflow.ai.data.remote.GeminiService
@@ -22,7 +23,8 @@ class KaryaFlowApplication : Application() {
 class AppContainer(application: Application) {
     private val database = KaryaFlowDatabase.getInstance(application)
     val preferencesStore = PreferencesStore(application)
-    private val geminiService = GeminiService()
+    val apiKeyManager = ApiKeyManager(application)
+    private val geminiService = GeminiService(apiKeyManager)
     val videoProductionManager = VideoProductionManager(application)
     val dailyScheduleManager = DailyScheduleManager(application)
 
@@ -30,6 +32,7 @@ class AppContainer(application: Application) {
         projectDao = database.contentProjectDao(),
         analyticsDao = database.analyticsInsightDao(),
         geminiService = geminiService,
-        preferencesStore = preferencesStore
+        preferencesStore = preferencesStore,
+        apiKeyManager = apiKeyManager
     )
 }

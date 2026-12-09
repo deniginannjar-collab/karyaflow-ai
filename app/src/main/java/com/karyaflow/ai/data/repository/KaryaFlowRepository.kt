@@ -1,5 +1,6 @@
 package com.karyaflow.ai.data.repository
 
+import com.karyaflow.ai.data.local.ApiKeyManager
 import com.karyaflow.ai.data.local.JsonMapper
 import com.karyaflow.ai.data.local.PreferencesStore
 import com.karyaflow.ai.data.local.dao.AnalyticsInsightDao
@@ -30,7 +31,8 @@ class KaryaFlowRepository(
     private val projectDao: ContentProjectDao,
     private val analyticsDao: AnalyticsInsightDao,
     val geminiService: GeminiService,
-    val preferencesStore: PreferencesStore
+    val preferencesStore: PreferencesStore,
+    private val apiKeyManager: ApiKeyManager? = null
 ) {
     fun observeLatestProject(): Flow<ContentProjectEntity?> = projectDao.observeLatestProject()
 
@@ -39,7 +41,19 @@ class KaryaFlowRepository(
     fun observeRecentInsights(): Flow<List<AnalyticsInsightEntity>> = analyticsDao.observeRecentInsights()
 
     val hasGeminiApiKey: Boolean
-        get() = geminiService.hasApiKey
+        get() = apiKeyManager?.hasApiKey() ?: geminiService.hasApiKey
+
+    fun getUserSavedGeminiApiKey(): String = apiKeyManager?.getUserSavedApiKey().orEmpty()
+
+    fun hasUserSavedGeminiApiKey(): Boolean = apiKeyManager?.hasUserSavedApiKey() == true
+
+    fun saveGeminiApiKey(apiKey: String) {
+        apiKeyManager?.saveApiKey(apiKey)
+    }
+
+    fun clearSavedGeminiApiKey() {
+        apiKeyManager?.clearSavedApiKey()
+    }
 
     suspend fun fetchTrendingTopics(audienceTarget: AudienceTarget): Result<List<TrendingTopic>> =
         geminiService.fetchGoogleTrendsRss(audienceTarget)
@@ -104,6 +118,11 @@ class KaryaFlowRepository(
             dramaSeriesProfile = nextProfile
         )
         val script = scriptResult.getOrElse { return Result.failure(it) }
+        if (script.scenes.size < 6) {
+            return Result.failure(
+                IllegalStateException("Naskah Drama Series belum lengkap (${script.scenes.size}/6 adegan). Silakan coba generate ulang.")
+            )
+        }
         val cliffSummary = script.cliffhangerSummary.ifBlank {
             script.scenes.lastOrNull()?.let {
                 it.dialogAktor.ifBlank { it.narasiVo.ifBlank { it.voiceOverLine } }
@@ -117,7 +136,7 @@ class KaryaFlowRepository(
         val entity = ContentProjectEntity(
             cycleDateLabel = dateLabel,
             niche = niche,
-            currentStep = 4,
+            currentStep = 3,
             ideasJson = JsonMapper.ideasToJson(listOf(episodeIdea)),
             selectedIdeaId = episodeIdea.id,
             scriptJson = JsonMapper.scriptToJson(script),

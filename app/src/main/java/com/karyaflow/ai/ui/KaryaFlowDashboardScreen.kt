@@ -32,6 +32,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -41,6 +42,7 @@ import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Face
 import androidx.compose.material.icons.rounded.Inventory2
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Public
@@ -50,12 +52,16 @@ import androidx.compose.material.icons.rounded.StayCurrentLandscape
 import androidx.compose.material.icons.rounded.StayCurrentPortrait
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -63,6 +69,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -80,6 +87,9 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -133,6 +143,10 @@ fun KaryaFlowDashboardScreen(
     onSelectNichePreset: (NichePreset) -> Unit,
     onUpdateCustomNiche: (String) -> Unit,
     onToggleDemoMode: (Boolean) -> Unit,
+    onOpenApiKeyDialog: () -> Unit = {},
+    onDismissApiKeyDialog: () -> Unit = {},
+    onSaveApiKey: (String) -> Unit = {},
+    onClearSavedApiKey: () -> Unit = {},
     onToggleAutoSelectBestIdea: (Boolean) -> Unit,
     onUpdateWebhookUrl: (String) -> Unit,
     onStartDailyCycle: () -> Unit,
@@ -187,7 +201,7 @@ fun KaryaFlowDashboardScreen(
         topBar = {
             StudioTopAppBar(
                 state = state,
-                onToggleDemoMode = onToggleDemoMode
+                onBadgeClick = onOpenApiKeyDialog
             )
         },
         bottomBar = {
@@ -257,14 +271,42 @@ fun KaryaFlowDashboardScreen(
                     color = StudioRed.copy(alpha = 0.14f),
                     border = BorderStroke(1.dp, StudioRed.copy(alpha = 0.55f))
                 ) {
-                    Text(
-                        text = error,
+                    Column(
                         modifier = Modifier.padding(12.dp),
-                        fontSize = 12.sp,
-                        lineHeight = 17.sp,
-                        color = Color(0xFFFCA5A5),
-                        fontWeight = FontWeight.Medium
-                    )
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = error,
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp,
+                            color = Color(0xFFFCA5A5),
+                            fontWeight = FontWeight.Medium
+                        )
+                        if (error.contains("GEMINI_API_KEY", ignoreCase = true) ||
+                            error.contains("API Key", ignoreCase = true)
+                        ) {
+                            OutlinedButton(
+                                onClick = onOpenApiKeyDialog,
+                                modifier = Modifier.defaultMinSize(minHeight = 40.dp),
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, CyanGlow)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Key,
+                                    contentDescription = null,
+                                    tint = CyanGlow,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Masukkan Gemini API Key",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = CyanGlow
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -360,12 +402,166 @@ fun KaryaFlowDashboardScreen(
             Spacer(modifier = Modifier.height(8.dp))
         }
     }
+
+    if (state.showApiKeyDialog) {
+        GeminiApiKeyDialog(
+            savedCustomApiKey = state.savedCustomApiKey,
+            hasActiveKey = state.hasApiKey,
+            isDemoMode = state.isDemoMode,
+            onDismiss = onDismissApiKeyDialog,
+            onSaveApiKey = onSaveApiKey,
+            onClearSavedApiKey = onClearSavedApiKey,
+            onToggleDemoMode = onToggleDemoMode
+        )
+    }
+}
+
+@Composable
+private fun GeminiApiKeyDialog(
+    savedCustomApiKey: String,
+    hasActiveKey: Boolean,
+    isDemoMode: Boolean,
+    onDismiss: () -> Unit,
+    onSaveApiKey: (String) -> Unit,
+    onClearSavedApiKey: () -> Unit,
+    onToggleDemoMode: (Boolean) -> Unit
+) {
+    var apiKeyInput by remember(savedCustomApiKey) { mutableStateOf(savedCustomApiKey) }
+    var showKey by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SlateNavy,
+        titleContentColor = CrispWhite,
+        textContentColor = CoolGray,
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Key,
+                    contentDescription = null,
+                    tint = CyanGlow,
+                    modifier = Modifier.size(20.dp)
+                )
+                Text(
+                    text = "Masukkan Gemini API Key",
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Simpan Gemini API Key secara permanen di perangkat (SharedPreferences) sebagai cadangan anti-reset agar Live AI langsung berjalan tanpa rebuild APK.",
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                    color = CoolGray
+                )
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (hasActiveKey) StudioEmerald.copy(alpha = 0.14f) else StudioAmber.copy(alpha = 0.14f),
+                    border = BorderStroke(
+                        1.dp,
+                        if (hasActiveKey) StudioEmerald.copy(alpha = 0.55f) else StudioAmber.copy(alpha = 0.55f)
+                    )
+                ) {
+                    Text(
+                        text = when {
+                            savedCustomApiKey.isNotBlank() -> "Status: Memakai kunci tersimpan di perangkat."
+                            hasActiveKey -> "Status: Memakai BuildConfig.GEMINI_API_KEY bawaan APK."
+                            else -> "Status: API Key belum tersedia. Tempelkan kunci AIza... Anda di bawah."
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = CrispWhite
+                    )
+                }
+                OutlinedTextField(
+                    value = apiKeyInput,
+                    onValueChange = { apiKeyInput = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Gemini API Key", fontSize = 12.sp) },
+                    placeholder = { Text("AIzaSy...", fontSize = 12.sp) },
+                    singleLine = true,
+                    visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    trailingIcon = {
+                        IconButton(onClick = { showKey = !showKey }) {
+                            Icon(
+                                imageVector = if (showKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                contentDescription = if (showKey) "Sembunyikan" else "Tampilkan",
+                                tint = CoolGray
+                            )
+                        }
+                    },
+                    colors = studioTextFieldColors(),
+                    shape = RoundedCornerShape(12.dp)
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Mode Demo Offline",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = CrispWhite
+                    )
+                    Switch(
+                        checked = isDemoMode,
+                        onCheckedChange = { checked ->
+                            onToggleDemoMode(checked)
+                            if (checked) onDismiss()
+                        },
+                        colors = SwitchDefaults.colors(
+                            checkedTrackColor = StudioAmber,
+                            checkedThumbColor = ObsidianBg,
+                            uncheckedTrackColor = StudioEmerald,
+                            uncheckedThumbColor = ObsidianBg
+                        )
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSaveApiKey(apiKeyInput) },
+                enabled = apiKeyInput.isNotBlank(),
+                shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = ElectricIndigo, contentColor = CrispWhite)
+            ) {
+                Text("Simpan Kunci", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+            }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (savedCustomApiKey.isNotBlank()) {
+                    TextButton(onClick = {
+                        apiKeyInput = ""
+                        onClearSavedApiKey()
+                    }) {
+                        Text("Hapus", color = StudioRed, fontSize = 12.sp)
+                    }
+                }
+                TextButton(onClick = onDismiss) {
+                    Text("Batal", color = CoolGray, fontSize = 12.sp)
+                }
+            }
+        }
+    )
 }
 
 @Composable
 private fun StudioTopAppBar(
     state: KaryaFlowUiState,
-    onToggleDemoMode: (Boolean) -> Unit
+    onBadgeClick: () -> Unit
 ) {
     val selectedMode = state.selectedMode
     val isDramaMode = selectedMode.contains("Drama", ignoreCase = true)
@@ -436,7 +632,7 @@ private fun StudioTopAppBar(
                         border = BorderStroke(1.dp, ElectricIndigo.copy(alpha = 0.55f))
                     ) {
                         Text(
-                            text = "v1.0.19",
+                            text = "v1.0.20",
                             modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
                             fontSize = 9.sp,
                             fontWeight = FontWeight.Bold,
@@ -459,7 +655,7 @@ private fun StudioTopAppBar(
             Surface(
                 modifier = Modifier
                     .defaultMinSize(minHeight = 34.dp)
-                    .clickable { onToggleDemoMode(!state.isDemoMode) },
+                    .clickable { onBadgeClick() },
                 shape = RoundedCornerShape(10.dp),
                 color = if (state.isDemoMode) StudioAmber.copy(alpha = 0.16f) else StudioEmerald.copy(alpha = 0.16f),
                 border = BorderStroke(
