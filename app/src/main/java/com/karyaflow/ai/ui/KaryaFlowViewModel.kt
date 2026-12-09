@@ -28,6 +28,7 @@ import com.karyaflow.ai.domain.model.VideoScript
 import com.karyaflow.ai.domain.model.WorkflowStep
 import com.karyaflow.ai.schedule.DailyScheduleManager
 import com.karyaflow.ai.util.VideoProductionManager
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -35,6 +36,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 data class KaryaFlowUiState(
@@ -102,6 +104,9 @@ class KaryaFlowViewModel(
 
     private val prefs = repository.preferencesStore
     val geminiService: GeminiService get() = repository.geminiService
+
+    private var activeProductionJob: Job? = null
+    private var activeMergeJob: Job? = null
 
     private val localControlState = MutableStateFlow(
         LocalControlState(
@@ -348,7 +353,8 @@ class KaryaFlowViewModel(
             }
             return
         }
-        viewModelScope.launch {
+        activeProductionJob?.cancel()
+        activeProductionJob = viewModelScope.launch {
             videoManager.resetProductionFiles()
             refreshLocalVideos()
             prefs.contentGoal = ContentGoal.DRAMA_SERIES
@@ -381,6 +387,7 @@ class KaryaFlowViewModel(
                 isNextEpisode = isNextEpisode,
                 trendingTopics = trends
             )
+            if (!isActive) return@launch
             result.fold(
                 onSuccess = { (finalProfile, _) ->
                     localControlState.update {
@@ -557,7 +564,8 @@ class KaryaFlowViewModel(
     fun startDailyCycle() {
         val niche = prefs.getEffectiveNiche()
         val audience = localControlState.value.audienceTarget
-        viewModelScope.launch {
+        activeProductionJob?.cancel()
+        activeProductionJob = viewModelScope.launch {
             videoManager.resetProductionFiles()
             refreshLocalVideos()
             localControlState.update {
@@ -580,6 +588,7 @@ class KaryaFlowViewModel(
             }
 
             val result = repository.startDailyCycle(niche, trends)
+            if (!isActive) return@launch
             result.fold(
                 onSuccess = { project ->
                     val ideas = JsonMapper.jsonToIdeas(project.ideasJson)
@@ -594,6 +603,7 @@ class KaryaFlowViewModel(
                             )
                         }
                         delay(1_000L)
+                        if (!isActive) return@launch
                         localControlState.update {
                             it.copy(
                                 loadingMessage = "Langkah 2 selesai • Menulis & memeriksa naskah ${localControlState.value.selectedSceneCount} Scene...",
@@ -605,6 +615,7 @@ class KaryaFlowViewModel(
                             idea = bestIdea,
                             trendingTopics = trends
                         )
+                        if (!isActive) return@launch
                         scriptResult.fold(
                             onSuccess = {
                                 localControlState.update {
@@ -651,7 +662,8 @@ class KaryaFlowViewModel(
         val project = uiState.value.currentProject ?: return
         val scCount = localControlState.value.selectedSceneCount
         val trends = localControlState.value.trendingTopics
-        viewModelScope.launch {
+        activeProductionJob?.cancel()
+        activeProductionJob = viewModelScope.launch {
             localControlState.update {
                 it.copy(
                     isLoading = true,
@@ -665,6 +677,7 @@ class KaryaFlowViewModel(
                 idea = idea,
                 trendingTopics = trends
             )
+            if (!isActive) return@launch
             result.fold(
                 onSuccess = {
                     localControlState.update {
@@ -705,7 +718,8 @@ class KaryaFlowViewModel(
         } else {
             ""
         }
-        viewModelScope.launch {
+        activeProductionJob?.cancel()
+        activeProductionJob = viewModelScope.launch {
             localControlState.update {
                 it.copy(
                     isLoading = true,
@@ -720,6 +734,7 @@ class KaryaFlowViewModel(
                 revisionNote = revisionNote,
                 previousScriptSummary = previousScriptSummary
             )
+            if (!isActive) return@launch
             result.fold(
                 onSuccess = {
                     localControlState.update {
@@ -845,7 +860,8 @@ class KaryaFlowViewModel(
         val perSceneSec = script.scenes.firstOrNull()?.durationSec?.coerceAtLeast(5) ?: if (isDrama) 10 else 5
         val totalDurationSec = scCount * perSceneSec
         val aspectCode = localControlState.value.selectedAspectRatio
-        viewModelScope.launch {
+        activeProductionJob?.cancel()
+        activeProductionJob = viewModelScope.launch {
             videoManager.resetProductionFiles()
             repository.resetProjectClips(project.id)
             refreshLocalVideos()
@@ -858,6 +874,7 @@ class KaryaFlowViewModel(
                 )
             }
             val result = repository.approveScriptAndGenerateProduction(project, idea, script)
+            if (!isActive) return@launch
             result.fold(
                 onSuccess = {
                     localControlState.update {
@@ -1119,7 +1136,8 @@ class KaryaFlowViewModel(
         val demoMode = localControlState.value.isDemoMode
         val hasDramaVo = isDrama && currentScenes.any { it.voEnabled && it.narasiVo.isNotBlank() }
 
-        viewModelScope.launch {
+        activeMergeJob?.cancel()
+        activeMergeJob = viewModelScope.launch {
             localControlState.update {
                 it.copy(
                     isMergingVideo = true,
@@ -1153,6 +1171,7 @@ class KaryaFlowViewModel(
                 useDemoMode = demoMode,
                 driveTreeUri = driveUri
             )
+            if (!isActive) return@launch
             mergeResult.fold(
                 onSuccess = { finalClip ->
                     repository.saveFinalMergedVideo(project.id, finalClip)
@@ -1190,24 +1209,48 @@ class KaryaFlowViewModel(
     }
 
     fun resetProduction(clearFiles: Boolean = true) {
-        val projectId = uiState.value.currentProject?.id ?: 0L
-        val scCount = uiState.value.scenes.size.takeIf { it > 0 } ?: localControlState.value.selectedSceneCount
+        activeProductionJob?.cancel()
+        activeProductionJob = null
+        activeMergeJob?.cancel()
+        activeMergeJob = null
+
+        localControlState.update {
+            it.copy(
+                autoPromptRunning = false,
+                autoStartProduction = false,
+                isMetaAiFullScreen = false,
+                isLoading = false,
+                loadingMessage = "",
+                isMergingVideo = false,
+                errorMessage = null,
+                lastFrameUri = null,
+                manualStepOverride = WorkflowStep.IDE
+            )
+        }
+
         viewModelScope.launch {
             if (clearFiles) {
-                videoManager.resetProductionFiles()
+                videoManager.resetProductionFiles(includeFinalOutputs = true)
             }
-            if (projectId > 0L) {
-                repository.resetProjectClips(projectId)
-            }
+            repository.deleteAllActiveProjects()
+            prefs.clearActiveProjectDraft()
             refreshLocalVideos()
             localControlState.update {
                 it.copy(
+                    dramaSeriesProfile = prefs.dramaSeriesProfile,
+                    salesProductName = prefs.salesProductName,
+                    salesMainBenefitPromo = prefs.salesMainBenefitPromo,
+                    salesTargetProblem = prefs.salesTargetProblem,
+                    modelPhotoUri = prefs.modelPhotoUri,
+                    productPhotoUris = prefs.productPhotoUris,
+                    autoPromptRunning = false,
+                    autoStartProduction = false,
+                    isMetaAiFullScreen = false,
+                    isLoading = false,
+                    isMergingVideo = false,
                     lastFrameUri = null,
-                    statusBanner = if (clearFiles) {
-                        "Produksi direset dari nol: antrean $scCount Scene dikosongkan & klip video lama dihapus bersih."
-                    } else {
-                        "Antrean produksi dikosongkan."
-                    }
+                    manualStepOverride = WorkflowStep.IDE,
+                    statusBanner = "Proyek berhasil dihapus & studio direset."
                 )
             }
         }

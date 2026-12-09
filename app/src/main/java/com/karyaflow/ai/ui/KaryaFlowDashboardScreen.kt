@@ -384,16 +384,16 @@ private fun StudioTopAppBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(horizontal = 12.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Box(
                 modifier = Modifier
-                    .size(38.dp)
+                    .size(34.dp)
                     .background(
                         brush = Brush.linearGradient(listOf(ElectricIndigo, CyanGlow)),
-                        shape = RoundedCornerShape(11.dp)
+                        shape = RoundedCornerShape(10.dp)
                     ),
                 contentAlignment = Alignment.Center
             ) {
@@ -401,7 +401,7 @@ private fun StudioTopAppBar(
                     imageVector = Icons.Rounded.Videocam,
                     contentDescription = null,
                     tint = CrispWhite,
-                    modifier = Modifier.size(20.dp)
+                    modifier = Modifier.size(18.dp)
                 )
             }
 
@@ -416,9 +416,9 @@ private fun StudioTopAppBar(
                     Text(
                         text = "KARYAFLOW STUDIO",
                         modifier = Modifier.weight(1f, fill = false),
-                        fontSize = 14.sp,
+                        fontSize = 15.sp,
                         fontWeight = FontWeight.ExtraBold,
-                        letterSpacing = 0.5.sp,
+                        letterSpacing = 0.sp,
                         color = CrispWhite,
                         maxLines = 1,
                         softWrap = false,
@@ -430,9 +430,9 @@ private fun StudioTopAppBar(
                         border = BorderStroke(1.dp, ElectricIndigo.copy(alpha = 0.55f))
                     ) {
                         Text(
-                            text = "v1.0.16",
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                            fontSize = 10.sp,
+                            text = "v1.0.17",
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                            fontSize = 9.sp,
                             fontWeight = FontWeight.Bold,
                             color = CyanGlow,
                             maxLines = 1,
@@ -452,7 +452,7 @@ private fun StudioTopAppBar(
 
             Surface(
                 modifier = Modifier
-                    .defaultMinSize(minHeight = 36.dp)
+                    .defaultMinSize(minHeight = 34.dp)
                     .clickable { onToggleDemoMode(!state.isDemoMode) },
                 shape = RoundedCornerShape(10.dp),
                 color = if (state.isDemoMode) StudioAmber.copy(alpha = 0.16f) else StudioEmerald.copy(alpha = 0.16f),
@@ -462,7 +462,7 @@ private fun StudioTopAppBar(
                 )
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {

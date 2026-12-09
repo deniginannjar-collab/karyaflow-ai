@@ -28,6 +28,12 @@ interface ContentProjectDao {
 
     @Update
     suspend fun updateProject(project: ContentProjectEntity)
+
+    @Query("DELETE FROM content_projects WHERE id = :projectId")
+    suspend fun deleteProjectById(projectId: Long)
+
+    @Query("DELETE FROM content_projects")
+    suspend fun deleteAllProjects()
 }
 
 @Dao

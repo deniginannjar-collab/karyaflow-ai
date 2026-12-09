@@ -2,6 +2,7 @@ package com.karyaflow.ai.ui.components
 
 import android.net.Uri
 import android.webkit.ValueCallback
+import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -43,6 +44,7 @@ import androidx.compose.material.icons.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -60,6 +62,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -1208,6 +1211,56 @@ private fun ProductionWorkspaceSection(
             .sortedBy { it.sceneIndex }
             .distinctBy { it.sceneIndex }
     }
+    var showResetConfirmDialog by remember { mutableStateOf(false) }
+
+    if (showResetConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showResetConfirmDialog = false },
+            containerColor = SlateNavy,
+            titleContentColor = CrispWhite,
+            textContentColor = CoolGray,
+            title = {
+                Text(
+                    text = "Reset & Hapus Proyek",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 16.sp,
+                    color = CrispWhite
+                )
+            },
+            text = {
+                Text(
+                    text = "Reset & Hapus Proyek Aktif? Semua klip video dan naskah pada proyek ini akan dihapus.",
+                    fontSize = 13.sp,
+                    color = CoolGray
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showResetConfirmDialog = false
+                        onStopVo()
+                        onResetProduction()
+                        Toast.makeText(
+                            context,
+                            "Proyek berhasil dihapus & studio direset.",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = ElectricIndigo,
+                        contentColor = CrispWhite
+                    )
+                ) {
+                    Text("Ya, Hapus Proyek", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetConfirmDialog = false }) {
+                    Text("Batal", color = CoolGray, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                }
+            }
+        )
+    }
 
     // Timeline Editor Progress Panel
     Surface(
@@ -1226,7 +1279,7 @@ private fun ProductionWorkspaceSection(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "TIMELINE EDITOR (${readySceneClips.size}/$scCount KLIP)",
                         fontSize = 11.sp,
@@ -1245,7 +1298,7 @@ private fun ProductionWorkspaceSection(
                     )
                 }
                 OutlinedButton(
-                    onClick = onResetProduction,
+                    onClick = { showResetConfirmDialog = true },
                     modifier = Modifier.defaultMinSize(minHeight = 40.dp),
                     shape = RoundedCornerShape(10.dp),
                     border = BorderStroke(1.dp, CardBorder),
@@ -1310,11 +1363,11 @@ private fun ProductionWorkspaceSection(
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(32.dp)
+                                        .size(30.dp)
                                         .background(statusColor.copy(alpha = 0.16f), RoundedCornerShape(9.dp))
                                         .border(1.dp, statusColor.copy(alpha = 0.5f), RoundedCornerShape(9.dp)),
                                     contentAlignment = Alignment.Center
@@ -1335,13 +1388,17 @@ private fun ProductionWorkspaceSection(
                                             text = "Scene $idx",
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.Bold,
-                                            color = CrispWhite
+                                            color = CrispWhite,
+                                            maxLines = 1,
+                                            softWrap = false
                                         )
                                         Text(
                                             text = timeWindow,
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.SemiBold,
-                                            color = CyanGlow
+                                            color = CyanGlow,
+                                            maxLines = 1,
+                                            softWrap = false
                                         )
                                     }
                                     Text(
@@ -1363,7 +1420,9 @@ private fun ProductionWorkspaceSection(
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.Bold,
-                                        color = statusColor
+                                        color = statusColor,
+                                        maxLines = 1,
+                                        softWrap = false
                                     )
                                 }
                             }

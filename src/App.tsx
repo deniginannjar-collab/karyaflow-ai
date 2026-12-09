@@ -1406,7 +1406,7 @@ export default function App() {
                 Native Android Source (Kotlin + Jetpack Compose + Material 3 + Room)
               </h1>
               <p className="mt-1 text-sm text-[#94A3B8]">
-                Dark Studio Pro v1.0.16 — Gradle, Room, Gemini REST client, Media3 ExoPlayer, Meta AI WebView &amp; GitHub Actions APK workflow.
+                Dark Studio Pro v1.0.17 — Gradle, Room, Gemini REST client, Media3 ExoPlayer, Meta AI WebView &amp; GitHub Actions APK workflow.
               </p>
             </div>
             <div className="shrink-0 font-mono text-xs text-[#06B6D4]">
@@ -1495,7 +1495,7 @@ export default function App() {
                     : `${state.selectedSceneCount} Scene × 5s`}
                 </span>
                 <span aria-hidden="true">·</span>
-                <span className="font-mono text-[11px] whitespace-nowrap">v1.0.16</span>
+                <span className="font-mono text-[11px] whitespace-nowrap">v1.0.17</span>
               </div>
             </div>
 
@@ -3720,7 +3720,7 @@ export default function App() {
               </div>
             )}
             <p className="max-w-md text-sm text-[#94A3B8]">
-              Browser keamanan memblokir meta.ai di dalam iframe web. Pada APK Android KARYAFLOW STUDIO (v1.0.16), <span className="font-mono text-[#06B6D4]">MetaAiWebViewPanel.kt</span> menjalankan WebView asli berlayar penuh.
+              Browser keamanan memblokir meta.ai di dalam iframe web. Pada APK Android KARYAFLOW STUDIO (v1.0.17), <span className="font-mono text-[#06B6D4]">MetaAiWebViewPanel.kt</span> menjalankan WebView asli berlayar penuh.
             </p>
             <a
               href="https://www.meta.ai"

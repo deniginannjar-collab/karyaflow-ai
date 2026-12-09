@@ -260,7 +260,7 @@ class VideoProductionManager(private val context: Context) {
         }
     }
 
-    fun resetProductionFiles(): Int {
+    fun resetProductionFiles(includeFinalOutputs: Boolean = false): Int {
         var deletedCount = 0
         runCatching {
             val publicDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
@@ -270,7 +270,12 @@ class VideoProductionManager(private val context: Context) {
                     val name = file.name
                     val isSceneClip = name.startsWith("karyaflow_scene_") && name.endsWith(".mp4")
                     val isLastFrame = name == "last_frame.jpg"
-                    if (isSceneClip || isLastFrame) {
+                    val isFinalOutput = includeFinalOutputs &&
+                        name.startsWith("FINAL_", ignoreCase = true) &&
+                        name.endsWith(".mp4", ignoreCase = true)
+                    val isTempAudio = includeFinalOutputs &&
+                        (name.endsWith(".wav", ignoreCase = true) || name.endsWith(".m4a", ignoreCase = true))
+                    if (isSceneClip || isLastFrame || isFinalOutput || isTempAudio) {
                         if (file.delete()) {
                             deletedCount++
                         }
@@ -278,13 +283,39 @@ class VideoProductionManager(private val context: Context) {
                 }
             }
 
-            val scenePattern = "karyaflow_scene_%"
-            val selection = "${MediaStore.Video.Media.DISPLAY_NAME} LIKE ?"
-            context.contentResolver.delete(
+            val sceneSelection = "${MediaStore.Video.Media.DISPLAY_NAME} LIKE ?"
+            deletedCount += context.contentResolver.delete(
                 MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
-                selection,
-                arrayOf(scenePattern)
+                sceneSelection,
+                arrayOf("karyaflow_scene_%")
             )
+            if (includeFinalOutputs) {
+                val finalSelection = "${MediaStore.Video.Media.DISPLAY_NAME} LIKE ? OR ${MediaStore.Video.Media.DISPLAY_NAME} LIKE ?"
+                deletedCount += context.contentResolver.delete(
+                    MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                    finalSelection,
+                    arrayOf("FINAL_%", "final_%")
+                )
+            }
+        }
+        if (includeFinalOutputs) {
+            runCatching {
+                listOf(context.cacheDir, context.filesDir).forEach { dir ->
+                    dir.listFiles()?.forEach { file ->
+                        if (file.isFile) {
+                            val name = file.name
+                            val isTempMedia = name.endsWith(".wav", ignoreCase = true) ||
+                                name.endsWith(".mp4", ignoreCase = true) ||
+                                name.startsWith("karyaflow_", ignoreCase = true) ||
+                                name.startsWith("FINAL_", ignoreCase = true) ||
+                                name.startsWith("tts_", ignoreCase = true)
+                            if (isTempMedia && file.delete()) {
+                                deletedCount++
+                            }
+                        }
+                    }
+                }
+            }
         }
         return deletedCount
     }

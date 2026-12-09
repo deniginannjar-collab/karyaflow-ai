@@ -305,10 +305,16 @@ class KaryaFlowRepository(
         val project = projectDao.getProjectById(projectId) ?: return null
         val updated = project.copy(
             downloadedClipsJson = "[]",
+            finalVideoUri = null,
+            finalVideoFileName = null,
             updatedAt = System.currentTimeMillis()
         )
         projectDao.updateProject(updated)
         return updated
+    }
+
+    suspend fun deleteAllActiveProjects() {
+        projectDao.deleteAllProjects()
     }
 
     suspend fun saveFinalMergedVideo(

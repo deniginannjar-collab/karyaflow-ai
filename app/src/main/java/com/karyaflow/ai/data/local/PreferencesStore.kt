@@ -279,6 +279,23 @@ class PreferencesStore(context: Context) {
             .apply()
     }
 
+    fun clearActiveProjectDraft() {
+        prefs.edit()
+            .remove(KEY_DRAMA_SERIES_TITLE)
+            .putInt(KEY_DRAMA_EPISODE_NUMBER, 1)
+            .remove(KEY_DRAMA_SYNOPSIS)
+            .remove(KEY_DRAMA_CHARACTER_BIBLE)
+            .remove(KEY_DRAMA_LAST_CLIFFHANGER)
+            .remove(KEY_DRAMA_MAIN_LOCATION)
+            .remove(KEY_DRAMA_CAST_MEMBERS)
+            .remove(KEY_SALES_PRODUCT_NAME)
+            .remove(KEY_SALES_BENEFIT_PROMO)
+            .remove(KEY_SALES_TARGET_PROBLEM)
+            .remove(KEY_MODEL_PHOTO_URI)
+            .remove(KEY_PRODUCT_PHOTO_URIS)
+            .apply()
+    }
+
     companion object {
         private const val KEY_ASPECT_RATIO = "selected_aspect_ratio"
         private const val KEY_STORY_GENRE = "selected_story_genre"

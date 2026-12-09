@@ -49,6 +49,7 @@ import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -59,6 +60,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -249,6 +251,7 @@ fun MetaAiWebViewPanel(
     var userToggledControls by remember { mutableStateOf(false) }
     var isZoomed70 by remember { mutableStateOf(false) }
     var hasShownLoginToastForCycle by remember { mutableStateOf(false) }
+    var showResetConfirmDialog by remember { mutableStateOf(false) }
 
     val latestAutoPromptRunning by rememberUpdatedState(isAutoPromptRunning)
     val latestLastFrameUri by rememberUpdatedState(lastFrameUri)
@@ -359,14 +362,20 @@ fun MetaAiWebViewPanel(
         currentQueueIndex = 1
         activeSceneNumber = 1
         onToggleAutoPrompt(false)
-        onResetProduction()
-        val totalScenes = scenes.size.coerceAtLeast(1)
-        currentAutomationStatus = "Produksi direset dari nol (0/$totalScenes Scene) & memuat obrolan baru Meta AI..."
+        webViewRef?.stopLoading()
         webViewRef?.evaluateJavascript(
             "window.__karyaflowStop = true; if (window.__karyaflowPollTimer) { clearInterval(window.__karyaflowPollTimer); window.__karyaflowPollTimer = null; } window.__karyaflowReportedUrls = new Set();",
             null
         )
         webViewRef?.loadUrl("https://www.meta.ai")
+        onResetProduction()
+        val totalScenes = scenes.size.coerceAtLeast(1)
+        currentAutomationStatus = "Produksi direset dari nol (0/$totalScenes Scene) & proyek dihapus bersih."
+        Toast.makeText(
+            context,
+            "Proyek berhasil dihapus & studio direset.",
+            Toast.LENGTH_SHORT
+        ).show()
         Unit
     }
 
@@ -408,6 +417,49 @@ fun MetaAiWebViewPanel(
                 wv.loadUrl("https://www.meta.ai")
             }
         }
+    }
+
+    if (showResetConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showResetConfirmDialog = false },
+            containerColor = SlateNavy,
+            titleContentColor = CrispWhite,
+            textContentColor = CoolGray,
+            title = {
+                Text(
+                    text = "Reset & Hapus Proyek",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 16.sp,
+                    color = CrispWhite
+                )
+            },
+            text = {
+                Text(
+                    text = "Reset & Hapus Proyek Aktif? Semua klip video dan naskah pada proyek ini akan dihapus.",
+                    fontSize = 13.sp,
+                    color = CoolGray
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showResetConfirmDialog = false
+                        resetAndReloadMetaAi()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = ElectricIndigo,
+                        contentColor = CrispWhite
+                    )
+                ) {
+                    Text("Ya, Hapus Proyek", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetConfirmDialog = false }) {
+                    Text("Batal", color = CoolGray, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                }
+            }
+        )
     }
 
     Column(
@@ -819,7 +871,7 @@ fun MetaAiWebViewPanel(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 OutlinedButton(
-                                    onClick = { resetAndReloadMetaAi() },
+                                    onClick = { showResetConfirmDialog = true },
                                     shape = RoundedCornerShape(10.dp),
                                     border = BorderStroke(1.dp, CardBorder),
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
@@ -1017,10 +1069,18 @@ fun MetaAiAutoWebView(
     val latestOnVideoReady by rememberUpdatedState(onVideoReady)
 
     val activeSceneRef = remember { java.util.concurrent.atomic.AtomicInteger(1) }
+    var createdWebView by remember { mutableStateOf<WebView?>(null) }
 
     DisposableEffect(Unit) {
         onDispose {
-            runCatching { CookieManager.getInstance().flush() }
+            runCatching {
+                createdWebView?.evaluateJavascript(
+                    "window.__karyaflowStop = true; if (window.__karyaflowPollTimer) { clearInterval(window.__karyaflowPollTimer); window.__karyaflowPollTimer = null; }",
+                    null
+                )
+                createdWebView?.stopLoading()
+                CookieManager.getInstance().flush()
+            }
         }
     }
 
@@ -1028,6 +1088,7 @@ fun MetaAiAutoWebView(
         modifier = modifier,
         factory = { context ->
             WebView(context).apply {
+                createdWebView = this
                 layoutParams = ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT
