@@ -205,6 +205,22 @@ class PreferencesStore(context: Context) {
         get() = prefs.getString(KEY_DRIVE_FOLDER_URI, null)
         set(value) = prefs.edit().putString(KEY_DRIVE_FOLDER_URI, value).apply()
 
+    var autoDeleteDriveEnabled: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_DELETE_DRIVE_ENABLED, true)
+        set(value) = prefs.edit().putBoolean(KEY_AUTO_DELETE_DRIVE_ENABLED, value).apply()
+
+    var lastDriveCleanupTimestamp: Long
+        get() = prefs.getLong(KEY_LAST_DRIVE_CLEANUP_AT, 0L)
+        set(value) = prefs.edit().putLong(KEY_LAST_DRIVE_CLEANUP_AT, value).apply()
+
+    var lastDriveCleanupDeletedCount: Int
+        get() = prefs.getInt(KEY_LAST_DRIVE_CLEANUP_COUNT, 0)
+        set(value) = prefs.edit().putInt(KEY_LAST_DRIVE_CLEANUP_COUNT, value).apply()
+
+    var driveAccessToken: String
+        get() = securePrefs.getString(KEY_DRIVE_ACCESS_TOKEN, "") ?: ""
+        set(value) = securePrefs.edit().putString(KEY_DRIVE_ACCESS_TOKEN, value.trim()).apply()
+
     var modelPhotoUri: String?
         get() = prefs.getString(KEY_MODEL_PHOTO_URI, null)
         set(value) = prefs.edit().putString(KEY_MODEL_PHOTO_URI, value).apply()
@@ -360,6 +376,10 @@ class PreferencesStore(context: Context) {
         private const val KEY_SALES_TARGET_PROBLEM = "sales_target_problem"
         private const val KEY_AUTO_DRIVE_BACKUP = "auto_drive_backup"
         private const val KEY_DRIVE_FOLDER_URI = "drive_folder_uri"
+        private const val KEY_AUTO_DELETE_DRIVE_ENABLED = "auto_delete_drive_48h_enabled"
+        private const val KEY_LAST_DRIVE_CLEANUP_AT = "last_drive_cleanup_at_ms"
+        private const val KEY_LAST_DRIVE_CLEANUP_COUNT = "last_drive_cleanup_deleted_count"
+        private const val KEY_DRIVE_ACCESS_TOKEN = "drive_oauth_access_token"
         private const val KEY_MODEL_PHOTO_URI = "model_photo_uri"
         private const val KEY_PRODUCT_PHOTO_URIS = "product_photo_uris"
         private const val KEY_SCHEDULE_AUTO_UPLOAD = "schedule_auto_upload_enabled"

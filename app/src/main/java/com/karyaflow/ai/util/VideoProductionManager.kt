@@ -1069,20 +1069,18 @@ class VideoProductionManager(private val context: Context) {
                 val dataCol = cursor.getColumnIndex(MediaStore.Video.Media.DATA)
                 while (cursor.moveToNext()) {
                     val id = cursor.getLong(idCol)
-                    val name = cursor.getString(nameCol) ?: "karyaflow_clip.mp4"
+                    val name = cursor.getString(nameCol) ?: continue
+                    if (!name.startsWith("FINAL_", ignoreCase = true)) {
+                        continue
+                    }
                     val path = if (dataCol >= 0) cursor.getString(dataCol) ?: "" else ""
                     val contentUri = ContentUris.withAppendedId(
                         MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
                         id
                     )
-                    val sceneMatch = if (name.startsWith("FINAL_", ignoreCase = true)) {
-                        0
-                    } else {
-                        Regex("scene_(\\d+)").find(name)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 1
-                    }
                     results.add(
                         DownloadedClip(
-                            sceneIndex = sceneMatch,
+                            sceneIndex = 0,
                             fileName = name,
                             localUri = contentUri.toString(),
                             localPath = path

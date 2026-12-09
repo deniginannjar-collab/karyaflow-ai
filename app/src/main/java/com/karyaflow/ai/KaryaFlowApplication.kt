@@ -7,6 +7,7 @@ import com.karyaflow.ai.data.local.PreferencesStore
 import com.karyaflow.ai.data.remote.GeminiService
 import com.karyaflow.ai.data.repository.KaryaFlowRepository
 import com.karyaflow.ai.schedule.DailyScheduleManager
+import com.karyaflow.ai.schedule.DriveAutoCleanupHelper
 import com.karyaflow.ai.util.VideoProductionManager
 
 class KaryaFlowApplication : Application() {
@@ -17,6 +18,7 @@ class KaryaFlowApplication : Application() {
         super.onCreate()
         container = AppContainer(this)
         container.dailyScheduleManager.syncSchedules(container.preferencesStore.scheduleAutoUploadEnabled)
+        DriveAutoCleanupHelper.schedulePeriodicCleanup(this)
     }
 }
 

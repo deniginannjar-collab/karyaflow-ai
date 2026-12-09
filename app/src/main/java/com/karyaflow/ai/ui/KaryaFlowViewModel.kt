@@ -29,6 +29,7 @@ import com.karyaflow.ai.domain.model.WorkflowStep
 import com.karyaflow.ai.schedule.DailyScheduleManager
 import com.karyaflow.ai.util.VideoProductionManager
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -40,6 +41,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.UUID
 
 data class KaryaFlowUiState(
@@ -81,6 +83,9 @@ data class KaryaFlowUiState(
     val recentInsights: List<AnalyticsInsightEntity> = emptyList(),
     val autoDriveBackup: Boolean = false,
     val driveFolderUri: String? = null,
+    val autoDeleteDriveEnabled: Boolean = true,
+    val lastDriveCleanupTimestamp: Long = 0L,
+    val lastDriveCleanupDeletedCount: Int = 0,
     val isLoading: Boolean = false,
     val loadingMessage: String = "",
     val errorMessage: String? = null,
@@ -138,6 +143,9 @@ class KaryaFlowViewModel(
             savedCustomApiKey = repository.getUserSavedGeminiApiKey(),
             autoDriveBackup = prefs.autoDriveBackup,
             driveFolderUri = prefs.driveFolderUri,
+            autoDeleteDriveEnabled = prefs.autoDeleteDriveEnabled,
+            lastDriveCleanupTimestamp = prefs.lastDriveCleanupTimestamp,
+            lastDriveCleanupDeletedCount = prefs.lastDriveCleanupDeletedCount,
             modelPhotoUri = prefs.modelPhotoUri,
             productPhotoUris = prefs.productPhotoUris,
             scheduleAutoUploadEnabled = prefs.scheduleAutoUploadEnabled,
@@ -203,6 +211,9 @@ class KaryaFlowViewModel(
             recentInsights = insights,
             autoDriveBackup = local.autoDriveBackup,
             driveFolderUri = local.driveFolderUri,
+            autoDeleteDriveEnabled = local.autoDeleteDriveEnabled,
+            lastDriveCleanupTimestamp = local.lastDriveCleanupTimestamp,
+            lastDriveCleanupDeletedCount = local.lastDriveCleanupDeletedCount,
             isLoading = local.isLoading,
             loadingMessage = local.loadingMessage,
             errorMessage = local.errorMessage,
@@ -250,6 +261,9 @@ class KaryaFlowViewModel(
             savedCustomApiKey = repository.getUserSavedGeminiApiKey(),
             autoDriveBackup = prefs.autoDriveBackup,
             driveFolderUri = prefs.driveFolderUri,
+            autoDeleteDriveEnabled = prefs.autoDeleteDriveEnabled,
+            lastDriveCleanupTimestamp = prefs.lastDriveCleanupTimestamp,
+            lastDriveCleanupDeletedCount = prefs.lastDriveCleanupDeletedCount,
             modelPhotoUri = prefs.modelPhotoUri,
             productPhotoUris = prefs.productPhotoUris,
             scheduleAutoUploadEnabled = prefs.scheduleAutoUploadEnabled,
@@ -266,6 +280,23 @@ class KaryaFlowViewModel(
         videoManager.registerReceiver()
         refreshLocalVideos()
         refreshTrendingTopics()
+        scheduleManager.scheduleDriveAutoCleanup()
+        viewModelScope.launch {
+            val summary = scheduleManager.runDriveAutoCleanupIfNeeded(forceCheck = false)
+            if (!summary.skipped) {
+                localControlState.update {
+                    it.copy(
+                        lastDriveCleanupTimestamp = summary.checkedAtMillis,
+                        lastDriveCleanupDeletedCount = summary.deletedCount,
+                        statusBanner = if (summary.deletedCount > 0) {
+                            "Auto-Hapus Drive (2 Hari): ${summary.deletedCount} file video lama (>48 jam) dibersihkan."
+                        } else {
+                            it.statusBanner
+                        }
+                    )
+                }
+            }
+        }
     }
 
     override fun onCleared() {
@@ -389,7 +420,9 @@ class KaryaFlowViewModel(
         activeProductionJob = viewModelScope.launch {
             val thisJob = currentCoroutineContext()[Job]
             try {
-                videoManager.resetProductionFiles()
+                withContext(Dispatchers.IO) {
+                    videoManager.resetProductionFiles()
+                }
                 refreshLocalVideos()
                 prefs.contentGoal = ContentGoal.DRAMA_SERIES
                 prefs.selectedMode = "Drama Series"
@@ -774,7 +807,9 @@ class KaryaFlowViewModel(
         activeProductionJob = viewModelScope.launch {
             val thisJob = currentCoroutineContext()[Job]
             try {
-                videoManager.resetProductionFiles()
+                withContext(Dispatchers.IO) {
+                    videoManager.resetProductionFiles()
+                }
                 refreshLocalVideos()
                 localControlState.update {
                     it.copy(
@@ -1224,7 +1259,9 @@ class KaryaFlowViewModel(
         activeProductionJob = viewModelScope.launch {
             val thisJob = currentCoroutineContext()[Job]
             try {
-                videoManager.resetProductionFiles()
+                withContext(Dispatchers.IO) {
+                    videoManager.resetProductionFiles()
+                }
                 repository.resetProjectClips(project.id)
                 refreshLocalVideos()
                 localControlState.update {
@@ -1494,11 +1531,25 @@ class KaryaFlowViewModel(
                 driveFolderUri = value,
                 autoDriveBackup = value != null,
                 statusBanner = if (value != null) {
-                    "Folder backup Google Drive berhasil terhubung!"
+                    "Folder backup Google Drive terhubung! Auto-Hapus Drive (2 Hari) aktif."
                 } else {
                     "Pemilihan folder Google Drive dibatalkan."
                 }
             )
+        }
+        if (value != null) {
+            scheduleManager.scheduleDriveAutoCleanup()
+            viewModelScope.launch {
+                val summary = scheduleManager.runDriveAutoCleanupIfNeeded(forceCheck = true)
+                if (!summary.skipped) {
+                    localControlState.update {
+                        it.copy(
+                            lastDriveCleanupTimestamp = summary.checkedAtMillis,
+                            lastDriveCleanupDeletedCount = summary.deletedCount
+                        )
+                    }
+                }
+            }
         }
     }
 
@@ -1515,7 +1566,7 @@ class KaryaFlowViewModel(
         val totalDurationSec = targetSceneCount * perSceneSec
         val aspectCode = localControlState.value.selectedAspectRatio
         val storyGenre = localControlState.value.selectedGenre
-        val combinedClips = (uiState.value.downloadedClips + uiState.value.scannedLocalClips)
+        val combinedClips = uiState.value.downloadedClips
             .filter { it.sceneIndex in 1..targetSceneCount && it.localUri.isNotBlank() }
             .sortedBy { it.sceneIndex }
             .distinctBy { it.sceneIndex }
@@ -1648,7 +1699,9 @@ class KaryaFlowViewModel(
 
         viewModelScope.launch {
             if (clearFiles) {
-                videoManager.resetProductionFiles(includeFinalOutputs = true)
+                withContext(Dispatchers.IO) {
+                    videoManager.resetProductionFiles(includeFinalOutputs = true)
+                }
             }
             repository.deleteAllActiveProjects()
             prefs.clearActiveProjectDraft()
@@ -1678,7 +1731,9 @@ class KaryaFlowViewModel(
         val project = uiState.value.currentProject ?: return
         val scCount = uiState.value.scenes.size.takeIf { it > 0 } ?: localControlState.value.selectedSceneCount
         viewModelScope.launch {
-            videoManager.resetProductionFiles()
+            withContext(Dispatchers.IO) {
+                videoManager.resetProductionFiles()
+            }
             repository.resetProjectClips(project.id)
             refreshLocalVideos()
             repository.goToStep(project, 5)
@@ -1893,7 +1948,7 @@ class KaryaFlowViewModel(
             )
         } else {
             state.scannedLocalClips.firstOrNull { it.fileName.startsWith("FINAL_", ignoreCase = true) }
-                ?: (state.downloadedClips + state.scannedLocalClips).firstOrNull()
+                ?: state.downloadedClips.firstOrNull()
         }
     }
 
@@ -1950,6 +2005,9 @@ class KaryaFlowViewModel(
         val savedCustomApiKey: String = "",
         val autoDriveBackup: Boolean = false,
         val driveFolderUri: String? = null,
+        val autoDeleteDriveEnabled: Boolean = true,
+        val lastDriveCleanupTimestamp: Long = 0L,
+        val lastDriveCleanupDeletedCount: Int = 0,
         val scannedLocalClips: List<DownloadedClip> = emptyList(),
         val manualStepOverride: WorkflowStep? = null,
         val isLoading: Boolean = false,

@@ -51,6 +51,19 @@ class DailyScheduleManager(private val context: Context) {
         }
     }
 
+    fun scheduleDriveAutoCleanup() {
+        DriveAutoCleanupHelper.schedulePeriodicCleanup(appContext)
+    }
+
+    suspend fun runDriveAutoCleanupIfNeeded(
+        forceCheck: Boolean = false
+    ): DriveAutoCleanupHelper.CleanupSummary {
+        return DriveAutoCleanupHelper.runCleanupIfNeeded(
+            context = appContext,
+            forceCheck = forceCheck
+        )
+    }
+
     fun scheduleAllDailySlots() {
         ScheduleSlot.entries.forEach { slot ->
             scheduleSlotAlarm(slot)

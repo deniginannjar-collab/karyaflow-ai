@@ -98,6 +98,7 @@ import com.karyaflow.ai.domain.model.ScheduleSlotStatus
 import com.karyaflow.ai.domain.model.SocialPlatform
 import com.karyaflow.ai.domain.model.VideoIdea
 import com.karyaflow.ai.domain.model.WorkflowStep
+import com.karyaflow.ai.schedule.DailyScheduleManager
 import com.karyaflow.ai.ui.KaryaFlowUiState
 import com.karyaflow.ai.ui.theme.CardBorder
 import com.karyaflow.ai.ui.theme.CoolGray
@@ -1299,8 +1300,8 @@ fun ProductionWorkspaceSection(
         return
     }
 
-    val readySceneClips = remember(state.downloadedClips, state.scannedLocalClips, scCount) {
-        (state.downloadedClips + state.scannedLocalClips)
+    val readySceneClips = remember(state.downloadedClips, scCount) {
+        state.downloadedClips
             .filter { it.sceneIndex in 1..scCount }
             .sortedBy { it.sceneIndex }
             .distinctBy { it.sceneIndex }
@@ -1848,6 +1849,27 @@ fun ProductionWorkspaceSection(
                         } ?: "Belum pilih folder Drive"
                     }
                     Text(text = folderLabel, fontSize = 11.sp, color = CoolGray)
+                    val cleanupNote = remember(
+                        state.autoDeleteDriveEnabled,
+                        state.driveFolderUri,
+                        state.lastDriveCleanupTimestamp,
+                        state.lastDriveCleanupDeletedCount
+                    ) {
+                        when {
+                            !state.autoDeleteDriveEnabled -> "Auto-Hapus Drive (2 Hari): Nonaktif"
+                            state.driveFolderUri.isNullOrBlank() -> "Auto-Hapus Drive (2 Hari): Aktif (menunggu Drive terhubung)"
+                            state.lastDriveCleanupTimestamp > 0L -> {
+                                val deletedSuffix = if (state.lastDriveCleanupDeletedCount > 0) {
+                                    " · ${state.lastDriveCleanupDeletedCount} file lama dihapus"
+                                } else {
+                                    ""
+                                }
+                                "Auto-Hapus Drive (2 Hari): Aktif · ${DailyScheduleManager.formatWibTimestamp(state.lastDriveCleanupTimestamp)}$deletedSuffix"
+                            }
+                            else -> "Auto-Hapus Drive (2 Hari): Aktif"
+                        }
+                    }
+                    Text(text = cleanupNote, fontSize = 10.sp, color = CyanGlow)
                 }
                 Switch(
                     checked = state.autoDriveBackup,
@@ -2155,8 +2177,8 @@ private fun VideoCheckWorkspaceSection(
     val scCount = if (isDrama) 6 else (state.scenes.size.takeIf { it > 0 } ?: state.selectedSceneCount)
     val perSceneSec = if (isDrama) 10 else (state.scenes.firstOrNull()?.durationSec?.coerceAtLeast(5) ?: 5)
     val totalSeconds = if (isDrama) scCount * 10 else (state.scenes.sumOf { it.durationSec.coerceAtLeast(5) }.takeIf { it > 0 } ?: (scCount * perSceneSec))
-    val sceneClips = remember(state.downloadedClips, state.scannedLocalClips, scCount) {
-        (state.downloadedClips + state.scannedLocalClips)
+    val sceneClips = remember(state.downloadedClips, scCount) {
+        state.downloadedClips
             .filter { it.sceneIndex in 1..scCount }
             .sortedBy { it.sceneIndex }
             .distinctBy { it.sceneIndex }
@@ -3444,8 +3466,8 @@ fun FinalExportFolderSection(
     val scCount = if (isDrama) 6 else (state.scenes.size.takeIf { it > 0 } ?: state.selectedSceneCount)
     val perSceneSec = if (isDrama) 10 else (state.scenes.firstOrNull()?.durationSec?.coerceAtLeast(5) ?: 5)
     val totalSeconds = if (isDrama) scCount * 10 else (state.scenes.sumOf { it.durationSec.coerceAtLeast(5) }.takeIf { it > 0 } ?: (scCount * perSceneSec))
-    val sceneClips = remember(state.downloadedClips, state.scannedLocalClips, scCount) {
-        (state.downloadedClips + state.scannedLocalClips)
+    val sceneClips = remember(state.downloadedClips, scCount) {
+        state.downloadedClips
             .filter { it.sceneIndex in 1..scCount }
             .sortedBy { it.sceneIndex }
             .distinctBy { it.sceneIndex }
@@ -3529,6 +3551,32 @@ fun FinalExportFolderSection(
                     },
                     fontSize = 12.sp,
                     color = if (hasFinalClip) StudioEmerald else CoolGray
+                )
+                val driveCleanupLabel = remember(
+                    state.autoDeleteDriveEnabled,
+                    state.driveFolderUri,
+                    state.lastDriveCleanupTimestamp,
+                    state.lastDriveCleanupDeletedCount
+                ) {
+                    when {
+                        !state.autoDeleteDriveEnabled -> "Auto-Hapus Drive (2 Hari): Nonaktif"
+                        state.driveFolderUri.isNullOrBlank() -> "Auto-Hapus Drive (2 Hari): Aktif · Lewati aman jika Drive belum terhubung"
+                        state.lastDriveCleanupTimestamp > 0L -> {
+                            val deletedSuffix = if (state.lastDriveCleanupDeletedCount > 0) {
+                                " (${state.lastDriveCleanupDeletedCount} file dihapus)"
+                            } else {
+                                ""
+                            }
+                            "Auto-Hapus Drive (2 Hari): Aktif · Cek ${DailyScheduleManager.formatWibTimestamp(state.lastDriveCleanupTimestamp)}$deletedSuffix"
+                        }
+                        else -> "Auto-Hapus Drive (2 Hari): Aktif"
+                    }
+                }
+                Text(
+                    text = driveCleanupLabel,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = CyanGlow
                 )
 
                 Button(
