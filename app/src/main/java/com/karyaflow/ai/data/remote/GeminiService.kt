@@ -113,6 +113,94 @@ class GeminiService(
                 .replace(Regex("\\s{2,}"), " ")
                 .trim()
         }
+
+        fun stripTrailingDialogDirectives(raw: String): String {
+            var cleaned = raw.trim()
+            cleaned = cleaned.replace(
+                Regex("(?:^|\\r?\\n)Character speaks clearly in (?:Indonesian|English):.*$", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)),
+                ""
+            )
+            cleaned = cleaned.replace(
+                Regex("(?:^|\\r?\\n)[A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÖØ-öø-ÿ.'\\-\\s]{0,36}\\bspeaks\\s+(?:clearly\\s+)?(?:in\\s+(?:Indonesian|English)\\s+)?to\\s+[^:\\n]{1,40}:.*$", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)),
+                ""
+            )
+            return cleaned.trim()
+        }
+
+        fun formatExplicitSpeakerDialogLines(
+            dialogAktor: String,
+            castInScene: List<String> = emptyList(),
+            dramaProfile: DramaSeriesProfile = DramaSeriesProfile(),
+            audienceTarget: AudienceTarget = AudienceTarget.INDONESIA,
+            fallbackVisualPrompt: String = ""
+        ): String {
+            val raw = dialogAktor
+                .replace('\r', ' ')
+                .replace('\n', ' ')
+                .trim()
+            if (raw.isBlank()) return ""
+
+            val langLabel = if (audienceTarget == AudienceTarget.GLOBAL_ENGLISH) "English" else "Indonesian"
+            val castPool = buildList {
+                castInScene.forEach { entry ->
+                    val name = entry.substringBefore("(").trim()
+                    if (name.isNotBlank()) add(name)
+                }
+                dramaProfile.castMembers.forEach { entry ->
+                    val name = entry.substringBefore("(").trim()
+                    if (name.isNotBlank()) add(name)
+                }
+                if (fallbackVisualPrompt.isNotBlank()) {
+                    val castLine = Regex("(?:Characters present[^:]*|Cast):\\s*([^.]+)", RegexOption.IGNORE_CASE)
+                        .find(fallbackVisualPrompt)?.groupValues?.getOrNull(1).orEmpty()
+                    castLine.split(";").forEach { segment ->
+                        val name = segment.substringBefore("(").trim()
+                        if (name.isNotBlank()) add(name)
+                    }
+                }
+            }.distinctBy { it.lowercase() }
+
+            val speakerPrefixRegex = Regex(
+                "(?:^|(?<=[\\s.!?,;\"'“”\\-–—]))([A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÖØ-öø-ÿ.'\\-]{0,20}(?:\\s+(?:[A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÖØ-öø-ÿ.'\\-]{0,18}|\\d{1,2})){0,2})\\s*:\\s*"
+            )
+            val matches = speakerPrefixRegex.findAll(raw).toList()
+
+            val parsedTurns = if (matches.isNotEmpty()) {
+                buildList {
+                    matches.forEachIndexed { idx, match ->
+                        val speakerCandidate = match.groupValues[1].trim()
+                        if (speakerCandidate.equals("Scene", ignoreCase = true) ||
+                            speakerCandidate.equals("Adegan", ignoreCase = true)
+                        ) {
+                            return@forEachIndexed
+                        }
+                        val contentStart = match.range.last + 1
+                        val contentEnd = if (idx + 1 < matches.size) matches[idx + 1].range.first else raw.length
+                        val segment = raw.substring(contentStart, contentEnd).trim()
+                        val pureSpeech = sanitizePureDialogForMetaAi(segment)
+                        if (pureSpeech.isNotBlank()) {
+                            add(speakerCandidate to pureSpeech)
+                        }
+                    }
+                }
+            } else {
+                emptyList()
+            }
+
+            if (parsedTurns.isEmpty()) {
+                val pure = sanitizePureDialogForMetaAi(raw)
+                if (pure.isBlank()) return ""
+                val speaker = castPool.firstOrNull() ?: "Lead 1"
+                val listener = castPool.firstOrNull { !it.equals(speaker, ignoreCase = true) } ?: "Lead 2"
+                return "$speaker speaks to $listener in $langLabel: \"$pure\""
+            }
+
+            val allNames = (parsedTurns.map { it.first } + castPool).distinctBy { it.lowercase() }
+            return parsedTurns.joinToString("\n") { (speaker, speech) ->
+                val listener = allNames.firstOrNull { !it.equals(speaker, ignoreCase = true) } ?: "the other character"
+                "$speaker speaks to $listener in $langLabel: \"$speech\""
+            }
+        }
     }
 
     private fun photorealisticKeywords(audienceTarget: AudienceTarget): String =
@@ -169,8 +257,7 @@ class GeminiService(
     }
 
     private fun stripPromptBoilerplate(raw: String): String {
-        var cleaned = raw.trim()
-        cleaned = cleaned.replace(Regex("\\r?\\n?Character speaks clearly in (?:Indonesian|English):.*$", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)), "")
+        var cleaned = stripTrailingDialogDirectives(raw)
         cleaned = cleaned.replace(Regex("^Vertical 9:16( portrait)? aspect ratio[^,]*,\\s*", RegexOption.IGNORE_CASE), "")
         cleaned = cleaned.replace(Regex("^Horizontal 16:9( widescreen cinema)? aspect ratio[^,]*,\\s*", RegexOption.IGNORE_CASE), "")
         cleaned = cleaned.replace(Regex("^10-second continuous cinematic video,\\s*slow realistic pacing,?\\s*", RegexOption.IGNORE_CASE), "")
@@ -242,7 +329,7 @@ class GeminiService(
         val isEnglish = audienceTarget == AudienceTarget.GLOBAL_ENGLISH
         var cleanAction = stripPromptBoilerplate(rawActionPrompt)
         cleanAction = cleanAction
-            .replace(Regex("^.*?(?:Opening (?:Scene 1 )?establishing shot|opening conflict hook shot[^:]*|Continuing seamlessly(?: from Scene \\d+)? in the exact same world|continuing directly from previous scene[^:]*):\\s*", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("^.*?(?:Opening (?:Scene 1 )?establishing shot|opening conflict hook shot[^:]*|natural two-phase opening[^:]*|Continuing seamlessly(?: from Scene \\d+)? in the exact same world|continuing directly from previous scene[^:]*):\\s*", RegexOption.IGNORE_CASE), "")
             .replace(Regex("\\b5\\s*(?:-|\\s)?seconds?\\b", RegexOption.IGNORE_CASE), "10-second")
             .replace(Regex(",?\\s*characters acting and speaking naturally.*$", RegexOption.IGNORE_CASE), "")
             .replace(Regex(",?\\s*speaking naturally with emotional expression.*$", RegexOption.IGNORE_CASE), "")
@@ -250,27 +337,30 @@ class GeminiService(
             .trim()
             .trimEnd(',', '.')
         if (cleanAction.isBlank()) {
-            cleanAction = "Dramatic cinema framing and expressive emotional acting"
+            cleanAction = if (sceneIndex == 1) {
+                "seconds 0-4 quiet establishing room shot with stunned visual trigger before speaking; seconds 4-10 lead character turns and speaks with building emotional tension"
+            } else {
+                "all characters in the same room visibly reacting with continuous blocking and physical prop retrieval before speaking"
+            }
         }
 
         val locationClause = dramaProfile.mainLocation.trim().ifBlank {
             dramaProfile.characterBible.trim().ifBlank { "consistent dramatic indoor cinema set" }
         }.trimEnd('.')
 
-        val castDescriptions = if (castInScene.isNotEmpty() && dramaProfile.castMembers.isNotEmpty()) {
-            val matched = dramaProfile.castMembers.filter { member ->
-                castInScene.any { name ->
-                    member.contains(name.substringBefore("(").trim(), ignoreCase = true) ||
-                        name.contains(member.substringBefore("(").trim(), ignoreCase = true)
+        val allCastEntries = dramaProfile.castMembers
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+        val castDescriptions = when {
+            allCastEntries.isNotEmpty() -> {
+                val extraSceneNames = castInScene.filter { sceneName ->
+                    val cleanName = sceneName.substringBefore("(").trim()
+                    cleanName.isNotBlank() && allCastEntries.none { it.contains(cleanName, ignoreCase = true) }
                 }
+                (allCastEntries + extraSceneNames).joinToString("; ")
             }
-            (if (matched.isNotEmpty()) matched else castInScene).joinToString("; ")
-        } else if (castInScene.isNotEmpty()) {
-            castInScene.joinToString("; ")
-        } else if (dramaProfile.castMembers.isNotEmpty()) {
-            dramaProfile.castMembers.take(3).joinToString("; ")
-        } else {
-            dramaProfile.characterBible.trim()
+            castInScene.isNotEmpty() -> castInScene.joinToString("; ")
+            else -> dramaProfile.characterBible.trim()
         }
 
         val extrasClause = if (dramaProfile.includeBackgroundExtras && backgroundExtras.isNotBlank()) {
@@ -286,20 +376,24 @@ class GeminiService(
         }
 
         val transitionNote = if (sceneIndex > 1) {
-            "10-second continuous video, continuing directly from previous scene, wearing the exact same outfit, keeping the exact last character position, room lighting, and carrying over the final facial expression"
+            "10-second continuous video, continuing directly from previous scene in the exact same room with every character from previous scene still present and visibly reacting, wearing exact same outfit colors, showing physical retrieval action first before holding any new prop"
         } else {
-            "10-second continuous video, opening conflict hook shot establishing exact character outfits, positions, expressions, and room lighting"
+            "10-second continuous video, natural two-phase opening with seconds 0-4 silent establishing shot and visual trigger before speaking (no shouting at second 0) and seconds 4-10 gradual emotional dialogue, establishing exact outfit colors, positions, and room lighting"
         }
 
-        val pureDialog = sanitizePureDialogForMetaAi(dialogAktor)
-        val useSilentActing = voEnabled || pureDialog.isBlank()
-        val visualCore = "${aspectRatio.promptPrefix}10-second continuous cinematic video, slow realistic pacing, $styleClause. Location: $locationClause. Cast: $castDescriptions. $transitionNote: $cleanAction$extrasClause"
+        val dialogDirectiveBlock = formatExplicitSpeakerDialogLines(
+            dialogAktor = dialogAktor,
+            castInScene = castInScene,
+            dramaProfile = dramaProfile,
+            audienceTarget = audienceTarget
+        )
+        val useSilentActing = voEnabled || dialogDirectiveBlock.isBlank()
+        val visualCore = "${aspectRatio.promptPrefix}10-second continuous cinematic video, slow realistic pacing, $styleClause. Location: $locationClause. Characters present in same room with exact repeated outfit colors: $castDescriptions. $transitionNote: $cleanAction$extrasClause"
 
         return if (useSilentActing) {
             "$visualCore, $SILENT_VO_ACTING_INSTRUCTION, $CLEAN_FRAME_NEGATIVE_REGULAR"
         } else {
-            val langLabel = if (isEnglish) "English" else "Indonesian"
-            "$visualCore, $CLEAN_FRAME_NEGATIVE_REGULAR\nCharacter speaks clearly in $langLabel: \"$pureDialog\""
+            "$visualCore, $CLEAN_FRAME_NEGATIVE_REGULAR\n$dialogDirectiveBlock"
         }
     }
 
@@ -964,15 +1058,16 @@ class GeminiService(
                 ${if (lockedCast.isNotEmpty()) "Locked Cast: ${lockedCast.joinToString("; ")}" else "Create 3-4 distinct recurring characters (Lead 1, Lead 2, Antagonist/Supporting with age, hair, exact outfit+colors)."}
                 ${if (prevCliff.isNotBlank()) "Continue directly from Episode ${targetEpisode - 1} cliffhanger: \"$prevCliff\"" else ""}
                 6-SCENE STRICT CONTINUITY ARC (each scene EXACTLY 10 seconds, never 5 seconds):
-                - Scene 1 (Conflict Hook): Open immediately with sharp tension or a shocking discovery/confrontation.
-                - Scenes 2-3 (Escalation): Direct emotional reaction to Scene 1's incident, deepening interpersonal conflict and pressure between characters.
+                - Scene 1 (Natural 2-Phase Opening): Split Scene 1 into two phases — Seconds 0-4 MUST be a silent establishing shot & visual trigger (e.g., camera shows the room, all characters, a shocked expression finding an empty box/evidence, or placing an object on the table; STRICTLY NO shouting or speaking at second 0). Seconds 4-10 the character begins speaking with gradually building emotional tension.
+                - Scenes 2-3 (Escalation): Direct emotional reaction to Scene 1's incident, deepening conflict while keeping every character in the room visible.
                 - Scenes 4-5 (Turning Point / Betrayal): A hidden fact, betrayal, or proof is revealed that completely flips the situation.
-                - Scene 6 (Cliffhanger): Unresolved shocking ending that hooks viewers into the next episode.
+                - Scene 6 (Cliffhanger + Action Bridge): Unresolved shocking ending. ANTI-JUMP-CUT PROP & PRESENCE RULES: NEVER spawn new objects (will, envelope, phone, ring) suddenly in a hand; ALWAYS write the physical retrieval action at the start of the clip (e.g., "Dewi steps back, opens her handbag, pulls out a folded will with a red wax seal, and holds it up to Arya"). Keep ALL characters from Scene 5 present and visibly reacting in the same room (nobody vanishes abruptly).
                 RULES:
                 - Generate EXACTLY 6 scenes in "scenes" (sceneIndex 1..6, timeWindow: "00:00 - 00:10" .. "00:50 - 01:00", each 10s).
-                - "dialogAktor": spoken dialogue in English STRICTLY 12-16 words per scene so it fits naturally within 10 seconds with emotional pauses (never rushed, never cut off).
+                - "castInScene": include ALL recurring characters present in the room across consecutive scenes.
+                - "dialogAktor": spoken dialogue in English with explicit speaker name prefix (`Name 1: "..." Name 2: "..."`) STRICTLY 12-16 words per scene so it fits naturally within 10 seconds with emotional pauses (never rushed, never cut off).
                 - "narasiVo": inner monologue ONLY if essential; otherwise "".
-                - "visualPrompt": English cinema blocking starting with "${aspectRatio.promptPrefix}10-second continuous cinematic video, slow realistic pacing" and carrying over the exact position, outfit, and last facial expression from the previous scene (no on-screen text).
+                - "visualPrompt": English cinema blocking starting with "${aspectRatio.promptPrefix}10-second continuous cinematic video, slow realistic pacing", repeating EVERY character's FULL exact outfit & color description in ALL 6 scenes, explicitly describing Scene 1's 0-4s silent visual trigger vs 4-10s speech, and always showing physical prop retrieval before holding any new prop (no on-screen text).
                 Reply ONLY with a valid JSON object:
                 {
                   "seriesTitle": "${lockedTitle.ifBlank { "Punchy original series title" }}",
@@ -1015,15 +1110,16 @@ class GeminiService(
                 ${if (lockedCast.isNotEmpty()) "Pemeran Tetap: ${lockedCast.joinToString("; ")}" else "Buat 3-4 tokoh tetap dalam Bahasa Inggris (Tokoh Utama 1, Tokoh Utama 2, Antagonis/Pendukung lengkap usia, rambut, pakaian+warna)."}
                 ${if (prevCliff.isNotBlank()) "WAJIB LANJUTKAN CLIFFHANGER EPISODE ${targetEpisode - 1}: \"$prevCliff\"" else ""}
                 ATURAN KESINAMBUNGAN KETAT 6 ADEGAN (WAJIB 10 DETIK PER ADEGAN):
-                - Adegan 1 (Hook Konflik): Langsung buka dengan ketegangan tajam atau kejadian mengejutkan.
-                - Adegan 2–3 (Eskalasi): Reaksi langsung dari kejadian Adegan 1, memperdalam konflik dan tekanan antar karakter.
+                - Adegan 1 (Pembukaan Natural 2 Fase — Dilarang Teriak di Detik 0): Bagi Adegan 1 menjadi 2 fase — Detik 0–4 WAJIB establishing shot & pemicu visual tanpa dialog/teriakan terlebih dahulu (kamera menyorot ruangan, posisi tokoh, ekspresi kaget menemukan kotak kosong/bukti, atau meletakkan benda ke meja). Detik 4–10 karakter baru mulai berbicara dengan intonasi emosional yang membangun ketegangan secara bertahap.
+                - Adegan 2–3 (Eskalasi): Reaksi langsung dari kejadian Adegan 1, memperdalam konflik dengan seluruh karakter tetap berada di ruangan.
                 - Adegan 4–5 (Titik Balik / Pengkhianatan): Fakta baru/pengkhianatan terungkap yang membalikkan keadaan sepenuhnya.
-                - Adegan 6 (Cliffhanger): Akhir adegan yang menggantung dan memancing penonton lanjut ke episode berikutnya.
+                - Adegan 6 (Cliffhanger + Jembatan Aksi Anti-Loncat): Akhir adegan menggantung. ATURAN PROPERTI & KEHADIRAN: DILARANG memunculkan benda baru (surat wasiat, amplop, HP, cincin) tiba-tiba di tangan; wajib tuliskan aksi fisik mengambilnya di awal klip (contoh: "Dewi steps back, opens her handbag, pulls out a folded will with a red wax seal, and holds it up to Arya"). Wajib pertahankan semua karakter dari Adegan 5 agar tetap terlihat bereaksi di ruangan yang sama di Adegan 6 (jangan ada yang menghilang mendadak).
                 ATURAN:
                 - Hasilkan TEPAT 6 adegan di "scenes" (sceneIndex 1..6, timeWindow: "00:00 - 00:10" s.d. "00:50 - 01:00", dilarang keras durasi 5 detik).
-                - "dialogAktor": percakapan langsung Bahasa Indonesia natural WAJIB TEPAT 12–16 kata per adegan agar pas di durasi 10 detik dengan jeda emosi natural (tidak terburu-buru & tidak terpotong di akhir klip).
+                - "castInScene": masukkan seluruh karakter yang berada di ruangan agar tidak ada yang menghilang antar adegan.
+                - "dialogAktor": percakapan langsung Bahasa Indonesia natural WAJIB menyebut nama pembicara eksplisit (`Nama 1: '...' Nama 2: '...'`) berjumlah TEPAT 12–16 kata per adegan agar pas di durasi 10 detik dengan jeda emosi natural (tidak terburu-buru & tidak terpotong).
                 - "narasiVo": suara batin HANYA jika benar-benar perlu; jika dialog sudah kuat wajib "".
-                - "visualPrompt": arahan sinematik Bahasa Inggris padat diawali "${aspectRatio.promptPrefix}10-second continuous cinematic video, slow realistic pacing" dan wajib menyambung persis posisi, pakaian, dan ekspresi terakhir karakter dari adegan sebelumnya (tanpa teks di layar).
+                - "visualPrompt": arahan sinematik Bahasa Inggris padat diawali "${aspectRatio.promptPrefix}10-second continuous cinematic video, slow realistic pacing", WAJIB mengulang deskripsi warna baju lengkap setiap karakter di seluruh adegan 1–6, membagi fase 0-4s & 4-10s di Adegan 1, dan menuliskan aksi fisik mengambil benda sebelum properti muncul di tangan (tanpa teks di layar).
                 Balas HANYA JSON object valid:
                 {
                   "seriesTitle": "${lockedTitle.ifBlank { "Judul serial baru yang kuat" }}",
@@ -1344,16 +1440,16 @@ class GeminiService(
                     $extrasRule
 
                     6-SCENE STRICT CONTINUITY ARC (EXACTLY 10s per scene, $timeSlotsList — ZERO 5-second beats):
-                    - Scene 1 (Conflict Hook): Open immediately with high tension or a shocking discovery/confrontation.
-                    - Scenes 2-3 (Escalation): Direct reaction to Scene 1's incident, deepening interpersonal conflict and stakes.
+                    - Scene 1 (Natural 2-Phase Opening): Split into 2 phases — Seconds 0-4 MUST be a silent establishing shot & visual trigger (showing the room, all characters, shocked expression finding an empty box/proof, or placing an object on the table; STRICTLY NO shouting at second 0). Seconds 4-10 character begins speaking with gradually building emotional tension.
+                    - Scenes 2-3 (Escalation): Direct reaction to Scene 1's incident, deepening conflict and stakes while keeping every character visible in the room.
                     - Scenes 4-5 (Turning Point / Betrayal): A hidden truth or betrayal is exposed that flips the situation completely.
-                    - Scene 6 (Cliffhanger): Unresolved ending that leaves the audience desperate for the next episode + fill "cliffhangerSummary".
+                    - Scene 6 (Cliffhanger + Action Bridge): Unresolved ending + fill "cliffhangerSummary". ANTI-JUMP-CUT PROP & PRESENCE RULES: NEVER spawn new props (will, envelope, phone, ring) suddenly in a hand; ALWAYS write the physical retrieval action at the start of the clip (e.g., "Dewi steps back, opens her handbag, pulls out a folded will with a red wax seal, and holds it up to Arya"). Keep ALL characters from Scene 5 present and visibly reacting in the same room (nobody vanishes).
 
                     DIRECT ACTOR DIALOG (10s CALIBRATION) + CONTINUITY RULE:
-                    - "castInScene": array of 2 to 4 character names present in that scene.
-                    - "dialogAktor": Spoken dialogue in English STRICTLY calibrated to 12-16 words per scene so it paces naturally across 10 seconds with emotional pauses (never rushed, never cut off).
+                    - "castInScene": array of ALL characters present in the room (never drop a character between Scene 5 and Scene 6).
+                    - "dialogAktor": Spoken dialogue in English with explicit speaker name prefix (`Name 1: "..." Name 2: "..."`) STRICTLY calibrated to 12-16 words per scene so it paces naturally across 10 seconds with emotional pauses (never rushed, never cut off).
                     - "narasiVo": Inner monologue or flashback narration ONLY when truly needed; MUST BE EMPTY "" if direct actor dialogue carries the scene!
-                    - "visualPrompt": Dense English cinematic direction starting with "${aspectRatio.promptPrefix}10-second continuous cinematic video, slow realistic pacing", continuing directly from the previous scene's last character position, identical outfit, and final facial expression (no text/subtitles/captions).
+                    - "visualPrompt": Dense English cinematic direction starting with "${aspectRatio.promptPrefix}10-second continuous cinematic video, slow realistic pacing", repeating EVERY character's FULL exact outfit & color description across ALL 6 scenes, explicitly describing Scene 1's 0-4s visual trigger vs 4-10s speech, and always describing physical prop retrieval before holding any new object (no text/subtitles/captions).
 
                     Reply ONLY with valid JSON object:
                     {
@@ -1394,16 +1490,16 @@ class GeminiService(
                     $extrasRule
 
                     ATURAN KESINAMBUNGAN KETAT 6 ADEGAN (WAJIB 10 DETIK/ADEGAN, $timeSlotsList — HAPUS KONSEP 5 DETIK):
-                    - Adegan 1 (Hook Konflik): Langsung buka dengan ketegangan tajam atau kejadian mengejutkan.
-                    - Adegan 2–3 (Eskalasi): Reaksi langsung dari kejadian Adegan 1, memperdalam konflik antar karakter.
+                    - Adegan 1 (Pembukaan Natural 2 Fase — Dilarang Teriak di Detik 0): Bagi Adegan 1 menjadi 2 fase — Detik 0–4 WAJIB establishing shot & aksi pemicu visual tanpa dialog/teriakan (menyorot ruangan, ekspresi kaget menemukan kotak kosong/bukti, atau meletakkan benda ke meja). Detik 4–10 karakter baru mulai berbicara dengan intonasi emosional yang membangun ketegangan bertahap.
+                    - Adegan 2–3 (Eskalasi): Reaksi langsung dari kejadian Adegan 1 dengan seluruh tokoh tetap berada di ruangan yang sama.
                     - Adegan 4–5 (Titik Balik / Pengkhianatan): Fakta baru/pengkhianatan terungkap yang membalikkan keadaan.
-                    - Adegan 6 (Cliffhanger): Akhir adegan yang menggantung dan memancing penonton lanjut ke episode berikutnya + isi "cliffhangerSummary".
+                    - Adegan 6 (Cliffhanger + Jembatan Aksi Anti-Loncat): Akhir adegan menggantung + isi "cliffhangerSummary". ATURAN PROPERTI & KEHADIRAN: Dilarang memunculkan benda baru (surat wasiat, amplop, HP, cincin) tiba-tiba di tangan; wajib tulis aksi fisik mengambilnya di awal klip (contoh: "Dewi steps back, opens her handbag, pulls out a folded will with a red wax seal, and holds it up to Arya"). Wajib pertahankan seluruh tokoh dari Adegan 5 agar tetap terlihat bereaksi di ruangan yang sama di Adegan 6 (jangan ada tokoh yang menghilang mendadak).
 
                     ATURAN DIALOG 10 DETIK & VISUAL BERKELANJUTAN:
-                    - "castInScene": array berisi 2 sampai 4 nama tokoh yang hadir di adegan ini.
-                    - "dialogAktor": WAJIB percakapan langsung Bahasa Indonesia natural berjumlah TEPAT 12–16 kata per adegan agar pas mengisi video 10 detik dengan jeda emosi natural (tidak terburu-buru & tidak terpotong di akhir klip).
+                    - "castInScene": array seluruh tokoh yang berada di ruangan agar konsisten dari Adegan 1 sampai 6.
+                    - "dialogAktor": WAJIB percakapan langsung Bahasa Indonesia natural dengan label pembicara eksplisit (`Nama 1: '...' Nama 2: '...'`) berjumlah TEPAT 12–16 kata per adegan agar pas mengisi video 10 detik dengan jeda emosi natural (tidak terburu-buru & tidak terpotong).
                     - "narasiVo": Kalimat suara batin (inner monologue) / kilas balik — HANYA diisi jika adegan benar-benar membutuhkan VO. Jika adegan cukup kuat dengan dialog langsung, WAJIB kosongkan ""!
-                    - "visualPrompt": Arahan sinematik Bahasa Inggris padat diawali "${aspectRatio.promptPrefix}10-second continuous cinematic video, slow realistic pacing", wajib menyambung persis posisi, pakaian, dan ekspresi terakhir karakter dari adegan sebelumnya (tanpa teks/subtitle di layar).
+                    - "visualPrompt": Arahan sinematik Bahasa Inggris padat diawali "${aspectRatio.promptPrefix}10-second continuous cinematic video, slow realistic pacing", WAJIB mengulang deskripsi warna baju lengkap setiap karakter di seluruh adegan 1–6, membagi fase 0-4s & 4-10s di Adegan 1, dan menuliskan aksi fisik mengambil properti sebelum benda dipegang (tanpa teks/subtitle di layar).
 
                     Balas HANYA dalam JSON object valid:
                     {
@@ -2673,20 +2769,20 @@ class GeminiService(
             val n2 = activeCastNames.getOrElse(1) { "Tokoh 2" }
             val n3 = activeCastNames.getOrElse(2) { "Tokoh 3" }
             val dramaDialogsId = listOf(
-                "$n1: 'Kenapa pesan rahasia ini memakai namamu barusan?' $n2: 'Aku dijebak orang dalam malam tadi!'",
-                "$n2: 'Tenang dulu, kita cek saksi luar.' $n3: 'Terlambat, semua bukti sudah hampir hangus.'",
-                "$n1: 'Lalu siapa yang mengganti tanda tangan perjanjian?' $n2: 'Lihat cap tanggal di sudut kanan!'",
-                "$n3: 'Kalian tak punya bukti sah.' $n1: 'Salah, rekaman pengakuanmu barusan tersimpan di ponselku.'",
-                "$n2: 'Jadi selama ini kamu yang membocorkan data kami?' $n3: 'Aku terpaksa menyelamatkan diriku sendiri!'",
-                "$n1: 'Semua kebenaran terbongkar sekarang—tunggu, siapa mengetuk di luar?' $n2: 'Jangan buka pintu itu sekarang!'"
+                "$n1: 'Kotak ini sudah kosong... kenapa suratnya ada padamu?' $n2: 'Aku tidak pernah menyentuhnya.'",
+                "$n2: 'Kita cek catatan pintu sekarang.' $n3: 'Percuma, semua akses sudah dikunci sejak tadi.'",
+                "$n1: 'Lalu siapa yang mengganti tanda tangan ini?' $n2: 'Lihat cap tanggal di sudut kanan!'",
+                "$n3: 'Kalian tak punya bukti sah.' $n1: 'Salah, rekaman suaramu tersimpan di ponselku.'",
+                "$n2: 'Jadi kamu yang menukar berkas keluarga?' $n3: 'Aku hanya menyelamatkan bagianku sendiri!'",
+                "$n1: 'Semua kebenaran terbongkar sekarang—lihat itu di tanganmu!' $n2: 'Ini wasiat asli yang kusembunyikan!'"
             )
             val dramaDialogsEn = listOf(
-                "$n1: 'Why does this confidential note carry your seal?' $n2: 'Wait, someone cloned my account!'",
-                "$n2: 'Calm down and check the visitor log.' $n3: 'Too late, the committee locked everything.'",
+                "$n1: 'The velvet box is empty... why is the seal here?' $n2: 'Wait, I never touched it.'",
+                "$n2: 'Calm down and check the doorway log.' $n3: 'Too late, the hallway lock already engaged.'",
                 "$n1: 'Then who forged the signature inside?' $n2: 'Look closely under the warm desk lamp!'",
-                "$n3: 'You hold zero proof against me.' $n1: 'Wrong, I recorded your voice memo earlier.'",
-                "$n2: 'So you betrayed our team from the start?' $n3: 'I had no other choice tonight!'",
-                "$n1: 'Everyone knows the truth—wait, whose footsteps stopped outside?' $n2: 'Stay back, do not open it!'"
+                "$n3: 'You hold zero proof against me.' $n1: 'Wrong, I recorded your confession earlier.'",
+                "$n2: 'So you betrayed our family from the start?' $n3: 'I had no other choice tonight!'",
+                "$n1: 'Everyone sees the truth now—what is that?' $n2: 'The original will with the red seal!'"
             )
             val dramaExtrasPool = if (dramaSeriesProfile.includeBackgroundExtras) {
                 listOf(
@@ -2753,17 +2849,17 @@ class GeminiService(
 
             val rawAction = when {
                 isDrama && idx == 1 ->
-                    "${modelIdentityLock}two-shot medium framing across the table as Lead 1 slides the signed folder forward facing Lead 2"
+                    "${modelIdentityLock}0-4s quiet establishing wide shot of the room as $n1 opens a wooden box on the table to find it empty with stunned silence while $n2 and $n3 stand nearby; 4-10s $n1 looks up at $n2 and begins speaking with gradually rising tension"
                 isDrama && idx == 2 ->
-                    "${modelIdentityLock}over-the-shoulder shot focusing on Lead 2 reacting sharply while Supporting character leans in beside the doorway"
+                    "${modelIdentityLock}over-the-shoulder shot in the same room as $n2 reacts defensively while $n1 and $n3 stay visible beside the table"
                 isDrama && idx == 3 ->
-                    "${modelIdentityLock}tight two-shot tension build with subtle handheld push-in as characters argue over the tablet log"
+                    "${modelIdentityLock}tight framing with $n1, $n2, and $n3 all visible in the room as $n2 leans forward pointing to the paper timestamp on the desk"
                 isDrama && idx == 4 ->
-                    "${modelIdentityLock}dramatic close-up reaction shifting to Lead 1 revealing the backup phone screen in tense confrontation"
+                    "${modelIdentityLock}dramatic reaction shot keeping $n1, $n2, and $n3 in the same room as $n1 reaches into a jacket pocket, pulls out a smartphone, and turns the screen toward $n3"
                 isDrama && idx == 5 ->
-                    "${modelIdentityLock}intense climax three-shot around the desk as projected evidence lights up the wall behind the Antagonist"
+                    "${modelIdentityLock}intense three-shot in the exact same room as $n3 backs slightly toward the cabinet while $n1 and $n2 remain facing $n3 in disbelief"
                 isDrama ->
-                    "${modelIdentityLock}cliffhanger medium-wide shot as all three characters freeze turning toward the suddenly opening rear door"
+                    "${modelIdentityLock}$n2 steps back while $n1 and $n3 remain clearly visible reacting in the same room, $n2 opens a leather handbag on the side table, pulls out a folded will with a red wax seal, and holds it up toward $n1"
                 isHook && contentGoal == ContentGoal.SALES_AFFILIATE ->
                     "${modelIdentityLock}candid B-roll action of the person looking at a smartphone screen with surprised expression facing $problemEn, no talking head, no lip-sync"
                 isHook ->
@@ -2779,7 +2875,7 @@ class GeminiService(
             }
 
             val castForScene = if (isDrama) {
-                dramaSeriesProfile.castMembers.take(3).ifEmpty { listOf("Lead 1", "Lead 2", "Supporting") }
+                dramaSeriesProfile.castMembers.take(5).ifEmpty { listOf("Lead 1", "Lead 2", "Supporting") }
             } else {
                 emptyList()
             }
