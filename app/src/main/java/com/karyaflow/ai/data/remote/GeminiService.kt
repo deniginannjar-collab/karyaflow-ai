@@ -56,6 +56,16 @@ class GeminiService(
         get() = resolveApiKey().isNotBlank()
 
     companion object {
+        const val PRIMARY_TEXT_MODEL = "gemini-3.5-flash-lite"
+        val TEXT_MODEL_FALLBACK_CHAIN = listOf(
+            "gemini-3.5-flash-lite",
+            "gemini-3.8-flash",
+            "gemini-3.6-flash"
+        )
+        val TTS_MODEL_FALLBACK_CHAIN = listOf(
+            "gemini-3.8-flash-lite-tts",
+            "gemini-3.8-flash-tts"
+        )
         const val PHOTOREALISTIC_KEYWORDS_ID =
             "Photorealistic raw candid footage, real Indonesian person, natural skin texture with pores, shot on 35mm lens, natural lighting, slight handheld camera movement, 4k realistic video, no 3D render, no cartoon, no CGI"
         const val PHOTOREALISTIC_KEYWORDS_GLOBAL =
@@ -1965,7 +1975,6 @@ class GeminiService(
                 "Ucapkan dalam Bahasa Indonesia natural (${storyGenre.ttsMoodId}) yang jernih, penuh penghayatan, dan berkarakter:\n\n$cleanScript"
             }
 
-            val ttsModel = "gemini-3.8-flash-lite-tts"
             val bodyJson = JSONObject().apply {
                 put(
                     "contents",
@@ -1997,31 +2006,55 @@ class GeminiService(
                 )
             }
 
-            val url = "https://generativelanguage.googleapis.com/v1beta/models/$ttsModel:generateContent?key=$apiKey"
-            val connection = (URL(url).openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                connectTimeout = 15000
-                readTimeout = 25000
-                doInput = true
-                doOutput = true
-                setRequestProperty("Content-Type", "application/json; charset=utf-8")
-            }
+            val payloadBytes = bodyJson.toString().toByteArray(Charsets.UTF_8)
+            var lastTtsModel = TTS_MODEL_FALLBACK_CHAIN.first()
+            var responseCode = 0
+            var rawBody = ""
 
-            val (responseCode, rawBody) = try {
-                connection.outputStream.use { os ->
-                    os.write(bodyJson.toString().toByteArray(Charsets.UTF_8))
-                    os.flush()
+            for ((idx, ttsModel) in TTS_MODEL_FALLBACK_CHAIN.withIndex()) {
+                lastTtsModel = ttsModel
+                val url = "https://generativelanguage.googleapis.com/v1beta/models/$ttsModel:generateContent?key=$apiKey"
+                val connection = (URL(url).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 15000
+                    readTimeout = 25000
+                    doInput = true
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
                 }
-                val code = connection.responseCode
-                val stream = if (code in 200..299) connection.inputStream else connection.errorStream
-                val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-                code to body
-            } finally {
-                connection.disconnect()
+
+                val (code, body) = try {
+                    connection.outputStream.use { os ->
+                        os.write(payloadBytes)
+                        os.flush()
+                    }
+                    val respCode = connection.responseCode
+                    val stream = if (respCode in 200..299) connection.inputStream else connection.errorStream
+                    val respBody = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                    respCode to respBody
+                } finally {
+                    connection.disconnect()
+                }
+
+                responseCode = code
+                rawBody = body
+                if (responseCode in 200..299) {
+                    break
+                }
+                val isRetryableFallback = responseCode == 404 ||
+                    responseCode == 429 ||
+                    rawBody.contains("RESOURCE_EXHAUSTED", ignoreCase = true) ||
+                    rawBody.contains("Quota exceeded", ignoreCase = true) ||
+                    rawBody.contains("rate limit", ignoreCase = true) ||
+                    rawBody.contains("NOT_FOUND", ignoreCase = true) ||
+                    rawBody.contains("no longer available", ignoreCase = true)
+                if (!isRetryableFallback || idx == TTS_MODEL_FALLBACK_CHAIN.lastIndex) {
+                    break
+                }
             }
 
             if (responseCode !in 200..299) {
-                throw IllegalStateException("Gemini TTS error ($responseCode): ${rawBody.take(180)}")
+                throw IllegalStateException("Gemini TTS error ($responseCode, model: $lastTtsModel): ${rawBody.take(180)}")
             }
 
             val root = JSONObject(rawBody)
@@ -2111,7 +2144,6 @@ class GeminiService(
         if (apiKey.isBlank()) {
             throw IllegalStateException("GEMINI_API_KEY belum tersedia. Silakan masukkan API Key Gemini atau aktifkan Mode Demo.")
         }
-        val url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=$apiKey"
         val bodyJson = JSONObject().apply {
             put(
                 "contents",
@@ -2142,8 +2174,9 @@ class GeminiService(
         }
         val payloadBytes = bodyJson.toString().toByteArray(Charsets.UTF_8)
 
-        fun executeRequestOnce(): Pair<Int, String> {
-            val connection = (URL(url).openConnection() as HttpURLConnection).apply {
+        fun executeRequestOnce(modelName: String): Pair<Int, String> {
+            val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/$modelName:generateContent?key=$apiKey"
+            val connection = (URL(endpoint).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 connectTimeout = 15000
                 readTimeout = 25000
@@ -2173,29 +2206,42 @@ class GeminiService(
                 ))
         }
 
-        var (finalCode, finalRawBody) = executeRequestOnce()
-        if (isQuotaOrRateLimit(finalCode, finalRawBody)) {
-            try {
-                Thread.sleep(5_000L)
-            } catch (ie: InterruptedException) {
-                Thread.currentThread().interrupt()
-                throw IllegalStateException("Proses dihentikan saat menunggu jeda ulang kuota Gemini (429).", ie)
+        fun isModelNotFound(code: Int, body: String): Boolean {
+            return code == 404 || (code !in 200..299 && (
+                body.contains("NOT_FOUND", ignoreCase = true) ||
+                    body.contains("no longer available", ignoreCase = true) ||
+                    body.contains("is not found for API version", ignoreCase = true)
+                ))
+        }
+
+        var lastTriedModel = PRIMARY_TEXT_MODEL
+        var finalCode = 0
+        var finalRawBody = ""
+
+        for ((idx, modelName) in TEXT_MODEL_FALLBACK_CHAIN.withIndex()) {
+            lastTriedModel = modelName
+            val (code, body) = executeRequestOnce(modelName)
+            finalCode = code
+            finalRawBody = body
+            if (finalCode in 200..299) {
+                break
             }
-            val retryResult = executeRequestOnce()
-            finalCode = retryResult.first
-            finalRawBody = retryResult.second
+            val shouldFallback = isModelNotFound(finalCode, finalRawBody) || isQuotaOrRateLimit(finalCode, finalRawBody)
+            if (!shouldFallback || idx == TEXT_MODEL_FALLBACK_CHAIN.lastIndex) {
+                break
+            }
         }
 
         if (finalCode !in 200..299) {
             val userError = when {
                 isQuotaOrRateLimit(finalCode, finalRawBody) ->
-                    "Kuota Gemini API penuh (Error 429: batas permintaan tercapai). Sistem sudah mencoba ulang 1x setelah 5 detik. Tunggu 30–60 detik lalu coba lagi, atau aktifkan Mode Demo."
+                    "Kuota Gemini API pada semua model (${TEXT_MODEL_FALLBACK_CHAIN.joinToString(" → ")}) penuh (Error 429: batas permintaan tercapai). Tunggu 30–60 detik lalu coba lagi, atau aktifkan Mode Demo."
                 finalCode == 401 || finalCode == 403 ->
                     "API Key Gemini tidak valid atau akses ditolak ($finalCode). Periksa API Key Anda di badge status pojok kanan atas."
-                finalCode == 404 ->
-                    "Model Gemini (gemini-2.5-flash) tidak ditemukan (404): ${finalRawBody.take(140)}"
+                isModelNotFound(finalCode, finalRawBody) ->
+                    "Model Gemini (${TEXT_MODEL_FALLBACK_CHAIN.joinToString(", ")}) tidak ditemukan (404): ${finalRawBody.take(140)}"
                 else ->
-                    "Gagal menghubungi Gemini API ($finalCode): ${finalRawBody.take(160)}"
+                    "Gagal menghubungi Gemini API ($finalCode, model: $lastTriedModel): ${finalRawBody.take(160)}"
             }
             throw IllegalStateException(userError)
         }

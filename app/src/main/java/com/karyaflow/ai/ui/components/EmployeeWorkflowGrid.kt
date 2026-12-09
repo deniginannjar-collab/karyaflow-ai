@@ -9,10 +9,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -32,7 +30,6 @@ import androidx.compose.material.icons.rounded.FactCheck
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.HeadsetMic
 import androidx.compose.material.icons.rounded.Lightbulb
-import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Person
@@ -40,8 +37,6 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SmartDisplay
 import androidx.compose.material.icons.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.Videocam
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -60,7 +55,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.karyaflow.ai.domain.model.ContentGoal
 import com.karyaflow.ai.domain.model.WorkflowStep
 import com.karyaflow.ai.ui.KaryaFlowUiState
 import com.karyaflow.ai.ui.theme.CardBorder
@@ -76,7 +70,7 @@ private enum class DivisionBadgeStatus {
     ACTIVE,
     COMPLETED,
     WAITING,
-    LOCKED
+    AVAILABLE
 }
 
 private data class EmployeeDivisionSpec(
@@ -150,7 +144,8 @@ private val EMPLOYEE_DIVISIONS = listOf(
 fun EmployeeWorkflowGrid(
     state: KaryaFlowUiState,
     onSelectWorkflowStep: (WorkflowStep) -> Unit,
-    onOpenDivisionWorkspace: (WorkflowStep) -> Unit
+    onOpenDivisionWorkspace: (WorkflowStep) -> Unit = {},
+    onOpenDivisionFolder: (Int) -> Unit = {}
 ) {
     val activeDivisionNumber = when (state.activeStep) {
         WorkflowStep.IDE -> 1
@@ -161,51 +156,9 @@ fun EmployeeWorkflowGrid(
         WorkflowStep.CEK_VIDEO, WorkflowStep.POSTING, WorkflowStep.ANALISA -> 6
     }
 
-    val activeDivision = EMPLOYEE_DIVISIONS.firstOrNull { it.number == activeDivisionNumber }
-        ?: EMPLOYEE_DIVISIONS.first()
-
-    val isDrama = state.contentGoal == ContentGoal.DRAMA_SERIES
-    val sceneTotal = if (isDrama) 6 else state.selectedSceneCount
-    val readyClips = state.downloadedClips.size
-
-    val activeDetailLabel = when (activeDivision.number) {
-        1 -> if (state.ideas.isNotEmpty()) {
-            "${state.ideas.size} Konsep Siap Diriset"
-        } else {
-            "Siapkan Niche & Konsep"
-        }
-        2 -> if (state.selectedIdea != null) {
-            "Ide Terpilih: ${state.selectedIdea.title.take(26)}"
-        } else if (state.ideas.isNotEmpty()) {
-            "${state.ideas.size} Ide Tren Siap Dipilih"
-        } else {
-            "${state.trendingTopics.size} Tren Terpantau"
-        }
-        3 -> if (state.scenes.isNotEmpty()) {
-            "${state.scenes.size} Adegan Siap Dicek"
-        } else {
-            "Susun Naskah $sceneTotal Adegan"
-        }
-        4 -> if (state.scenes.isNotEmpty()) {
-            "${state.scenes.size} Adegan Menunggu Persetujuan"
-        } else {
-            "Belum Ada Naskah Direview"
-        }
-        5 -> if (!state.finalVideoFileName.isNullOrBlank()) {
-            "Video Final Siap Diekspor"
-        } else {
-            "Render Meta AI ($readyClips/$sceneTotal Klip)"
-        }
-        else -> when {
-            state.currentProject?.isPublished == true -> "Publikasi & Analisa Aktif"
-            !state.finalVideoFileName.isNullOrBlank() -> "Video Final Siap Publikasi"
-            else -> "Ekspor & Jadwal Tayang"
-        }
-    }
-
     Column(
         modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
@@ -216,7 +169,7 @@ fun EmployeeWorkflowGrid(
                 color = CrispWhite
             )
             Text(
-                text = "Kelola tahapan video oleh tim & divisi karyawan kreatif",
+                text = "Ketuk salah satu folder divisi untuk membuka ruang kerjanya",
                 fontSize = 12.sp,
                 color = CoolGray
             )
@@ -248,76 +201,11 @@ fun EmployeeWorkflowGrid(
                             onClick = {
                                 val target = resolveTargetStepForDivision(division.number, state)
                                 onSelectWorkflowStep(target)
+                                onOpenDivisionWorkspace(target)
+                                onOpenDivisionFolder(division.number)
                             }
                         )
                     }
-                }
-            }
-        }
-
-        // Bottom active division status + primary button matching mockup
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp),
-            color = SlateNavy,
-            border = BorderStroke(1.dp, activeDivision.accent.copy(alpha = 0.35f))
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = "Sedang Aktif:",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = CrispWhite
-                    )
-                    Text(
-                        text = "${activeDivision.shortName} — $activeDetailLabel",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = CoolGray,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-
-                Button(
-                    onClick = {
-                        val target = resolveTargetStepForDivision(activeDivision.number, state)
-                        onOpenDivisionWorkspace(target)
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = 46.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = activeDivision.accent,
-                        contentColor = if (activeDivision.number == 4) ObsidianBg else CrispWhite
-                    )
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.FolderOpen,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "Buka Tugas ${activeDivision.shortName}",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
                 }
             }
         }
@@ -373,29 +261,29 @@ private fun resolveDivisionStatus(
         2 -> when {
             hasSelectedIdea -> DivisionBadgeStatus.COMPLETED to "Selesai"
             hasIdeas -> DivisionBadgeStatus.WAITING to "Menunggu"
-            else -> DivisionBadgeStatus.LOCKED to "Terkunci"
+            else -> DivisionBadgeStatus.AVAILABLE to "Siap Dibuka"
         }
         3 -> when {
             hasScript -> DivisionBadgeStatus.COMPLETED to "Selesai"
             hasSelectedIdea -> DivisionBadgeStatus.WAITING to "Menunggu"
-            else -> DivisionBadgeStatus.LOCKED to "Terkunci"
+            else -> DivisionBadgeStatus.AVAILABLE to "Siap Dibuka"
         }
         4 -> when {
             isScriptApproved -> DivisionBadgeStatus.COMPLETED to "Selesai"
             hasScript -> DivisionBadgeStatus.WAITING to "Menunggu"
-            else -> DivisionBadgeStatus.LOCKED to "Terkunci"
+            else -> DivisionBadgeStatus.AVAILABLE to "Siap Dibuka"
         }
         5 -> when {
             hasFinalVideo -> DivisionBadgeStatus.COMPLETED to "Selesai"
             isScriptApproved -> DivisionBadgeStatus.WAITING to "Menunggu"
-            else -> DivisionBadgeStatus.LOCKED to "Terkunci"
+            else -> DivisionBadgeStatus.AVAILABLE to "Siap Dibuka"
         }
         6 -> when {
             isPublished -> DivisionBadgeStatus.COMPLETED to "Selesai"
             hasFinalVideo -> DivisionBadgeStatus.WAITING to "Menunggu"
-            else -> DivisionBadgeStatus.LOCKED to "Terkunci"
+            else -> DivisionBadgeStatus.AVAILABLE to "Siap Dibuka"
         }
-        else -> DivisionBadgeStatus.LOCKED to "Terkunci"
+        else -> DivisionBadgeStatus.AVAILABLE to "Siap Dibuka"
     }
 }
 
@@ -491,19 +379,19 @@ private fun DivisionStatusPill(
         DivisionBadgeStatus.ACTIVE -> accent.copy(alpha = 0.22f)
         DivisionBadgeStatus.COMPLETED -> StudioEmerald.copy(alpha = 0.16f)
         DivisionBadgeStatus.WAITING -> StudioAmber.copy(alpha = 0.16f)
-        DivisionBadgeStatus.LOCKED -> StudioInputBg.copy(alpha = 0.9f)
+        DivisionBadgeStatus.AVAILABLE -> accent.copy(alpha = 0.10f)
     }
     val borderColor = when (status) {
         DivisionBadgeStatus.ACTIVE -> accent.copy(alpha = 0.85f)
         DivisionBadgeStatus.COMPLETED -> StudioEmerald.copy(alpha = 0.6f)
         DivisionBadgeStatus.WAITING -> StudioAmber.copy(alpha = 0.65f)
-        DivisionBadgeStatus.LOCKED -> CardBorder
+        DivisionBadgeStatus.AVAILABLE -> accent.copy(alpha = 0.35f)
     }
     val textColor = when (status) {
         DivisionBadgeStatus.ACTIVE -> CrispWhite
         DivisionBadgeStatus.COMPLETED -> Color(0xFF6EE7B7)
         DivisionBadgeStatus.WAITING -> Color(0xFFFCD34D)
-        DivisionBadgeStatus.LOCKED -> CoolGray
+        DivisionBadgeStatus.AVAILABLE -> CrispWhite.copy(alpha = 0.88f)
     }
 
     Surface(
@@ -539,12 +427,12 @@ private fun DivisionStatusPill(
                             .background(StudioAmber, CircleShape)
                     )
                 }
-                DivisionBadgeStatus.LOCKED -> {
+                DivisionBadgeStatus.AVAILABLE -> {
                     Icon(
-                        imageVector = Icons.Rounded.Lock,
+                        imageVector = Icons.Rounded.FolderOpen,
                         contentDescription = null,
-                        tint = CoolGray,
-                        modifier = Modifier.size(10.dp)
+                        tint = textColor,
+                        modifier = Modifier.size(11.dp)
                     )
                 }
             }

@@ -3,7 +3,7 @@ package com.karyaflow.ai.ui
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.webkit.ValueCallback
-import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -30,12 +30,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
@@ -45,7 +45,6 @@ import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Public
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.ShoppingBag
 import androidx.compose.material.icons.rounded.StayCurrentLandscape
 import androidx.compose.material.icons.rounded.StayCurrentPortrait
@@ -72,10 +71,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -85,8 +82,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -108,7 +103,11 @@ import com.karyaflow.ai.domain.model.StoryGenre
 import com.karyaflow.ai.domain.model.VideoIdea
 import com.karyaflow.ai.domain.model.WorkflowStep
 import com.karyaflow.ai.ui.components.EmployeeWorkflowGrid
-import com.karyaflow.ai.ui.components.WorkspaceBottomPanel
+import com.karyaflow.ai.ui.components.FinalExportFolderSection
+import com.karyaflow.ai.ui.components.ProductionWorkspaceSection
+import com.karyaflow.ai.ui.components.ScriptCheckWorkspaceSection
+import com.karyaflow.ai.ui.components.ScriptWriterFolderSection
+import com.karyaflow.ai.ui.components.TrendAnalysisFolderSection
 import com.karyaflow.ai.ui.theme.CardBorder
 import com.karyaflow.ai.ui.theme.CoolGray
 import com.karyaflow.ai.ui.theme.CrispWhite
@@ -122,7 +121,6 @@ import com.karyaflow.ai.ui.theme.StudioEmerald
 import com.karyaflow.ai.ui.theme.StudioInputBg
 import com.karyaflow.ai.ui.theme.StudioRed
 import com.karyaflow.ai.ui.theme.studioTextFieldColors
-import kotlinx.coroutines.launch
 
 @Composable
 fun KaryaFlowDashboardScreen(
@@ -193,247 +191,364 @@ fun KaryaFlowDashboardScreen(
     onProceedToAnalytics: () -> Unit,
     onSaveAnalytics: (Long, Long, String) -> Unit
 ) {
+    var activeFolderIndex by remember { mutableStateOf<Int?>(null) }
+    var lastKnownStep by remember { mutableStateOf(state.activeStep) }
     var isStudioConfigExpanded by remember { mutableStateOf(true) }
-    val mainScrollState = rememberScrollState()
-    val dashboardScope = rememberCoroutineScope()
-    var setupSectionTopY by remember { mutableIntStateOf(0) }
-    var workspaceSectionTopY by remember { mutableIntStateOf(0) }
+    val gridScrollState = rememberScrollState()
+    val folderScrollState = rememberScrollState()
+
+    BackHandler(enabled = activeFolderIndex != null) {
+        activeFolderIndex = null
+    }
 
     LaunchedEffect(state.activeStep) {
-        isStudioConfigExpanded = state.activeStep == WorkflowStep.IDE
+        if (state.activeStep != lastKnownStep) {
+            lastKnownStep = state.activeStep
+            if (activeFolderIndex != null) {
+                activeFolderIndex = when (state.activeStep) {
+                    WorkflowStep.IDE -> 1
+                    WorkflowStep.PILIH_IDE -> 2
+                    WorkflowStep.NASKAH -> 3
+                    WorkflowStep.CEK_NASKAH -> 4
+                    WorkflowStep.PRODUKSI -> 5
+                    WorkflowStep.CEK_VIDEO, WorkflowStep.POSTING, WorkflowStep.ANALISA -> 6
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(activeFolderIndex) {
+        if (activeFolderIndex != null) {
+            isStudioConfigExpanded = true
+            folderScrollState.scrollTo(0)
+        }
     }
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         containerColor = ObsidianBg,
         topBar = {
-            StudioTopAppBar(
-                state = state,
-                onBadgeClick = onOpenApiKeyDialog
-            )
-        },
-        bottomBar = {
-            StickyBottomActionBar(
-                state = state,
-                onStartDailyCycle = onStartDailyCycle,
-                onGenerateDramaEpisode = onGenerateDramaEpisode,
-                onSelectIdea = onSelectIdea,
-                onSelectWorkflowStep = onSelectWorkflowStep,
-                onRegenerateScript = onRegenerateScript,
-                onRegenerateScriptLive = onRegenerateScriptLive,
-                onApproveScript = onApproveScript,
-                onToggleFullScreenMetaAi = onToggleFullScreenMetaAi,
-                onMergeFinal30sVideo = onMergeFinal30sVideo,
-                onProceedToVideoCheck = onProceedToVideoCheck,
-                onRepeatProduction = onRepeatProduction,
-                onApproveVideo = onApproveVideo,
-                onProceedToAnalytics = onProceedToAnalytics
-            )
+            Column(modifier = Modifier.fillMaxWidth()) {
+                StudioTopAppBar(
+                    state = state,
+                    onBadgeClick = onOpenApiKeyDialog
+                )
+                activeFolderIndex?.let { folderIdx ->
+                    FolderBackNavigationBar(
+                        folderIndex = folderIdx,
+                        onBackClick = { activeFolderIndex = null }
+                    )
+                }
+            }
         }
     ) { innerPadding ->
+        val activeScroll = if (activeFolderIndex == null) gridScrollState else folderScrollState
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .verticalScroll(mainScrollState)
+                .verticalScroll(activeScroll)
+                .navigationBarsPadding()
                 .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            EmployeeWorkflowGrid(
-                state = state,
-                onSelectWorkflowStep = onSelectWorkflowStep,
-                onOpenDivisionWorkspace = { targetStep ->
-                    onSelectWorkflowStep(targetStep)
-                    if (targetStep == WorkflowStep.IDE) {
-                        isStudioConfigExpanded = true
-                        dashboardScope.launch {
-                            mainScrollState.animateScrollTo(setupSectionTopY)
-                        }
-                    } else {
-                        dashboardScope.launch {
-                            mainScrollState.animateScrollTo(workspaceSectionTopY)
-                        }
+            if (activeFolderIndex == null) {
+                EmployeeWorkflowGrid(
+                    state = state,
+                    onSelectWorkflowStep = onSelectWorkflowStep,
+                    onOpenDivisionWorkspace = { targetStep ->
+                        onSelectWorkflowStep(targetStep)
+                    },
+                    onOpenDivisionFolder = { folderNumber ->
+                        activeFolderIndex = folderNumber
                     }
-                }
-            )
-
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .onGloballyPositioned { coords ->
-                        setupSectionTopY = coords.positionInParent().y.toInt()
-                    }
-            ) {
-                StudioSetupCard(
-                state = state,
-                expanded = isStudioConfigExpanded,
-                onToggleExpanded = { isStudioConfigExpanded = !isStudioConfigExpanded },
-                onSelectAspectRatio = onSelectAspectRatio,
-                onSelectGenre = onSelectGenre,
-                onUpdateDramaCastAndLocation = onUpdateDramaCastAndLocation,
-                onToggleIncludeBackgroundExtras = onToggleIncludeBackgroundExtras,
-                onGenerateDramaEpisode = onGenerateDramaEpisode,
-                onSelectAudienceTarget = onSelectAudienceTarget,
-                onSelectSceneCount = onSelectSceneCount,
-                onSelectVoiceOption = onSelectVoiceOption,
-                onSelectContentGoal = onSelectContentGoal,
-                onUpdateSalesProductName = onUpdateSalesProductName,
-                onUpdateSalesBenefitPromo = onUpdateSalesBenefitPromo,
-                onUpdateSalesTargetProblem = onUpdateSalesTargetProblem,
-                onSelectNichePreset = onSelectNichePreset,
-                onUpdateCustomNiche = onUpdateCustomNiche,
-                onToggleDemoMode = onToggleDemoMode,
-                onToggleAutoSelectBestIdea = onToggleAutoSelectBestIdea,
-                onUpdateWebhookUrl = onUpdateWebhookUrl,
-                onPickModelPhoto = onPickModelPhoto,
-                onClearModelPhoto = onClearModelPhoto,
-                onPickProductPhotos = onPickProductPhotos,
-                onRemoveProductPhoto = onRemoveProductPhoto,
-                onClearAllProductPhotos = onClearAllProductPhotos
-            )
-            }
-
-            state.errorMessage?.let { error ->
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
-                    color = StudioRed.copy(alpha = 0.14f),
-                    border = BorderStroke(1.dp, StudioRed.copy(alpha = 0.55f))
-                ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                )
+            } else {
+                state.errorMessage?.let { error ->
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        color = StudioRed.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, StudioRed.copy(alpha = 0.55f))
                     ) {
-                        Text(
-                            text = error,
-                            fontSize = 12.sp,
-                            lineHeight = 17.sp,
-                            color = Color(0xFFFCA5A5),
-                            fontWeight = FontWeight.Medium
-                        )
-                        if (error.contains("GEMINI_API_KEY", ignoreCase = true) ||
-                            error.contains("API Key", ignoreCase = true)
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            OutlinedButton(
-                                onClick = onOpenApiKeyDialog,
-                                modifier = Modifier.defaultMinSize(minHeight = 40.dp),
-                                shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(1.dp, CyanGlow)
+                            Text(
+                                text = error,
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp,
+                                color = Color(0xFFFCA5A5),
+                                fontWeight = FontWeight.Medium
+                            )
+                            if (error.contains("GEMINI_API_KEY", ignoreCase = true) ||
+                                error.contains("API Key", ignoreCase = true)
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Key,
-                                    contentDescription = null,
-                                    tint = CyanGlow,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = "Masukkan Gemini API Key",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = CyanGlow
-                                )
+                                OutlinedButton(
+                                    onClick = onOpenApiKeyDialog,
+                                    modifier = Modifier.defaultMinSize(minHeight = 40.dp),
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, CyanGlow)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Key,
+                                        contentDescription = null,
+                                        tint = CyanGlow,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Masukkan Gemini API Key",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = CyanGlow
+                                    )
+                                }
                             }
                         }
                     }
                 }
-            }
 
-            state.statusBanner?.let { banner ->
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
-                    color = ElevatedIndigo,
-                    border = BorderStroke(1.dp, ElectricIndigo.copy(alpha = 0.65f))
-                ) {
-                    Text(
-                        text = banner,
-                        modifier = Modifier.padding(12.dp),
-                        fontSize = 12.sp,
-                        lineHeight = 17.sp,
-                        color = CrispWhite,
-                        fontWeight = FontWeight.Medium
-                    )
+                state.statusBanner?.let { banner ->
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        color = ElevatedIndigo,
+                        border = BorderStroke(1.dp, ElectricIndigo.copy(alpha = 0.65f))
+                    ) {
+                        Text(
+                            text = banner,
+                            modifier = Modifier.padding(12.dp),
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp,
+                            color = CrispWhite,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
                 }
-            }
 
-            if (state.isLoading) {
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
-                    color = SlateNavy,
-                    border = BorderStroke(1.dp, ElectricIndigo.copy(alpha = 0.6f))
-                ) {
-                    Row(
+                if (state.isLoading) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        color = SlateNavy,
+                        border = BorderStroke(1.dp, ElectricIndigo.copy(alpha = 0.6f))
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.5.dp,
+                                color = CyanGlow
+                            )
+                            Text(
+                                text = state.loadingMessage.ifBlank { "Memproses studio..." },
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = CrispWhite
+                            )
+                        }
+                    }
+                }
+
+                when (activeFolderIndex) {
+                    1 -> {
+                        val isDramaMode = state.selectedMode.contains("Drama", ignoreCase = true) ||
+                            state.contentGoal == ContentGoal.DRAMA_SERIES
+                        StudioSetupCard(
+                            state = state,
+                            expanded = isStudioConfigExpanded,
+                            onToggleExpanded = { isStudioConfigExpanded = !isStudioConfigExpanded },
+                            onSelectAspectRatio = onSelectAspectRatio,
+                            onSelectGenre = onSelectGenre,
+                            onUpdateDramaCastAndLocation = onUpdateDramaCastAndLocation,
+                            onToggleIncludeBackgroundExtras = onToggleIncludeBackgroundExtras,
+                            onGenerateDramaEpisode = onGenerateDramaEpisode,
+                            onSelectAudienceTarget = onSelectAudienceTarget,
+                            onSelectSceneCount = onSelectSceneCount,
+                            onSelectVoiceOption = onSelectVoiceOption,
+                            onSelectContentGoal = onSelectContentGoal,
+                            onUpdateSalesProductName = onUpdateSalesProductName,
+                            onUpdateSalesBenefitPromo = onUpdateSalesBenefitPromo,
+                            onUpdateSalesTargetProblem = onUpdateSalesTargetProblem,
+                            onSelectNichePreset = onSelectNichePreset,
+                            onUpdateCustomNiche = onUpdateCustomNiche,
+                            onToggleDemoMode = onToggleDemoMode,
+                            onOpenApiKeyDialog = onOpenApiKeyDialog,
+                            onToggleAutoSelectBestIdea = onToggleAutoSelectBestIdea,
+                            onUpdateWebhookUrl = onUpdateWebhookUrl,
+                            onPickModelPhoto = onPickModelPhoto,
+                            onClearModelPhoto = onClearModelPhoto,
+                            onPickProductPhotos = onPickProductPhotos,
+                            onRemoveProductPhoto = onRemoveProductPhoto,
+                            onClearAllProductPhotos = onClearAllProductPhotos
+                        )
+
+                    Button(
+                        onClick = {
+                            if (isDramaMode) onGenerateDramaEpisode(false) else onStartDailyCycle()
+                        },
+                        enabled = !state.isLoading,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(20.dp),
-                            strokeWidth = 2.5.dp,
-                            color = CyanGlow
+                            .defaultMinSize(minHeight = 48.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = ElectricIndigo,
+                            contentColor = CrispWhite
                         )
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PlayArrow,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = state.loadingMessage.ifBlank { "Memproses studio..." },
+                            text = if (isDramaMode) {
+                                "Generate Konsep & Episode ${state.dramaSeriesProfile.episodeNumber} (60s)"
+                            } else {
+                                "Generate Ide & Konsep Cerita"
+                            },
                             fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = CrispWhite
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
+                    if (state.ideas.isNotEmpty()) {
+                        OutlinedButton(
+                            onClick = {
+                                onSelectWorkflowStep(WorkflowStep.PILIH_IDE)
+                                activeFolderIndex = 2
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 44.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, CyanGlow)
+                        ) {
+                            Text(
+                                text = "Buka Hasil (${state.ideas.size} Ide) di Folder 02 — Tren",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = CyanGlow
+                            )
+                        }
+                    }
+                }
+
+                2 -> {
+                    DivisionWorkspaceContainer {
+                        TrendAnalysisFolderSection(
+                            state = state,
+                            onToggleTrendsFilterByNiche = onToggleTrendsFilterByNiche,
+                            onRefreshTrendingTopics = onRefreshTrendingTopics,
+                            onStartCycle = onStartDailyCycle,
+                            onGenerateDramaEpisode = onGenerateDramaEpisode,
+                            onSelectIdea = onSelectIdea,
+                            onCopyPromptText = onCopyPromptText
                         )
                     }
                 }
-            }
 
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .onGloballyPositioned { coords ->
-                        workspaceSectionTopY = coords.positionInParent().y.toInt()
+                3 -> {
+                    DivisionWorkspaceContainer {
+                        ScriptWriterFolderSection(
+                            state = state,
+                            onSelectIdea = onSelectIdea,
+                            onGenerateDramaEpisode = onGenerateDramaEpisode,
+                            onCopyPromptText = onCopyPromptText,
+                            onOpenConceptFolder = {
+                                onSelectWorkflowStep(WorkflowStep.IDE)
+                                activeFolderIndex = 1
+                            },
+                            onOpenReviewFolder = {
+                                onSelectWorkflowStep(WorkflowStep.CEK_NASKAH)
+                                activeFolderIndex = 4
+                            }
+                        )
                     }
-            ) {
-                WorkspaceBottomPanel(
-                    state = state,
-                    isSpeakingVo = isSpeakingVo,
-                    onGenerateDramaEpisode = onGenerateDramaEpisode,
-                    onToggleTrendsFilterByNiche = onToggleTrendsFilterByNiche,
-                    onRefreshTrendingTopics = onRefreshTrendingTopics,
-                    onStartCycle = onStartDailyCycle,
-                    onSelectIdea = onSelectIdea,
-                    onUpdateScriptScene = onUpdateScriptScene,
-                    onUpdateDramaScriptScene = onUpdateDramaScriptScene,
-                    onApproveScript = onApproveScript,
-                    onRegenerateScript = onRegenerateScript,
-                    onRegenerateScriptLive = onRegenerateScriptLive,
-                    onCopyPromptText = onCopyPromptText,
-                    onSpeakVo = onSpeakVo,
-                    onStopVo = onStopVo,
-                    onShareSrt = onShareSrt,
-                    onToggleFullScreenMetaAi = onToggleFullScreenMetaAi,
-                    onConsumeAutoStartProduction = onConsumeAutoStartProduction,
-                    onToggleAutoPrompt = onToggleAutoPrompt,
-                    onSaveMetaAiLoginCredentials = onSaveMetaAiLoginCredentials,
-                    onClearMetaAiLoginCredentials = onClearMetaAiLoginCredentials,
-                    onResetProduction = onResetProduction,
-                    onVideoReadyFromWebView = onVideoReadyFromWebView,
-                    onOpenManualWebViewFilePicker = onOpenManualWebViewFilePicker,
-                    onToggleAutoDriveBackup = onToggleAutoDriveBackup,
-                    onPickDriveFolder = onPickDriveFolder,
-                    onToggleBurnSubtitleOverlay = onToggleBurnSubtitleOverlay,
-                    onMergeFinal30sVideo = onMergeFinal30sVideo,
-                    onProceedToVideoCheck = onProceedToVideoCheck,
-                    onRefreshLocalClips = onRefreshLocalClips,
-                    onApproveVideo = onApproveVideo,
-                    onRepeatProduction = onRepeatProduction,
-                    onToggleScheduleAutoUpload = onToggleScheduleAutoUpload,
-                    onOpenExactAlarmSettings = onOpenExactAlarmSettings,
-                    onCopyBestCaption = onCopyBestCaption,
-                    onTriggerSlotNow = onTriggerSlotNow,
-                    onShareToPlatform = onShareToPlatform,
-                    onProceedToAnalytics = onProceedToAnalytics,
-                    onSaveAnalytics = onSaveAnalytics
-                )
+                }
+
+                4 -> {
+                    DivisionWorkspaceContainer {
+                        ScriptCheckWorkspaceSection(
+                            state = state,
+                            onUpdateScriptScene = onUpdateScriptScene,
+                            onUpdateDramaScriptScene = onUpdateDramaScriptScene,
+                            onApproveScript = onApproveScript,
+                            onRegenerateScript = onRegenerateScript,
+                            onRegenerateScriptLive = onRegenerateScriptLive,
+                            onGenerateDramaEpisode = onGenerateDramaEpisode
+                        )
+                    }
+                }
+
+                5 -> {
+                    DivisionWorkspaceContainer {
+                        ProductionWorkspaceSection(
+                            state = state,
+                            isSpeakingVo = isSpeakingVo,
+                            onCopyPromptText = onCopyPromptText,
+                            onSpeakVo = onSpeakVo,
+                            onStopVo = onStopVo,
+                            onShareSrt = onShareSrt,
+                            onToggleFullScreenMetaAi = onToggleFullScreenMetaAi,
+                            onConsumeAutoStartProduction = onConsumeAutoStartProduction,
+                            onToggleAutoPrompt = onToggleAutoPrompt,
+                            onSaveMetaAiLoginCredentials = onSaveMetaAiLoginCredentials,
+                            onClearMetaAiLoginCredentials = onClearMetaAiLoginCredentials,
+                            onResetProduction = onResetProduction,
+                            onVideoReadyFromWebView = onVideoReadyFromWebView,
+                            onOpenManualWebViewFilePicker = onOpenManualWebViewFilePicker,
+                            onToggleAutoDriveBackup = onToggleAutoDriveBackup,
+                            onPickDriveFolder = onPickDriveFolder,
+                            onToggleBurnSubtitleOverlay = onToggleBurnSubtitleOverlay,
+                            onMergeFinal30sVideo = onMergeFinal30sVideo,
+                            onProceedToVideoCheck = {
+                                onProceedToVideoCheck()
+                                activeFolderIndex = 6
+                            }
+                        )
+                    }
+                }
+
+                    6 -> {
+                        DivisionWorkspaceContainer {
+                            FinalExportFolderSection(
+                                state = state,
+                                onRefreshLocalClips = onRefreshLocalClips,
+                                onToggleBurnSubtitleOverlay = onToggleBurnSubtitleOverlay,
+                                onMergeFinal30sVideo = onMergeFinal30sVideo,
+                                onApproveVideo = onApproveVideo,
+                                onRepeatProduction = {
+                                    onRepeatProduction()
+                                    activeFolderIndex = 5
+                                },
+                                onToggleScheduleAutoUpload = onToggleScheduleAutoUpload,
+                                onOpenExactAlarmSettings = onOpenExactAlarmSettings,
+                                onCopyBestCaption = onCopyBestCaption,
+                                onTriggerSlotNow = onTriggerSlotNow,
+                                onShareToPlatform = onShareToPlatform,
+                                onProceedToAnalytics = onProceedToAnalytics,
+                                onSaveAnalytics = onSaveAnalytics,
+                                onStartNextCycle = {
+                                    onStartDailyCycle()
+                                    activeFolderIndex = 1
+                                },
+                                onGenerateDramaEpisode = onGenerateDramaEpisode,
+                                onResetProduction = onResetProduction,
+                                onBackToGrid = { activeFolderIndex = null }
+                            )
+                        }
+                    }
+                }
             }
 
             Spacer(modifier = Modifier.height(8.dp))
@@ -726,6 +841,7 @@ private fun StudioSetupCard(
     onSelectNichePreset: (NichePreset) -> Unit,
     onUpdateCustomNiche: (String) -> Unit,
     onToggleDemoMode: (Boolean) -> Unit,
+    onOpenApiKeyDialog: () -> Unit,
     onToggleAutoSelectBestIdea: (Boolean) -> Unit,
     onUpdateWebhookUrl: (String) -> Unit,
     onPickModelPhoto: () -> Unit,
@@ -1549,6 +1665,33 @@ private fun StudioSetupCard(
                                 )
                             }
 
+                            OutlinedButton(
+                                onClick = onOpenApiKeyDialog,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 42.dp),
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, CyanGlow.copy(alpha = 0.6f))
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Key,
+                                    contentDescription = null,
+                                    tint = CyanGlow,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (state.hasApiKey) {
+                                        "Pengaturan Gemini API Key (Live AI Aktif)"
+                                    } else {
+                                        "Atur Gemini API Key (Live AI)"
+                                    },
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = CyanGlow
+                                )
+                            }
+
                             OutlinedTextField(
                                 value = state.webhookUrl,
                                 onValueChange = onUpdateWebhookUrl,
@@ -1568,347 +1711,132 @@ private fun StudioSetupCard(
 }
 
 @Composable
-private fun StickyBottomActionBar(
-    state: KaryaFlowUiState,
-    onStartDailyCycle: () -> Unit,
-    onGenerateDramaEpisode: (Boolean) -> Unit,
-    onSelectIdea: (VideoIdea) -> Unit,
-    onSelectWorkflowStep: (WorkflowStep) -> Unit,
-    onRegenerateScript: (String) -> Unit,
-    onRegenerateScriptLive: suspend (String) -> Result<Unit>,
-    onApproveScript: () -> Unit,
-    onToggleFullScreenMetaAi: (Boolean) -> Unit,
-    onMergeFinal30sVideo: () -> Unit,
-    onProceedToVideoCheck: () -> Unit,
-    onRepeatProduction: () -> Unit,
-    onApproveVideo: () -> Unit,
-    onProceedToAnalytics: () -> Unit
+private fun FolderBackNavigationBar(
+    folderIndex: Int,
+    onBackClick: () -> Unit
 ) {
-    val context = LocalContext.current
-    val coroutineScope = rememberCoroutineScope()
-    var isRevising by remember { mutableStateOf(false) }
-    val isDrama = state.contentGoal == ContentGoal.DRAMA_SERIES
-    val scCount = state.scenes.size.takeIf { it > 0 } ?: if (isDrama) 6 else state.selectedSceneCount
-    val perSceneSec = if (isDrama) 10 else 5
-    val totalSeconds = scCount * perSceneSec
-    val readyClipCount = remember(state.downloadedClips, state.scannedLocalClips, scCount) {
-        (state.downloadedClips + state.scannedLocalClips)
-            .filter { it.sceneIndex in 1..scCount }
-            .distinctBy { it.sceneIndex }
-            .size
+    val folderNumber: String
+    val folderTitle: String
+    val folderSubtitle: String
+    val accent: Color
+    when (folderIndex) {
+        1 -> {
+            folderNumber = "01"
+            folderTitle = "KARYAWAN KONSEP"
+            folderSubtitle = "Divisi Ide & Riset Kreatif"
+            accent = CyanGlow
+        }
+        2 -> {
+            folderNumber = "02"
+            folderTitle = "KARYAWAN TREN"
+            folderSubtitle = "Divisi Riset & Analisis Tren"
+            accent = StudioEmerald
+        }
+        3 -> {
+            folderNumber = "03"
+            folderTitle = "KARYAWAN NASKAH"
+            folderSubtitle = "Divisi Penulis Skenario"
+            accent = Color(0xFFA855F7)
+        }
+        4 -> {
+            folderNumber = "04"
+            folderTitle = "KARYAWAN REVIEW"
+            folderSubtitle = "Divisi Kalibrasi & Kurasi"
+            accent = StudioAmber
+        }
+        5 -> {
+            folderNumber = "05"
+            folderTitle = "KARYAWAN PRODUKSI"
+            folderSubtitle = "Divisi Render & Voice-Over"
+            accent = ElectricIndigo
+        }
+        else -> {
+            folderNumber = "06"
+            folderTitle = "KARYAWAN FINAL"
+            folderSubtitle = "Divisi Ekspor & Publikasi"
+            accent = StudioRed
+        }
     }
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
         color = SlateNavy,
-        border = BorderStroke(1.dp, CardBorder)
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.45f))
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            when (state.activeStep) {
-                WorkflowStep.IDE, WorkflowStep.PILIH_IDE -> {
-                    val hasIdeas = state.ideas.isNotEmpty()
-                    if (hasIdeas && state.activeStep == WorkflowStep.PILIH_IDE) {
-                        OutlinedButton(
-                            onClick = onStartDailyCycle,
-                            enabled = !state.isLoading,
-                            modifier = Modifier
-                                .weight(1f)
-                                .defaultMinSize(minHeight = 48.dp),
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.dp, CardBorder)
-                        ) {
-                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp), tint = CoolGray)
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Riset Ulang", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = CrispWhite, maxLines = 1)
-                        }
-                        val nextIdea = state.selectedIdea ?: state.ideas.firstOrNull()
-                        Button(
-                            onClick = { nextIdea?.let(onSelectIdea) },
-                            enabled = !state.isLoading && nextIdea != null,
-                            modifier = Modifier
-                                .weight(1.3f)
-                                .defaultMinSize(minHeight = 48.dp),
-                            shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = ElectricIndigo, contentColor = CrispWhite)
-                        ) {
-                            Text("Susun Naskah", fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                        }
-                    } else {
-                        Button(
-                            onClick = {
-                                if (isDrama) onGenerateDramaEpisode(false) else onStartDailyCycle()
-                            },
-                            enabled = !state.isLoading,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minHeight = 48.dp),
-                            shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = ElectricIndigo, contentColor = CrispWhite)
-                        ) {
-                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = if (isDrama) {
-                                    "Buat Episode ${state.dramaSeriesProfile.episodeNumber} (60s)"
-                                } else {
-                                    "Mulai Produksi Konsep"
-                                },
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1
-                            )
-                        }
-                    }
-                }
-
-                WorkflowStep.NASKAH, WorkflowStep.CEK_NASKAH -> {
-                    if (state.script == null) {
-                        Button(
-                            onClick = { onSelectWorkflowStep(WorkflowStep.PILIH_IDE) },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minHeight = 48.dp),
-                            shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = ElectricIndigo, contentColor = CrispWhite)
-                        ) {
-                            Text("Pilih Konsep di Langkah 2", fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                        }
-                    } else {
-                        OutlinedButton(
-                            onClick = {
-                                if (!isRevising && !state.isLoading) {
-                                    coroutineScope.launch {
-                                        isRevising = true
-                                        try {
-                                            val res = onRegenerateScriptLive("")
-                                            res.onFailure { err ->
-                                                Toast.makeText(
-                                                    context,
-                                                    err.message ?: "Gagal menghubungi Gemini AI.",
-                                                    Toast.LENGTH_LONG
-                                                ).show()
-                                            }
-                                        } finally {
-                                            isRevising = false
-                                        }
-                                    }
-                                }
-                            },
-                            enabled = !state.isLoading && !isRevising,
-                            modifier = Modifier
-                                .weight(1f)
-                                .defaultMinSize(minHeight = 48.dp),
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.dp, CardBorder)
-                        ) {
-                            if (isRevising || state.isLoading) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
-                                    strokeWidth = 2.dp,
-                                    color = CyanGlow
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Revisi...", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = CyanGlow, maxLines = 1)
-                            } else {
-                                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp), tint = CoolGray)
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Revisi AI", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = CrispWhite, maxLines = 1)
-                            }
-                        }
-                        Button(
-                            onClick = onApproveScript,
-                            enabled = !state.isLoading && !isRevising,
-                            modifier = Modifier
-                                .weight(1.4f)
-                                .defaultMinSize(minHeight = 48.dp),
-                            shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = ElectricIndigo, contentColor = CrispWhite)
-                        ) {
-                            Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Setujui & Render", fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                        }
-                    }
-                }
-
-                WorkflowStep.PRODUKSI -> {
-                    if (state.scenes.isEmpty()) {
-                        Button(
-                            onClick = { onSelectWorkflowStep(WorkflowStep.CEK_NASKAH) },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minHeight = 48.dp),
-                            shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = ElectricIndigo, contentColor = CrispWhite)
-                        ) {
-                            Text("Review Naskah Terlebih Dahulu", fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                        }
-                    } else {
-                        OutlinedButton(
-                            onClick = onProceedToVideoCheck,
-                            modifier = Modifier
-                                .weight(1f)
-                                .defaultMinSize(minHeight = 48.dp),
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.dp, CardBorder)
-                        ) {
-                            Text("Pratinjau", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = CrispWhite, maxLines = 1)
-                        }
-                        when {
-                            !state.finalVideoFileName.isNullOrBlank() -> {
-                                Button(
-                                    onClick = onProceedToVideoCheck,
-                                    modifier = Modifier
-                                        .weight(1.5f)
-                                        .defaultMinSize(minHeight = 48.dp),
-                                    shape = RoundedCornerShape(14.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = StudioEmerald, contentColor = ObsidianBg)
-                                ) {
-                                    Text("Tinjau Video Final", fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
-                                }
-                            }
-                            readyClipCount >= scCount -> {
-                                Button(
-                                    onClick = onMergeFinal30sVideo,
-                                    enabled = !state.isMergingVideo && !state.isLoading,
-                                    modifier = Modifier
-                                        .weight(1.5f)
-                                        .defaultMinSize(minHeight = 48.dp),
-                                    shape = RoundedCornerShape(14.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = ElectricIndigo, contentColor = CrispWhite)
-                                ) {
-                                    Text(
-                                        text = if (state.isMergingVideo) "Menggabungkan..." else "Ekspor Video (${totalSeconds}s)",
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1
-                                    )
-                                }
-                            }
-                            else -> {
-                                Button(
-                                    onClick = { onToggleFullScreenMetaAi(true) },
-                                    modifier = Modifier
-                                        .weight(1.5f)
-                                        .defaultMinSize(minHeight = 48.dp),
-                                    shape = RoundedCornerShape(14.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = ElectricIndigo, contentColor = CrispWhite)
-                                ) {
-                                    Text("Studio Meta AI ($readyClipCount/$scCount)", fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                                }
-                            }
-                        }
-                    }
-                }
-
-                WorkflowStep.CEK_VIDEO -> {
-                    OutlinedButton(
-                        onClick = onRepeatProduction,
-                        modifier = Modifier
-                            .weight(1f)
-                            .defaultMinSize(minHeight = 48.dp),
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, CardBorder)
-                    ) {
-                        Text("Produksi Ulang", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = CrispWhite, maxLines = 1)
-                    }
-                    Button(
-                        onClick = onApproveVideo,
-                        modifier = Modifier
-                            .weight(1.4f)
-                            .defaultMinSize(minHeight = 48.dp),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = ElectricIndigo, contentColor = CrispWhite)
-                    ) {
-                        Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Siap Publikasi", fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                    }
-                }
-
-                WorkflowStep.POSTING -> {
-                    if (isDrama) {
-                        OutlinedButton(
-                            onClick = onProceedToAnalytics,
-                            modifier = Modifier
-                                .weight(1f)
-                                .defaultMinSize(minHeight = 48.dp),
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.dp, CardBorder)
-                        ) {
-                            Text("Analisa", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = CrispWhite, maxLines = 1)
-                        }
-                        Button(
-                            onClick = { onGenerateDramaEpisode(true) },
-                            enabled = !state.isLoading,
-                            modifier = Modifier
-                                .weight(1.4f)
-                                .defaultMinSize(minHeight = 48.dp),
-                            shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = ElectricIndigo, contentColor = CrispWhite)
-                        ) {
-                            Text("Lanjut Episode ${state.dramaSeriesProfile.episodeNumber + 1}", fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                        }
-                    } else {
-                        Button(
-                            onClick = onProceedToAnalytics,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minHeight = 48.dp),
-                            shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = ElectricIndigo, contentColor = CrispWhite)
-                        ) {
-                            Text("Catat Analisa Performa", fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                        }
-                    }
-                }
-
-                WorkflowStep.ANALISA -> {
-                    if (isDrama) {
-                        OutlinedButton(
-                            onClick = onStartDailyCycle,
-                            enabled = !state.isLoading,
-                            modifier = Modifier
-                                .weight(1f)
-                                .defaultMinSize(minHeight = 48.dp),
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.dp, CardBorder)
-                        ) {
-                            Text("Konsep Baru", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = CrispWhite, maxLines = 1)
-                        }
-                        Button(
-                            onClick = { onGenerateDramaEpisode(true) },
-                            enabled = !state.isLoading,
-                            modifier = Modifier
-                                .weight(1.4f)
-                                .defaultMinSize(minHeight = 48.dp),
-                            shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = ElectricIndigo, contentColor = CrispWhite)
-                        ) {
-                            Text("Lanjut Episode ${state.dramaSeriesProfile.episodeNumber + 1}", fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                        }
-                    } else {
-                        Button(
-                            onClick = onStartDailyCycle,
-                            enabled = !state.isLoading,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minHeight = 48.dp),
-                            shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = ElectricIndigo, contentColor = CrispWhite)
-                        ) {
-                            Text("Mulai Produksi Baru", fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                        }
-                    }
+            Surface(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(onClick = onBackClick),
+                shape = RoundedCornerShape(10.dp),
+                color = ElevatedIndigo,
+                border = BorderStroke(1.dp, CyanGlow.copy(alpha = 0.55f))
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "Kembali",
+                        tint = CyanGlow,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "Kembali",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = CyanGlow,
+                        maxLines = 1
+                    )
                 }
             }
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "$folderNumber. $folderTitle",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = CrispWhite,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = folderSubtitle,
+                    fontSize = 10.sp,
+                    color = CoolGray,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DivisionWorkspaceContainer(
+    content: @Composable () -> Unit
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        color = SlateNavy,
+        border = BorderStroke(1.dp, CardBorder)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            content()
         }
     }
 }

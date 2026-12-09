@@ -830,7 +830,7 @@ class KaryaFlowViewModel(
                             localControlState.update {
                                 it.copy(
                                     isLoading = true,
-                                    loadingMessage = "Tahap 3/3 (Naskah): Menyusun naskah ${localControlState.value.selectedSceneCount} Scene dengan gemini-2.5-flash..."
+                                    loadingMessage = "Tahap 3/3 (Naskah): Menyusun naskah ${localControlState.value.selectedSceneCount} Scene dengan gemini-3.5-flash-lite..."
                                 )
                             }
                             val scriptResult = repository.selectIdeaAndDraftScript(
@@ -941,7 +941,7 @@ class KaryaFlowViewModel(
                 localControlState.update {
                     it.copy(
                         isLoading = true,
-                        loadingMessage = "Menulis naskah ${scCount * 5} detik ($scCount Scene × 5 detik) dengan gemini-2.5-flash..."
+                        loadingMessage = "Menulis naskah ${scCount * 5} detik ($scCount Scene × 5 detik) dengan gemini-3.5-flash-lite..."
                     )
                 }
                 val result = repository.selectIdeaAndDraftScript(

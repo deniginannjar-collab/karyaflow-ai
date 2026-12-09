@@ -29,15 +29,20 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Alarm
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Send
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.TrendingUp
@@ -588,7 +593,7 @@ private fun IdeasWorkspaceSection(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ScriptCheckWorkspaceSection(
+fun ScriptCheckWorkspaceSection(
     state: KaryaFlowUiState,
     onUpdateScriptScene: (Int, String, String) -> Unit,
     onUpdateDramaScriptScene: (Int, String, String, Boolean, String) -> Unit,
@@ -1195,21 +1200,21 @@ private fun ScriptCheckWorkspaceSection(
             } else {
                 Icon(Icons.Rounded.Refresh, contentDescription = null, tint = CoolGray, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("Revisi Baru", fontWeight = FontWeight.SemiBold, color = CrispWhite)
+                Text("Revisi Naskah", fontWeight = FontWeight.SemiBold, color = CrispWhite)
             }
         }
         Button(
             onClick = onApproveScript,
             enabled = !state.isLoading && !isRevising,
             modifier = Modifier
-                .weight(1f)
+                .weight(1.2f)
                 .defaultMinSize(minHeight = 46.dp),
             shape = RoundedCornerShape(12.dp),
             colors = ButtonDefaults.buttonColors(containerColor = ElectricIndigo, contentColor = CrispWhite)
         ) {
             Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(modifier = Modifier.width(6.dp))
-            Text("Setuju Naskah", fontWeight = FontWeight.Bold)
+            Text("Setujui & Lanjut Produksi", fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 
@@ -1252,7 +1257,7 @@ private fun ScriptBlock(label: String, content: String) {
 }
 
 @Composable
-private fun ProductionWorkspaceSection(
+fun ProductionWorkspaceSection(
     state: KaryaFlowUiState,
     isSpeakingVo: Boolean,
     onCopyPromptText: (String, String) -> Unit,
@@ -1539,6 +1544,31 @@ private fun ProductionWorkspaceSection(
                 }
             }
         }
+    }
+
+    // Primary Fullscreen Meta AI Studio launcher button
+    Button(
+        onClick = { onToggleFullScreenMetaAi(true) },
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 48.dp),
+        shape = RoundedCornerShape(12.dp),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = ElectricIndigo,
+            contentColor = CrispWhite
+        )
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.Movie,
+            contentDescription = null,
+            modifier = Modifier.size(18.dp)
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+            text = "Buka Studio Meta AI (${readySceneClips.size}/$scCount Klip)",
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Bold
+        )
     }
 
     // Studio Meta AI WebView & Auto-Login
@@ -2777,5 +2807,854 @@ private fun AnalyticsWorkspaceSection(
         border = BorderStroke(1.dp, CardBorder)
     ) {
         Text("Mulai Produksi Baru", color = CrispWhite)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun TrendAnalysisFolderSection(
+    state: KaryaFlowUiState,
+    onToggleTrendsFilterByNiche: (Boolean) -> Unit,
+    onRefreshTrendingTopics: () -> Unit,
+    onStartCycle: () -> Unit,
+    onGenerateDramaEpisode: (Boolean) -> Unit,
+    onSelectIdea: (VideoIdea) -> Unit,
+    onCopyPromptText: (String, String) -> Unit
+) {
+    val activeNiche = if (state.selectedNichePreset == NichePreset.CUSTOM.label) {
+        state.customNicheText.ifBlank { NichePreset.TECH.label }
+    } else {
+        state.selectedNichePreset
+    }
+    val isDrama = state.contentGoal == ContentGoal.DRAMA_SERIES
+    val nicheSlug = activeNiche.lowercase().replace(Regex("[^a-z0-9]+"), "")
+    val trendHashtags = remember(state.trendingTopics, state.captions, activeNiche, state.selectedGenre, isDrama) {
+        val fromCaptions = state.captions.firstOrNull()?.hashtags
+            ?.split(Regex("\\s+"))
+            ?.filter { it.startsWith("#") && it.length > 1 }
+            .orEmpty()
+        val fromTrends = state.trendingTopics.take(4).mapNotNull { topic ->
+            val clean = topic.title.lowercase().replace(Regex("[^a-z0-9]+"), "")
+            if (clean.length >= 3) "#${clean.take(20)}" else null
+        }
+        val baseTags = if (isDrama) {
+            val genreTag = "#" + state.selectedGenre.label.lowercase().replace(Regex("[^a-z0-9]+"), "")
+            listOf("#dramashorts", "#ceritapendek", genreTag, "#karyaflow", "#fyp")
+        } else {
+            listOf("#$nicheSlug", "#kontenviral", "#tips${nicheSlug.take(12)}", "#karyaflow", "#fyp")
+        }
+        (fromCaptions + fromTrends + baseTags).distinct().take(8)
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        // Viral Trend Header + Riset Ulang Tren button
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = StudioInputBg,
+            border = BorderStroke(1.dp, CardBorder)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.TrendingUp,
+                            contentDescription = null,
+                            tint = StudioEmerald,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Column {
+                            Text(
+                                text = "ANALISIS TREN VIRAL (${if (state.audienceTarget == AudienceTarget.GLOBAL_ENGLISH) "GLOBAL" else "INDONESIA"})",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = CrispWhite
+                            )
+                            Text(
+                                text = "${state.trendingTopics.size} topik tren terpantau",
+                                fontSize = 11.sp,
+                                color = CoolGray
+                            )
+                        }
+                    }
+                    Button(
+                        onClick = onRefreshTrendingTopics,
+                        enabled = !state.isLoadingTrends,
+                        modifier = Modifier.defaultMinSize(minHeight = 40.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = StudioEmerald, contentColor = ObsidianBg)
+                    ) {
+                        if (state.isLoadingTrends) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(13.dp),
+                                strokeWidth = 2.dp,
+                                color = ObsidianBg
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = null,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text("Riset Ulang Tren", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+
+                FilterChip(
+                    selected = state.trendsFilterByNiche,
+                    onClick = { onToggleTrendsFilterByNiche(!state.trendsFilterByNiche) },
+                    modifier = Modifier.defaultMinSize(minHeight = 38.dp),
+                    label = { Text("Filter Niche: $activeNiche", fontSize = 11.sp) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = ElevatedIndigo,
+                        selectedLabelColor = CrispWhite,
+                        containerColor = SlateNavy,
+                        labelColor = CoolGray
+                    ),
+                    border = FilterChipDefaults.filterChipBorder(
+                        enabled = true,
+                        selected = state.trendsFilterByNiche,
+                        borderColor = CardBorder,
+                        selectedBorderColor = ElectricIndigo
+                    )
+                )
+
+                if (state.trendingTopics.isEmpty()) {
+                    Text(
+                        text = state.trendsError ?: "Belum ada daftar tren dimuat. Tekan \"Riset Ulang Tren\" untuk mengambil topik viral terbaru.",
+                        fontSize = 12.sp,
+                        color = CoolGray
+                    )
+                } else {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        state.trendingTopics.take(15).forEach { topic ->
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = SlateNavy,
+                                border = BorderStroke(1.dp, CardBorder)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = topic.title,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = CrispWhite
+                                    )
+                                    if (topic.approxTraffic.isNotBlank()) {
+                                        Text(
+                                            text = "• ${topic.approxTraffic}",
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = StudioEmerald
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Rekomendasi Hashtag Card
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = StudioInputBg,
+            border = BorderStroke(1.dp, CardBorder)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "REKOMENDASI HASHTAG",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = CyanGlow
+                    )
+                    Surface(
+                        modifier = Modifier.clickable {
+                            onCopyPromptText("Hashtag Tren", trendHashtags.joinToString(" "))
+                        },
+                        shape = RoundedCornerShape(8.dp),
+                        color = ElevatedIndigo,
+                        border = BorderStroke(1.dp, ElectricIndigo.copy(alpha = 0.5f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(Icons.Rounded.ContentCopy, contentDescription = null, tint = CyanGlow, modifier = Modifier.size(12.dp))
+                            Text("Salin", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = CrispWhite)
+                        }
+                    }
+                }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    trendHashtags.forEach { tag ->
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = StudioEmerald.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, StudioEmerald.copy(alpha = 0.45f))
+                        ) {
+                            Text(
+                                text = tag,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFF6EE7B7)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Sudut Pandang Konten (Angle) & Ide Terpilih
+        Text(
+            text = "SUDUT PANDANG KONTEN (ANGLE) & IDE",
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 0.5.sp,
+            color = CoolGray
+        )
+
+        if (state.ideas.isEmpty()) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = StudioInputBg,
+                border = BorderStroke(1.dp, CardBorder)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Belum ada sudut pandang konten yang diriset. Jalankan riset ide untuk menghasilkan 5 angle viral berbasis tren.",
+                        fontSize = 12.sp,
+                        color = CoolGray
+                    )
+                    Button(
+                        onClick = { if (isDrama) onGenerateDramaEpisode(false) else onStartCycle() },
+                        enabled = !state.isLoading,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 46.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = ElectricIndigo, contentColor = CrispWhite)
+                    ) {
+                        Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (isDrama) "Riset & Buat Episode 1" else "Riset 5 Angle & Konsep",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        } else {
+            state.ideas.forEachIndexed { idx, idea ->
+                val isSelected = state.selectedIdea?.id == idea.id
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onSelectIdea(idea) },
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (isSelected) ElevatedIndigo else StudioInputBg
+                    ),
+                    border = BorderStroke(
+                        width = if (isSelected) 1.5.dp else 1.dp,
+                        color = if (isSelected) StudioEmerald else CardBorder
+                    )
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "ANGLE #${idx + 1} · ${idea.angleTag.uppercase()}",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = CyanGlow
+                            )
+                            if (isSelected) {
+                                Text("Terpilih", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = StudioEmerald)
+                            }
+                        }
+                        Text(
+                            text = idea.title,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = CrispWhite
+                        )
+                        Text(
+                            text = "Hook Angle: \"${idea.hookAngle}\"",
+                            fontSize = 12.sp,
+                            color = CoolGray
+                        )
+                        if (idea.trendSource.isNotBlank()) {
+                            Text(
+                                text = "Sumber Tren: ${idea.trendSource}",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = StudioEmerald
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ScriptWriterFolderSection(
+    state: KaryaFlowUiState,
+    onSelectIdea: (VideoIdea) -> Unit,
+    onGenerateDramaEpisode: (Boolean) -> Unit,
+    onCopyPromptText: (String, String) -> Unit,
+    onOpenConceptFolder: () -> Unit,
+    onOpenReviewFolder: () -> Unit
+) {
+    val isDrama = state.contentGoal == ContentGoal.DRAMA_SERIES
+    val aspectOption = AspectRatioOption.fromCode(state.selectedAspectRatio)
+    val script = state.script
+    val profile = state.dramaSeriesProfile
+    val scCount = script?.scenes?.size?.takeIf { it > 0 } ?: if (isDrama) 6 else state.selectedSceneCount
+    val perSceneSec = if (isDrama) 10 else 5
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        // Character Bible / Master Visual Anchor Card
+        val anchorText = script?.masterVisualAnchor?.ifBlank { profile.characterBible } ?: profile.characterBible
+        if (anchorText.isNotBlank() || (isDrama && (profile.seriesTitle.isNotBlank() || profile.castMembers.isNotEmpty()))) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = ElevatedIndigo,
+                border = BorderStroke(1.dp, ElectricIndigo.copy(alpha = 0.65f))
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = if (isDrama) "CHARACTER BIBLE & MASTER VISUAL ANCHOR" else "MASTER VISUAL ANCHOR",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.6.sp,
+                        color = CyanGlow
+                    )
+                    if (isDrama && profile.seriesTitle.isNotBlank()) {
+                        Text(
+                            text = "${profile.seriesTitle} — Episode ${profile.episodeNumber}",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = CrispWhite
+                        )
+                    }
+                    if (isDrama && profile.mainLocation.isNotBlank()) {
+                        Text(
+                            text = "Lokasi Tetap: ${profile.mainLocation}",
+                            fontSize = 11.sp,
+                            color = CoolGray
+                        )
+                    }
+                    if (isDrama && profile.castMembers.isNotEmpty()) {
+                        profile.castMembers.forEach { member ->
+                            Text(
+                                text = "• $member",
+                                fontSize = 11.sp,
+                                color = CrispWhite
+                            )
+                        }
+                    }
+                    if (anchorText.isNotBlank()) {
+                        Text(
+                            text = anchorText,
+                            fontSize = 11.sp,
+                            lineHeight = 16.sp,
+                            color = CrispWhite.copy(alpha = 0.9f)
+                        )
+                    }
+                }
+            }
+        }
+
+        if (script == null || script.scenes.isEmpty()) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = StudioInputBg,
+                border = BorderStroke(1.dp, CardBorder)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Naskah adegan (Scene 1–$scCount) belum disusun.",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = CrispWhite
+                    )
+                    Text(
+                        text = "Anda dapat langsung membuat naskah dari ide terpilih atau mengatur parameter di Folder 01 (Konsep).",
+                        fontSize = 12.sp,
+                        color = CoolGray
+                    )
+                    val targetIdea = state.selectedIdea ?: state.ideas.firstOrNull()
+                    if (isDrama) {
+                        Button(
+                            onClick = { onGenerateDramaEpisode(false) },
+                            enabled = !state.isLoading,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 46.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = ElectricIndigo, contentColor = CrispWhite)
+                        ) {
+                            Text("Generate Naskah Drama (6 Adegan × 10s)", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
+                    } else if (targetIdea != null) {
+                        Button(
+                            onClick = { onSelectIdea(targetIdea) },
+                            enabled = !state.isLoading,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 46.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = ElectricIndigo, contentColor = CrispWhite)
+                        ) {
+                            Text("Susun Naskah dari \"${targetIdea.title.take(26)}\"", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
+                    } else {
+                        Button(
+                            onClick = onOpenConceptFolder,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 46.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = ElectricIndigo, contentColor = CrispWhite)
+                        ) {
+                            Text("Atur Konsep di Folder 01", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+        } else {
+            Text(
+                text = "SKENARIO LENGKAP ($scCount ADEGAN · ${scCount * perSceneSec}s · ${aspectOption.code})",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                color = CyanGlow
+            )
+
+            script.scenes.forEach { scene ->
+                val startSec = (scene.sceneIndex - 1) * perSceneSec
+                val endSec = scene.sceneIndex * perSceneSec
+                val timeWindow = String.format("%02d:%02d - %02d:%02d", startSec / 60, startSec % 60, endSec / 60, endSec % 60)
+                val dialogOrVo = if (isDrama) {
+                    scene.dialogAktor.ifBlank { scene.voiceOverLine }
+                } else {
+                    scene.voiceOverLine
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = StudioInputBg,
+                    border = BorderStroke(1.dp, CardBorder)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Scene ${scene.sceneIndex} · ${scene.roleLabel.ifBlank { "Adegan" }} ($timeWindow · ${perSceneSec}s)",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = CyanGlow,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Surface(
+                                modifier = Modifier.clickable {
+                                    onCopyPromptText("Prompt Scene ${scene.sceneIndex}", scene.visualPrompt)
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                color = ElevatedIndigo,
+                                border = BorderStroke(1.dp, ElectricIndigo.copy(alpha = 0.5f))
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, tint = CyanGlow, modifier = Modifier.size(12.dp))
+                                    Text("Salin Prompt", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = CrispWhite)
+                                }
+                            }
+                        }
+
+                        if (isDrama && scene.castInScene.isNotEmpty()) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                scene.castInScene.forEach { cast ->
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = ElectricIndigo.copy(alpha = 0.18f)
+                                    ) {
+                                        Text(
+                                            text = cast,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                            fontSize = 10.sp,
+                                            color = CrispWhite
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Text(
+                            text = if (isDrama) "Dialog Aktor:" else "Teks Voice-Over:",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = CoolGray
+                        )
+                        Text(
+                            text = dialogOrVo,
+                            fontSize = 12.sp,
+                            color = CrispWhite
+                        )
+
+                        if (isDrama && scene.voEnabled && scene.narasiVo.isNotBlank()) {
+                            Text(
+                                text = "Narasi VO Tambahan: ${scene.narasiVo}",
+                                fontSize = 11.sp,
+                                color = StudioEmerald
+                            )
+                        }
+
+                        Text(
+                            text = "Prompt Visual Meta AI:",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = CoolGray
+                        )
+                        Text(
+                            text = scene.visualPrompt,
+                            fontSize = 11.sp,
+                            lineHeight = 16.sp,
+                            color = CoolGray
+                        )
+                    }
+                }
+            }
+
+            Button(
+                onClick = onOpenReviewFolder,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 46.dp),
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = ElectricIndigo, contentColor = CrispWhite)
+            ) {
+                Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Edit & Kalibrasi di Folder 04 (Review)", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+@Composable
+fun FinalExportFolderSection(
+    state: KaryaFlowUiState,
+    onRefreshLocalClips: () -> Unit,
+    onToggleBurnSubtitleOverlay: (Boolean) -> Unit,
+    onMergeFinal30sVideo: () -> Unit,
+    onApproveVideo: () -> Unit,
+    onRepeatProduction: () -> Unit,
+    onToggleScheduleAutoUpload: (Boolean) -> Unit,
+    onOpenExactAlarmSettings: () -> Unit,
+    onCopyBestCaption: (String) -> Unit,
+    onTriggerSlotNow: (ScheduleSlot) -> Unit,
+    onShareToPlatform: (ScheduleSlot, SocialPlatform) -> Unit,
+    onProceedToAnalytics: () -> Unit,
+    onSaveAnalytics: (Long, Long, String) -> Unit,
+    onStartNextCycle: () -> Unit,
+    onGenerateDramaEpisode: (Boolean) -> Unit,
+    onResetProduction: () -> Unit,
+    onBackToGrid: () -> Unit
+) {
+    val context = LocalContext.current
+    val isDrama = state.contentGoal == ContentGoal.DRAMA_SERIES
+    val aspectOption = AspectRatioOption.fromCode(state.selectedAspectRatio)
+    val scCount = if (isDrama) 6 else (state.scenes.size.takeIf { it > 0 } ?: state.selectedSceneCount)
+    val perSceneSec = if (isDrama) 10 else (state.scenes.firstOrNull()?.durationSec?.coerceAtLeast(5) ?: 5)
+    val totalSeconds = if (isDrama) scCount * 10 else (state.scenes.sumOf { it.durationSec.coerceAtLeast(5) }.takeIf { it > 0 } ?: (scCount * perSceneSec))
+    val sceneClips = remember(state.downloadedClips, state.scannedLocalClips, scCount) {
+        (state.downloadedClips + state.scannedLocalClips)
+            .filter { it.sceneIndex in 1..scCount }
+            .sortedBy { it.sceneIndex }
+            .distinctBy { it.sceneIndex }
+    }
+    val hasFinalClip = !state.finalVideoUri.isNullOrBlank() ||
+        state.scannedLocalClips.any { it.fileName.startsWith("FINAL_", ignoreCase = true) }
+    val finalFileName = state.finalVideoFileName
+        ?: state.scannedLocalClips.firstOrNull { it.fileName.startsWith("FINAL_", ignoreCase = true) }?.fileName
+        ?: "FINAL_${totalSeconds}s.mp4"
+
+    var showResetDialog by remember { mutableStateOf(false) }
+
+    if (showResetDialog) {
+        AlertDialog(
+            onDismissRequest = { showResetDialog = false },
+            containerColor = SlateNavy,
+            titleContentColor = CrispWhite,
+            textContentColor = CoolGray,
+            title = { Text("Reset Proyek", fontWeight = FontWeight.Bold, fontSize = 16.sp) },
+            text = {
+                Text(
+                    "Reset & hapus proyek aktif ini? Semua klip sementara dan naskah aktif akan dibersihkan.",
+                    fontSize = 13.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showResetDialog = false
+                        onResetProduction()
+                        onBackToGrid()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = ElectricIndigo, contentColor = CrispWhite)
+                ) {
+                    Text("Ya, Reset Proyek", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetDialog = false }) {
+                    Text("Batal", color = CoolGray, fontSize = 12.sp)
+                }
+            }
+        )
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        // 1. Pratinjau Video Gabungan Akhir
+        VideoCheckWorkspaceSection(
+            state = state,
+            onRefreshLocalClips = onRefreshLocalClips,
+            onToggleBurnSubtitleOverlay = onToggleBurnSubtitleOverlay,
+            onMergeFinal30sVideo = onMergeFinal30sVideo,
+            onApproveVideo = onApproveVideo,
+            onRepeatProduction = onRepeatProduction
+        )
+
+        // 2. Ekspor & Simpan ke Galeri (Movies/KARYAFLOW_AI/) + Kirim ke Webhook
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = StudioInputBg,
+            border = BorderStroke(1.dp, if (hasFinalClip) StudioEmerald.copy(alpha = 0.6f) else CardBorder)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "EKSPOR GALERI & WEBHOOK",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.6.sp,
+                    color = CyanGlow
+                )
+                Text(
+                    text = if (hasFinalClip) {
+                        "Tersimpan di Galeri: Movies/KARYAFLOW_AI/$finalFileName (${totalSeconds}s · ${aspectOption.code})"
+                    } else {
+                        "Target Galeri: Movies/KARYAFLOW_AI/$finalFileName (${sceneClips.size}/$scCount klip siap)"
+                    },
+                    fontSize = 12.sp,
+                    color = if (hasFinalClip) StudioEmerald else CoolGray
+                )
+
+                Button(
+                    onClick = {
+                        if (!hasFinalClip && sceneClips.size >= scCount) {
+                            onMergeFinal30sVideo()
+                        } else {
+                            onRefreshLocalClips()
+                            Toast.makeText(
+                                context,
+                                if (hasFinalClip) {
+                                    "Video siap di Galeri: Movies/KARYAFLOW_AI/$finalFileName"
+                                } else {
+                                    "Selesaikan render $scCount klip di Folder 05 untuk mengekspor video final."
+                                },
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    },
+                    enabled = !state.isMergingVideo && !state.isLoading,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 46.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = StudioEmerald, contentColor = ObsidianBg)
+                ) {
+                    Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (!hasFinalClip && sceneClips.size >= scCount) {
+                            "Ekspor & Simpan ke Galeri (Movies/KARYAFLOW_AI/)"
+                        } else {
+                            "Simpan / Verifikasi Galeri (Movies/KARYAFLOW_AI/)"
+                        },
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                if (state.webhookUrl.isNotBlank()) {
+                    OutlinedButton(
+                        onClick = { onTriggerSlotNow(ScheduleSlot.MORNING) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 44.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, CyanGlow)
+                    ) {
+                        Icon(Icons.Rounded.Send, contentDescription = null, tint = CyanGlow, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Kirim ke Webhook (${state.webhookUrl.take(28)}...)",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = CyanGlow,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+
+        HorizontalDivider(color = CardBorder)
+
+        // 3. Publikasi, Caption & Jadwal Harian
+        PostingWorkspaceSection(
+            state = state,
+            onToggleScheduleAutoUpload = onToggleScheduleAutoUpload,
+            onOpenExactAlarmSettings = onOpenExactAlarmSettings,
+            onCopyBestCaption = onCopyBestCaption,
+            onTriggerSlotNow = onTriggerSlotNow,
+            onShareToPlatform = onShareToPlatform,
+            onProceedToAnalytics = onProceedToAnalytics,
+            onGenerateDramaEpisode = onGenerateDramaEpisode
+        )
+
+        HorizontalDivider(color = CardBorder)
+
+        // 4. Lanjut Episode Berikutnya / Reset Proyek
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            if (isDrama) {
+                Button(
+                    onClick = { onGenerateDramaEpisode(true) },
+                    enabled = !state.isLoading,
+                    modifier = Modifier
+                        .weight(1.3f)
+                        .defaultMinSize(minHeight = 46.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = ElectricIndigo, contentColor = CrispWhite)
+                ) {
+                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = "Lanjut Episode ${state.dramaSeriesProfile.episodeNumber + 1}",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
+            }
+            OutlinedButton(
+                onClick = { showResetDialog = true },
+                modifier = Modifier
+                    .weight(1f)
+                    .defaultMinSize(minHeight = 46.dp),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, CardBorder)
+            ) {
+                Icon(Icons.Rounded.Refresh, contentDescription = null, tint = CoolGray, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Reset Proyek", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = CrispWhite, maxLines = 1)
+            }
+        }
+
+        HorizontalDivider(color = CardBorder)
+
+        // 5. Analisa Performa
+        AnalyticsWorkspaceSection(
+            state = state,
+            onSaveAnalytics = onSaveAnalytics,
+            onStartNextCycle = onStartNextCycle,
+            onGenerateDramaEpisode = onGenerateDramaEpisode
+        )
     }
 }
