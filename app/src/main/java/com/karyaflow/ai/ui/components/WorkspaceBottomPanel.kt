@@ -952,7 +952,7 @@ private fun ScriptCheckWorkspaceSection(
                                 }
                             }
 
-                            AnimatedVisibility(visible = scene.voEnabled) {
+                            androidx.compose.animation.AnimatedVisibility(visible = scene.voEnabled) {
                                 OutlinedTextField(
                                     value = scene.narasiVo,
                                     onValueChange = { newNarasiVo ->
@@ -1960,7 +1960,7 @@ private fun MetaAiAutoLoginCard(
                 )
             }
 
-            AnimatedVisibility(visible = expanded) {
+            androidx.compose.animation.AnimatedVisibility(visible = expanded) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         text = "Disimpan terenkripsi lokal di perangkat melalui EncryptedSharedPreferences.",

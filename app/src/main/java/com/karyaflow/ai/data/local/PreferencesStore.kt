@@ -47,6 +47,8 @@ class PreferencesStore(context: Context) {
         get() = StoryGenre.fromName(prefs.getString(KEY_STORY_GENRE, StoryGenre.DRAMA_ID.name))
         set(value) = prefs.edit().putString(KEY_STORY_GENRE, value.name).apply()
 
+    fun hasStoredGenre(): Boolean = !prefs.getString(KEY_STORY_GENRE, null).isNullOrBlank()
+
     var dramaSeriesProfile: DramaSeriesProfile
         get() {
             val rawCast = prefs.getString(KEY_DRAMA_CAST_MEMBERS, null)
@@ -107,6 +109,21 @@ class PreferencesStore(context: Context) {
             prefs.edit().putInt(KEY_SELECTED_SCENE_COUNT, valid).apply()
         }
 
+    var sceneDurationSeconds: Int
+        get() {
+            val defaultDur = if (contentGoal == ContentGoal.DRAMA_SERIES) 10 else 5
+            val stored = prefs.getInt(KEY_SCENE_DURATION_SECONDS, defaultDur)
+            return if (stored == 10 || stored == 5) stored else defaultDur
+        }
+        set(value) {
+            val safe = if (value == 10) 10 else 5
+            prefs.edit().putInt(KEY_SCENE_DURATION_SECONDS, safe).apply()
+        }
+
+    var isGlobalVoEnabled: Boolean
+        get() = prefs.getBoolean(KEY_IS_GLOBAL_VO_ENABLED, contentGoal != ContentGoal.DRAMA_SERIES)
+        set(value) = prefs.edit().putBoolean(KEY_IS_GLOBAL_VO_ENABLED, value).apply()
+
     var selectedVoiceOption: GeminiVoiceOption
         get() = GeminiVoiceOption.fromVoiceName(prefs.getString(KEY_GEMINI_VOICE, GeminiVoiceOption.AOEDE.voiceName))
         set(value) = prefs.edit().putString(KEY_GEMINI_VOICE, value.voiceName).apply()
@@ -160,6 +177,13 @@ class PreferencesStore(context: Context) {
     var contentGoal: ContentGoal
         get() = ContentGoal.fromName(prefs.getString(KEY_CONTENT_GOAL, ContentGoal.EDUCATION_VIRAL.name))
         set(value) = prefs.edit().putString(KEY_CONTENT_GOAL, value.name).apply()
+
+    var selectedMode: String
+        get() {
+            val defaultMode = if (contentGoal == ContentGoal.DRAMA_SERIES) "Drama Series" else contentGoal.label
+            return prefs.getString(KEY_SELECTED_MODE, defaultMode) ?: defaultMode
+        }
+        set(value) = prefs.edit().putString(KEY_SELECTED_MODE, value).apply()
 
     var salesProductName: String
         get() = prefs.getString(KEY_SALES_PRODUCT_NAME, "") ?: ""
@@ -321,6 +345,8 @@ class PreferencesStore(context: Context) {
         private const val KEY_BURN_SUBTITLE_OVERLAY = "burn_subtitle_overlay"
         private const val KEY_AUDIENCE_TARGET = "audience_target"
         private const val KEY_SELECTED_SCENE_COUNT = "selected_scene_count"
+        private const val KEY_SCENE_DURATION_SECONDS = "scene_duration_seconds"
+        private const val KEY_IS_GLOBAL_VO_ENABLED = "is_global_vo_enabled"
         private const val KEY_GEMINI_VOICE = "gemini_voice_option"
         private const val KEY_RECENT_IDEA_HISTORY = "recent_idea_history_15"
         private const val KEY_NICHE_PRESET = "niche_preset"
@@ -328,6 +354,7 @@ class PreferencesStore(context: Context) {
         private const val KEY_DEMO_MODE = "demo_mode"
         private const val KEY_AUTO_SELECT_BEST_IDEA = "auto_select_best_idea"
         private const val KEY_CONTENT_GOAL = "content_goal"
+        private const val KEY_SELECTED_MODE = "selected_mode"
         private const val KEY_SALES_PRODUCT_NAME = "sales_product_name"
         private const val KEY_SALES_BENEFIT_PROMO = "sales_benefit_promo"
         private const val KEY_SALES_TARGET_PROBLEM = "sales_target_problem"

@@ -45,8 +45,11 @@ data class KaryaFlowUiState(
     val selectedGenre: StoryGenre = StoryGenre.DRAMA_ID,
     val dramaSeriesProfile: DramaSeriesProfile = DramaSeriesProfile(),
     val contentGoal: ContentGoal = ContentGoal.EDUCATION_VIRAL,
+    val selectedMode: String = ContentGoal.EDUCATION_VIRAL.label,
     val audienceTarget: AudienceTarget = AudienceTarget.INDONESIA,
     val selectedSceneCount: Int = 6,
+    val sceneDurationSeconds: Int = 5,
+    val isGlobalVoEnabled: Boolean = true,
     val selectedVoiceOption: GeminiVoiceOption = GeminiVoiceOption.AOEDE,
     val trendingTopics: List<TrendingTopic> = emptyList(),
     val isLoadingTrends: Boolean = false,
@@ -115,8 +118,11 @@ class KaryaFlowViewModel(
             selectedGenre = prefs.selectedGenre,
             dramaSeriesProfile = prefs.dramaSeriesProfile,
             contentGoal = prefs.contentGoal,
+            selectedMode = if (prefs.contentGoal == ContentGoal.DRAMA_SERIES) "Drama Series" else prefs.contentGoal.label,
             audienceTarget = prefs.audienceTarget,
             selectedSceneCount = if (prefs.contentGoal == ContentGoal.DRAMA_SERIES) 6 else prefs.selectedSceneCount,
+            sceneDurationSeconds = if (prefs.contentGoal == ContentGoal.DRAMA_SERIES) 10 else 5,
+            isGlobalVoEnabled = prefs.contentGoal != ContentGoal.DRAMA_SERIES,
             selectedVoiceOption = prefs.selectedVoiceOption,
             salesProductName = prefs.salesProductName,
             salesMainBenefitPromo = prefs.salesMainBenefitPromo,
@@ -158,8 +164,11 @@ class KaryaFlowViewModel(
             selectedGenre = local.selectedGenre,
             dramaSeriesProfile = local.dramaSeriesProfile,
             contentGoal = local.contentGoal,
+            selectedMode = local.selectedMode,
             audienceTarget = local.audienceTarget,
             selectedSceneCount = if (local.contentGoal == ContentGoal.DRAMA_SERIES) 6 else local.selectedSceneCount,
+            sceneDurationSeconds = if (local.contentGoal == ContentGoal.DRAMA_SERIES) 10 else local.sceneDurationSeconds,
+            isGlobalVoEnabled = if (local.contentGoal == ContentGoal.DRAMA_SERIES) false else local.isGlobalVoEnabled,
             selectedVoiceOption = local.selectedVoiceOption,
             trendingTopics = local.trendingTopics,
             isLoadingTrends = local.isLoadingTrends,
@@ -217,8 +226,11 @@ class KaryaFlowViewModel(
             selectedGenre = prefs.selectedGenre,
             dramaSeriesProfile = prefs.dramaSeriesProfile,
             contentGoal = prefs.contentGoal,
+            selectedMode = if (prefs.contentGoal == ContentGoal.DRAMA_SERIES) "Drama Series" else prefs.contentGoal.label,
             audienceTarget = prefs.audienceTarget,
             selectedSceneCount = if (prefs.contentGoal == ContentGoal.DRAMA_SERIES) 6 else prefs.selectedSceneCount,
+            sceneDurationSeconds = if (prefs.contentGoal == ContentGoal.DRAMA_SERIES) 10 else 5,
+            isGlobalVoEnabled = prefs.contentGoal != ContentGoal.DRAMA_SERIES,
             selectedVoiceOption = prefs.selectedVoiceOption,
             salesProductName = prefs.salesProductName,
             salesMainBenefitPromo = prefs.salesMainBenefitPromo,
@@ -359,11 +371,17 @@ class KaryaFlowViewModel(
             videoManager.resetProductionFiles()
             refreshLocalVideos()
             prefs.contentGoal = ContentGoal.DRAMA_SERIES
+            prefs.selectedMode = "Drama Series"
             prefs.selectedSceneCount = 6
+            prefs.sceneDurationSeconds = 10
+            prefs.isGlobalVoEnabled = false
             localControlState.update {
                 it.copy(
                     contentGoal = ContentGoal.DRAMA_SERIES,
+                    selectedMode = "Drama Series",
                     selectedSceneCount = 6,
+                    sceneDurationSeconds = 10,
+                    isGlobalVoEnabled = false,
                     lastFrameUri = null,
                     isLoading = true,
                     loadingMessage = if (isNextEpisode) {
@@ -488,16 +506,42 @@ class KaryaFlowViewModel(
     fun selectContentGoal(goal: ContentGoal) {
         prefs.contentGoal = goal
         if (goal == ContentGoal.DRAMA_SERIES) {
+            val defaultGenre = if (!prefs.hasStoredGenre() || localControlState.value.selectedGenre.label.isBlank()) {
+                StoryGenre.DRAMA_ID
+            } else {
+                localControlState.value.selectedGenre
+            }
+            prefs.selectedMode = "Drama Series"
             prefs.selectedSceneCount = 6
+            prefs.sceneDurationSeconds = 10
+            prefs.isGlobalVoEnabled = false
+            prefs.selectedGenre = defaultGenre
             localControlState.update {
                 it.copy(
                     contentGoal = goal,
+                    selectedMode = "Drama Series",
                     selectedSceneCount = 6,
-                    statusBanner = "Mode Drama Series 1 Menit aktif: terkunci 6 Adegan × 10 Detik (60s) dengan Character Bible."
+                    sceneDurationSeconds = 10,
+                    isGlobalVoEnabled = false,
+                    selectedGenre = defaultGenre,
+                    statusBanner = "Mode Drama Series aktif: 6 Adegan × 10 Detik (60s), dialog langsung aktif & VO global dimatikan."
                 )
             }
         } else {
-            localControlState.update { it.copy(contentGoal = goal) }
+            val safeCount = prefs.selectedSceneCount
+            prefs.selectedMode = goal.label
+            prefs.sceneDurationSeconds = 5
+            prefs.isGlobalVoEnabled = true
+            localControlState.update {
+                it.copy(
+                    contentGoal = goal,
+                    selectedMode = goal.label,
+                    selectedSceneCount = safeCount,
+                    sceneDurationSeconds = 5,
+                    isGlobalVoEnabled = true,
+                    statusBanner = "${goal.label} aktif: ${safeCount} Scene × 5s (${safeCount * 5}s) & Voice-Over Gemini aktif."
+                )
+            }
         }
     }
 
@@ -1531,8 +1575,11 @@ class KaryaFlowViewModel(
         val selectedGenre: StoryGenre = StoryGenre.DRAMA_ID,
         val dramaSeriesProfile: DramaSeriesProfile = DramaSeriesProfile(),
         val contentGoal: ContentGoal = ContentGoal.EDUCATION_VIRAL,
+        val selectedMode: String = ContentGoal.EDUCATION_VIRAL.label,
         val audienceTarget: AudienceTarget = AudienceTarget.INDONESIA,
         val selectedSceneCount: Int = 6,
+        val sceneDurationSeconds: Int = 5,
+        val isGlobalVoEnabled: Boolean = true,
         val selectedVoiceOption: GeminiVoiceOption = GeminiVoiceOption.AOEDE,
         val trendingTopics: List<TrendingTopic> = emptyList(),
         val isLoadingTrends: Boolean = false,

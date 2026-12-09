@@ -1406,7 +1406,7 @@ export default function App() {
                 Native Android Source (Kotlin + Jetpack Compose + Material 3 + Room)
               </h1>
               <p className="mt-1 text-sm text-[#94A3B8]">
-                Dark Studio Pro v1.0.18 — Gradle, Room, Gemini REST client, Media3 ExoPlayer, Meta AI WebView &amp; GitHub Actions APK workflow.
+                Dark Studio Pro v1.0.19 — Gradle, Room, Gemini REST client, Media3 ExoPlayer, Meta AI WebView &amp; GitHub Actions APK workflow.
               </p>
             </div>
             <div className="shrink-0 font-mono text-xs text-[#06B6D4]">
@@ -1480,22 +1480,16 @@ export default function App() {
               </h1>
               <div className="flex flex-wrap items-center gap-2 text-xs text-[#94A3B8] tabular-nums">
                 <span className="font-semibold text-[#06B6D4]">
-                  {getAspectOption(state.selectedAspectRatio).shortLabel}
+                  {state.selectedAspectRatio}
                 </span>
-                {state.contentGoal === "drama_series" && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span>{getGenreDef(state.selectedGenre).label}</span>
-                  </>
-                )}
-                <span aria-hidden="true">·</span>
+                <span aria-hidden="true">•</span>
                 <span>
                   {state.contentGoal === "drama_series"
-                    ? "6 Adegan × 10s"
-                    : `${state.selectedSceneCount} Scene × 5s`}
+                    ? `${getGenreDef(state.selectedGenre).label} • 6x10s (60s)`
+                    : `${effectiveNiche} • ${state.selectedSceneCount}x5s`}
                 </span>
-                <span aria-hidden="true">·</span>
-                <span className="font-mono text-[11px] whitespace-nowrap">v1.0.18</span>
+                <span aria-hidden="true">•</span>
+                <span className="font-mono text-[11px] whitespace-nowrap">v1.0.19</span>
               </div>
             </div>
 
@@ -1630,8 +1624,9 @@ export default function App() {
                         Konfigurasi Studio
                       </div>
                       <div className="truncate text-xs text-[#94A3B8]">
-                        {CONTENT_GOALS.find((g) => g.id === state.contentGoal)?.label} ·{" "}
-                        {effectiveNiche} · {getAspectOption(state.selectedAspectRatio).shortLabel}
+                        {state.contentGoal === "drama_series"
+                          ? `Drama Series · ${state.selectedAspectRatio} · ${getGenreDef(state.selectedGenre).label} · 6x10s (60s)`
+                          : `${CONTENT_GOALS.find((g) => g.id === state.contentGoal)?.label} · ${state.selectedAspectRatio} · ${effectiveNiche} · ${state.selectedSceneCount}x5s`}
                       </div>
                     </div>
                   </div>
@@ -1748,49 +1743,54 @@ export default function App() {
                       </div>
                     </div>
 
-                    {/* Genre */}
-                    <div>
-                      <div className="mb-2 text-xs font-semibold text-[#94A3B8]">
-                        Genre Film / Drama ({getGenreDef(state.selectedGenre).label})
-                      </div>
-                      <div className="flex flex-wrap gap-2">
-                        {STORY_GENRES.map((genre) => {
-                          const active = state.selectedGenre === genre.id;
-                          return (
-                            <button
-                              key={genre.id}
-                              type="button"
-                              onClick={() =>
-                                setState((prev) => ({ ...prev, selectedGenre: genre.id }))
-                              }
-                              className={`min-h-[44px] whitespace-nowrap rounded-xl border px-3 py-2 text-xs font-semibold transition-colors ${
-                                active
-                                  ? "border-[#6366F1] bg-[#1B2540] text-[#F8FAFC]"
-                                  : "border-[#232D45] bg-[#0E1422] text-[#94A3B8] hover:border-[#334155] hover:text-[#F8FAFC]"
-                              }`}
-                            >
-                              {genre.label}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-
-                    {/* Jumlah Scene & Suara VO */}
-                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    {/* Genre (HANYA untuk Drama Series) */}
+                    {state.contentGoal === "drama_series" && (
                       <div>
                         <div className="mb-2 text-xs font-semibold text-[#94A3B8]">
-                          {state.contentGoal === "drama_series"
-                            ? "Durasi Drama Series (Terkunci 60s)"
-                            : `Jumlah Scene (${state.selectedSceneCount} × 5s = ${
-                                state.selectedSceneCount * 5
-                              }s)`}
+                          Genre Film / Drama ({getGenreDef(state.selectedGenre).label})
                         </div>
-                        {state.contentGoal === "drama_series" ? (
-                          <div className="rounded-xl border border-[#6366F1]/40 bg-[#1B2540] px-3 py-2.5 text-xs font-semibold text-[#F8FAFC] tabular-nums">
-                            6 Adegan × 10 Detik = 60 Detik (Hook → Konflik → Klimaks → Cliffhanger)
+                        <div className="flex flex-wrap gap-2">
+                          {STORY_GENRES.map((genre) => {
+                            const active = state.selectedGenre === genre.id;
+                            return (
+                              <button
+                                key={genre.id}
+                                type="button"
+                                onClick={() =>
+                                  setState((prev) => ({ ...prev, selectedGenre: genre.id }))
+                                }
+                                className={`min-h-[44px] whitespace-nowrap rounded-xl border px-3 py-2 text-xs font-semibold transition-colors ${
+                                  active
+                                    ? "border-[#6366F1] bg-[#1B2540] text-[#F8FAFC]"
+                                    : "border-[#232D45] bg-[#0E1422] text-[#94A3B8] hover:border-[#334155] hover:text-[#F8FAFC]"
+                                }`}
+                              >
+                                {genre.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Durasi Drama Series vs Jumlah Scene & Suara VO Reguler */}
+                    {state.contentGoal === "drama_series" ? (
+                      <div>
+                        <div className="mb-2 text-xs font-semibold text-[#94A3B8]">
+                          Durasi Drama Series (Terkunci 60s)
+                        </div>
+                        <div className="rounded-xl border border-[#6366F1]/40 bg-[#1B2540] px-3 py-2.5 text-xs font-semibold text-[#F8FAFC] tabular-nums">
+                          Terkunci: 6 Adegan × 10 Detik = 60 Detik (VO Global Nonaktif)
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                        <div>
+                          <div className="mb-2 text-xs font-semibold text-[#94A3B8]">
+                            {`Jumlah Scene (${state.selectedSceneCount} × 5s = ${
+                              state.selectedSceneCount * 5
+                            }s)`}
                           </div>
-                        ) : (
                           <div className="flex flex-wrap gap-1.5">
                             {SCENE_COUNT_OPTIONS.map((count) => {
                               const active = state.selectedSceneCount === count;
@@ -1812,39 +1812,39 @@ export default function App() {
                               );
                             })}
                           </div>
-                        )}
-                      </div>
+                        </div>
 
-                      <div>
-                        <div className="mb-2 text-xs font-semibold text-[#94A3B8]">
-                          Suara Voice-Over Gemini
-                        </div>
-                        <div className="flex flex-wrap gap-1.5">
-                          {GEMINI_VOICE_OPTIONS.map((voice) => {
-                            const active = state.selectedVoiceOption === voice.id;
-                            return (
-                              <button
-                                key={voice.id}
-                                type="button"
-                                onClick={() =>
-                                  setState((prev) => ({
-                                    ...prev,
-                                    selectedVoiceOption: voice.id,
-                                  }))
-                                }
-                                className={`min-h-[44px] rounded-xl border px-3 py-2 text-xs font-semibold transition-colors ${
-                                  active
-                                    ? "border-[#06B6D4] bg-[#1B2540] text-[#F8FAFC]"
-                                    : "border-[#232D45] bg-[#0E1422] text-[#94A3B8] hover:text-[#F8FAFC]"
-                                }`}
-                              >
-                                {voice.label} · {voice.tone}
-                              </button>
-                            );
-                          })}
+                        <div>
+                          <div className="mb-2 text-xs font-semibold text-[#94A3B8]">
+                            Suara Voice-Over Gemini
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            {GEMINI_VOICE_OPTIONS.map((voice) => {
+                              const active = state.selectedVoiceOption === voice.id;
+                              return (
+                                <button
+                                  key={voice.id}
+                                  type="button"
+                                  onClick={() =>
+                                    setState((prev) => ({
+                                      ...prev,
+                                      selectedVoiceOption: voice.id,
+                                    }))
+                                  }
+                                  className={`min-h-[44px] rounded-xl border px-3 py-2 text-xs font-semibold transition-colors ${
+                                    active
+                                      ? "border-[#06B6D4] bg-[#1B2540] text-[#F8FAFC]"
+                                      : "border-[#232D45] bg-[#0E1422] text-[#94A3B8] hover:text-[#F8FAFC]"
+                                  }`}
+                                >
+                                  {voice.label} · {voice.tone}
+                                </button>
+                              );
+                            })}
+                          </div>
                         </div>
                       </div>
-                    </div>
+                    )}
 
                     {/* Drama Series Character Bible */}
                     {state.contentGoal === "drama_series" && (
@@ -2038,7 +2038,8 @@ export default function App() {
                       </div>
                     )}
 
-                    {/* Reference Photo Uploads */}
+                    {/* Reference Photo Uploads (HANYA untuk Konten Biasa & Konten Jualan) */}
+                    {state.contentGoal !== "drama_series" && (
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                       <div
                         className={`rounded-xl border bg-[#0E1422] p-3 transition-colors ${
@@ -2182,8 +2183,10 @@ export default function App() {
                         </div>
                       )}
                     </div>
+                    )}
 
-                    {/* Niche Selection */}
+                    {/* Niche Selection (HANYA untuk Konten Biasa & Konten Jualan) */}
+                    {state.contentGoal !== "drama_series" && (
                     <div>
                       <div className="mb-2 text-xs font-semibold text-[#94A3B8]">
                         Topik / Niche Konten
@@ -2222,6 +2225,7 @@ export default function App() {
                         />
                       )}
                     </div>
+                    )}
 
                     {/* Webhook URL */}
                     <div>

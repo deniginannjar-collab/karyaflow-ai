@@ -828,7 +828,7 @@ fun MetaAiWebViewPanel(
                         )
                     }
 
-                    AnimatedVisibility(visible = isControlsExpanded) {
+                    androidx.compose.animation.AnimatedVisibility(visible = isControlsExpanded) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()

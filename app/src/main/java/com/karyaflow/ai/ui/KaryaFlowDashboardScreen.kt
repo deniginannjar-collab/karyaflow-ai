@@ -367,18 +367,18 @@ private fun StudioTopAppBar(
     state: KaryaFlowUiState,
     onToggleDemoMode: (Boolean) -> Unit
 ) {
-    val isDrama = state.contentGoal == ContentGoal.DRAMA_SERIES
+    val selectedMode = state.selectedMode
+    val isDramaMode = selectedMode.contains("Drama", ignoreCase = true)
     val aspectOption = AspectRatioOption.fromCode(state.selectedAspectRatio)
-    val scCount = if (isDrama) 6 else state.selectedSceneCount
     val activeNiche = if (state.selectedNichePreset == NichePreset.CUSTOM.label) {
         state.customNicheText.ifBlank { NichePreset.TECH.label }
     } else {
         state.selectedNichePreset
     }
-    val statusSummary = if (isDrama) {
-        "${aspectOption.code} • ${state.selectedGenre.label} • 6 Adegan"
+    val statusSummary = if (isDramaMode) {
+        "${aspectOption.code} • ${state.selectedGenre.label} • 6x10s (60s)"
     } else {
-        "${aspectOption.code} • $scCount Scene • $activeNiche"
+        "${aspectOption.code} • $activeNiche • ${state.selectedSceneCount}x${state.sceneDurationSeconds}s"
     }
 
     Surface(
@@ -436,7 +436,7 @@ private fun StudioTopAppBar(
                         border = BorderStroke(1.dp, ElectricIndigo.copy(alpha = 0.55f))
                     ) {
                         Text(
-                            text = "v1.0.18",
+                            text = "v1.0.19",
                             modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
                             fontSize = 9.sp,
                             fontWeight = FontWeight.Bold,
@@ -639,9 +639,18 @@ private fun StudioSetupCard(
     onClearAllProductPhotos: () -> Unit
 ) {
     val aspectOption = AspectRatioOption.fromCode(state.selectedAspectRatio)
-    val isDramaMode = state.contentGoal == ContentGoal.DRAMA_SERIES
-    val scCount = if (isDramaMode) 6 else state.selectedSceneCount
-    val perSceneSec = if (isDramaMode) 10 else 5
+    val selectedMode = state.selectedMode
+    val isDramaMode = selectedMode.contains("Drama", ignoreCase = true)
+    val activeNiche = if (state.selectedNichePreset == NichePreset.CUSTOM.label) {
+        state.customNicheText.ifBlank { NichePreset.TECH.label }
+    } else {
+        state.selectedNichePreset
+    }
+    val cardSummary = if (isDramaMode) {
+        "Drama Series · ${aspectOption.code} · ${state.selectedGenre.label} · 6x10s (60s)"
+    } else {
+        "${state.contentGoal.label} · ${aspectOption.code} · $activeNiche · ${state.selectedSceneCount}x${state.sceneDurationSeconds}s"
+    }
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -691,7 +700,7 @@ private fun StudioSetupCard(
                             color = CyanGlow
                         )
                         Text(
-                            text = "${state.contentGoal.label} · ${aspectOption.code} · $scCount×${perSceneSec}s",
+                            text = cardSummary,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold,
                             color = CrispWhite,
@@ -707,7 +716,7 @@ private fun StudioSetupCard(
                 )
             }
 
-            AnimatedVisibility(visible = expanded) {
+            androidx.compose.animation.AnimatedVisibility(visible = expanded) {
                 Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     // 1. Mode Produksi (3 interactive thumb-friendly cards)
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -870,7 +879,7 @@ private fun StudioSetupCard(
                     }
 
                     // 4. Genre Film / Drama (HANYA untuk mode Drama Series)
-                    AnimatedVisibility(visible = isDramaMode) {
+                    androidx.compose.animation.AnimatedVisibility(visible = isDramaMode) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             SectionMiniLabel("GENRE FILM & GAYA MUSIK DRAMA")
                             Row(
@@ -911,7 +920,7 @@ private fun StudioSetupCard(
                     }
 
                     // 5. Durasi Serial Drama (Terkunci 60 Detik) vs Durasi & Jumlah Scene Reguler
-                    AnimatedVisibility(visible = isDramaMode) {
+                    androidx.compose.animation.AnimatedVisibility(visible = isDramaMode) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             SectionMiniLabel("DURASI SERIAL (TERKUNCI 60 DETIK)")
                             Surface(
@@ -919,22 +928,31 @@ private fun StudioSetupCard(
                                 color = ElevatedIndigo,
                                 border = BorderStroke(1.dp, ElectricIndigo.copy(alpha = 0.6f))
                             ) {
-                                Text(
-                                    text = "6 Adegan × 10 Detik = 60 Detik · Dialog Aktor + VO Kondisional + Cliffhanger",
+                                Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(horizontal = 12.dp, vertical = 11.dp),
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = CrispWhite
-                                )
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = "Terkunci: 6 Adegan × 10 Detik = 60 Detik",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = CyanGlow
+                                    )
+                                    Text(
+                                        text = "Dialog aktor langsung Meta AI + VO kondisional per adegan (VO global nonaktif)",
+                                        fontSize = 11.sp,
+                                        color = CrispWhite.copy(alpha = 0.85f)
+                                    )
+                                }
                             }
                         }
                     }
 
-                    AnimatedVisibility(visible = !isDramaMode) {
+                    androidx.compose.animation.AnimatedVisibility(visible = !isDramaMode) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            SectionMiniLabel("DURASI & JUMLAH SCENE (${state.selectedSceneCount * 5} DETIK)")
+                            SectionMiniLabel("DURASI & JUMLAH SCENE (${state.selectedSceneCount * state.sceneDurationSeconds} DETIK)")
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -972,39 +990,41 @@ private fun StudioSetupCard(
                         }
                     }
 
-                    // 6. Suara Narasi Gemini TTS
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SectionMiniLabel("SUARA NARASI (VOICE-OVER)")
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            GeminiVoiceOption.entries.forEach { voice ->
-                                val isSelected = state.selectedVoiceOption == voice
-                                Surface(
-                                    modifier = Modifier
-                                        .defaultMinSize(minHeight = 44.dp)
-                                        .clickable { onSelectVoiceOption(voice) },
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = if (isSelected) ElevatedIndigo else StudioInputBg,
-                                    border = BorderStroke(
-                                        width = if (isSelected) 1.5.dp else 1.dp,
-                                        color = if (isSelected) CyanGlow else CardBorder
-                                    )
-                                ) {
-                                    Box(
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = voice.label,
-                                            fontSize = 12.sp,
-                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
-                                            color = if (isSelected) CrispWhite else CoolGray,
-                                            maxLines = 1
+                    // 6. Suara Narasi Gemini TTS (HANYA untuk Konten Biasa & Konten Jualan)
+                    androidx.compose.animation.AnimatedVisibility(visible = !isDramaMode) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SectionMiniLabel("SUARA VOICE-OVER GEMINI")
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                GeminiVoiceOption.entries.forEach { voice ->
+                                    val isSelected = state.selectedVoiceOption == voice
+                                    Surface(
+                                        modifier = Modifier
+                                            .defaultMinSize(minHeight = 44.dp)
+                                            .clickable { onSelectVoiceOption(voice) },
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = if (isSelected) ElevatedIndigo else StudioInputBg,
+                                        border = BorderStroke(
+                                            width = if (isSelected) 1.5.dp else 1.dp,
+                                            color = if (isSelected) CyanGlow else CardBorder
                                         )
+                                    ) {
+                                        Box(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = voice.label,
+                                                fontSize = 12.sp,
+                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
+                                                color = if (isSelected) CrispWhite else CoolGray,
+                                                maxLines = 1
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -1012,7 +1032,7 @@ private fun StudioSetupCard(
                     }
 
                     // 7. Multi-Cast Character Bible, Latar Lokasi & Background Extras (HANYA Drama Series)
-                    AnimatedVisibility(visible = isDramaMode) {
+                    androidx.compose.animation.AnimatedVisibility(visible = isDramaMode) {
                         val profile = state.dramaSeriesProfile
                         val editableCast = List(maxOf(3, profile.castMembers.size.coerceAtMost(5))) { idx ->
                             profile.castMembers.getOrElse(idx) { "" }
@@ -1244,7 +1264,7 @@ private fun StudioSetupCard(
                     }
 
                     // 8. Brief Produk (HANYA Konten Jualan / Affiliate)
-                    AnimatedVisibility(visible = state.contentGoal == ContentGoal.SALES_AFFILIATE) {
+                    androidx.compose.animation.AnimatedVisibility(visible = !isDramaMode && state.contentGoal == ContentGoal.SALES_AFFILIATE) {
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(16.dp),
@@ -1292,20 +1312,22 @@ private fun StudioSetupCard(
                         }
                     }
 
-                    // 9. Referensi Visual (Model & Produk)
-                    ReferenceUploadSlotsSection(
-                        contentGoal = state.contentGoal,
-                        modelPhotoUri = state.modelPhotoUri,
-                        productPhotoUris = state.productPhotoUris,
-                        onPickModelPhoto = onPickModelPhoto,
-                        onClearModelPhoto = onClearModelPhoto,
-                        onPickProductPhotos = onPickProductPhotos,
-                        onRemoveProductPhoto = onRemoveProductPhoto,
-                        onClearAllProductPhotos = onClearAllProductPhotos
-                    )
+                    // 9. Referensi Visual (Foto Model & Produk - HANYA untuk Konten Biasa & Konten Jualan)
+                    androidx.compose.animation.AnimatedVisibility(visible = !isDramaMode) {
+                        ReferenceUploadSlotsSection(
+                            contentGoal = state.contentGoal,
+                            modelPhotoUri = state.modelPhotoUri,
+                            productPhotoUris = state.productPhotoUris,
+                            onPickModelPhoto = onPickModelPhoto,
+                            onClearModelPhoto = onClearModelPhoto,
+                            onPickProductPhotos = onPickProductPhotos,
+                            onRemoveProductPhoto = onRemoveProductPhoto,
+                            onClearAllProductPhotos = onClearAllProductPhotos
+                        )
+                    }
 
                     // 10. Topik / Niche Konten (HANYA untuk Konten Biasa & Konten Jualan)
-                    AnimatedVisibility(visible = !isDramaMode) {
+                    androidx.compose.animation.AnimatedVisibility(visible = !isDramaMode) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             SectionMiniLabel("NICHE & TOPIK KONTEN")
                             Row(
