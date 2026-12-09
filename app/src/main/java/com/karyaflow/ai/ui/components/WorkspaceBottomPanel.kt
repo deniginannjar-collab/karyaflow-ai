@@ -309,6 +309,7 @@ private fun IdeasWorkspaceSection(
             .split(Regex("[\\s&/,_-]+"))
             .filter { it.length >= 3 }
     }
+    val isDrama = state.contentGoal == ContentGoal.DRAMA_SERIES
     val filteredTrends = remember(state.trendingTopics, state.trendsFilterByNiche, nicheTokens) {
         if (!state.trendsFilterByNiche || nicheTokens.isEmpty()) {
             state.trendingTopics
@@ -321,139 +322,141 @@ private fun IdeasWorkspaceSection(
         }
     }
 
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = StudioInputBg,
-        border = BorderStroke(1.dp, CardBorder)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+    androidx.compose.animation.AnimatedVisibility(visible = !isDrama) {
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = StudioInputBg,
+            border = BorderStroke(1.dp, CardBorder)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Row(
-                    modifier = Modifier.weight(1f),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.TrendingUp,
-                        contentDescription = null,
-                        tint = CyanGlow,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Column {
-                        Text(
-                            text = "TREN REAL-TIME (${if (state.audienceTarget == AudienceTarget.GLOBAL_ENGLISH) "GLOBAL" else "INDONESIA"})",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 0.5.sp,
-                            color = CrispWhite
-                        )
-                        Text(
-                            text = "${state.trendingTopics.size} topik terdeteksi",
-                            fontSize = 11.sp,
-                            color = CoolGray
-                        )
-                    }
-                }
-                OutlinedButton(
-                    onClick = onRefreshTrendingTopics,
-                    enabled = !state.isLoadingTrends,
-                    modifier = Modifier.defaultMinSize(minHeight = 40.dp),
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, CardBorder),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                ) {
-                    if (state.isLoadingTrends) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(12.dp),
-                            strokeWidth = 2.dp,
-                            color = CyanGlow
-                        )
-                    } else {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = "Segarkan Tren",
+                            imageVector = Icons.Rounded.TrendingUp,
+                            contentDescription = null,
                             tint = CyanGlow,
-                            modifier = Modifier.size(14.dp)
+                            modifier = Modifier.size(18.dp)
                         )
+                        Column {
+                            Text(
+                                text = "TREN REAL-TIME (${if (state.audienceTarget == AudienceTarget.GLOBAL_ENGLISH) "GLOBAL" else "INDONESIA"})",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.5.sp,
+                                color = CrispWhite
+                            )
+                            Text(
+                                text = "${state.trendingTopics.size} topik terdeteksi",
+                                fontSize = 11.sp,
+                                color = CoolGray
+                            )
+                        }
                     }
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text("Refresh", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = CrispWhite)
+                    OutlinedButton(
+                        onClick = onRefreshTrendingTopics,
+                        enabled = !state.isLoadingTrends,
+                        modifier = Modifier.defaultMinSize(minHeight = 40.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, CardBorder),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        if (state.isLoadingTrends) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(12.dp),
+                                strokeWidth = 2.dp,
+                                color = CyanGlow
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = "Segarkan Tren",
+                                tint = CyanGlow,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text("Refresh", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = CrispWhite)
+                    }
                 }
-            }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                FilterChip(
-                    selected = state.trendsFilterByNiche,
-                    onClick = { onToggleTrendsFilterByNiche(!state.trendsFilterByNiche) },
-                    modifier = Modifier.defaultMinSize(minHeight = 40.dp),
-                    label = {
-                        Text(
-                            text = "Sesuaikan Niche ($activeNiche)",
-                            fontSize = 11.sp
-                        )
-                    },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = ElevatedIndigo,
-                        selectedLabelColor = CrispWhite,
-                        containerColor = SlateNavy,
-                        labelColor = CoolGray
-                    ),
-                    border = FilterChipDefaults.filterChipBorder(
-                        enabled = true,
-                        selected = state.trendsFilterByNiche,
-                        borderColor = CardBorder,
-                        selectedBorderColor = ElectricIndigo
-                    )
-                )
-            }
-
-            if (state.trendsError != null && state.trendingTopics.isEmpty()) {
-                Text(
-                    text = state.trendsError,
-                    fontSize = 11.sp,
-                    color = CoolGray
-                )
-            } else if (filteredTrends.isNotEmpty()) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    filteredTrends.take(15).forEach { topic ->
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = SlateNavy,
-                            border = BorderStroke(1.dp, CardBorder)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    FilterChip(
+                        selected = state.trendsFilterByNiche,
+                        onClick = { onToggleTrendsFilterByNiche(!state.trendsFilterByNiche) },
+                        modifier = Modifier.defaultMinSize(minHeight = 40.dp),
+                        label = {
+                            Text(
+                                text = "Sesuaikan Niche ($activeNiche)",
+                                fontSize = 11.sp
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = ElevatedIndigo,
+                            selectedLabelColor = CrispWhite,
+                            containerColor = SlateNavy,
+                            labelColor = CoolGray
+                        ),
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = state.trendsFilterByNiche,
+                            borderColor = CardBorder,
+                            selectedBorderColor = ElectricIndigo
+                        )
+                    )
+                }
+
+                if (state.trendsError != null && state.trendingTopics.isEmpty()) {
+                    Text(
+                        text = state.trendsError,
+                        fontSize = 11.sp,
+                        color = CoolGray
+                    )
+                } else if (filteredTrends.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        filteredTrends.take(15).forEach { topic ->
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = SlateNavy,
+                                border = BorderStroke(1.dp, CardBorder)
                             ) {
-                                Text(
-                                    text = topic.title,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = CrispWhite
-                                )
-                                if (topic.approxTraffic.isNotBlank()) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
                                     Text(
-                                        text = "• ${topic.approxTraffic}",
-                                        fontSize = 9.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = StudioEmerald
+                                        text = topic.title,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = CrispWhite
                                     )
+                                    if (topic.approxTraffic.isNotBlank()) {
+                                        Text(
+                                            text = "• ${topic.approxTraffic}",
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = StudioEmerald
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -464,7 +467,6 @@ private fun IdeasWorkspaceSection(
     }
 
     if (state.ideas.isEmpty()) {
-        val isDrama = state.contentGoal == ContentGoal.DRAMA_SERIES
         val aspectOption = AspectRatioOption.fromCode(state.selectedAspectRatio)
         val scCount = if (isDrama) 6 else state.selectedSceneCount
         val perSceneSec = if (isDrama) 10 else 5

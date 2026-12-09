@@ -30,6 +30,8 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.StringReader
+import java.net.HttpURLConnection
+import java.net.URL
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.UUID
@@ -40,9 +42,9 @@ class GeminiService(
 ) {
 
     private val client = OkHttpClient.Builder()
-        .connectTimeout(25, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
-        .writeTimeout(25, TimeUnit.SECONDS)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
         .build()
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
@@ -503,9 +505,10 @@ class GeminiService(
         runCatching {
             val raw = callGeminiJson(
                 prompt = prompt,
-                useGoogleSearch = true,
-                temperature = 1.25,
-                topP = 0.95
+                useGoogleSearch = false,
+                temperature = 1.15,
+                topP = 0.95,
+                maxOutputTokens = 4096
             )
             val obj = JSONObject(extractJsonObject(raw))
             val resolvedTitle = if (isNextEpisode && seriesProfile.seriesTitle.isNotBlank()) {
@@ -754,9 +757,10 @@ class GeminiService(
         runCatching {
             val raw = callGeminiJson(
                 prompt = prompt,
-                useGoogleSearch = true,
-                temperature = 1.2,
-                topP = 0.95
+                useGoogleSearch = !isDrama,
+                temperature = if (isDrama) 1.15 else 1.2,
+                topP = 0.95,
+                maxOutputTokens = 4096
             )
             val cleaned = extractJsonArray(raw)
             val arr = JSONArray(cleaned)
@@ -801,58 +805,327 @@ class GeminiService(
         storyGenre: StoryGenre = StoryGenre.DRAMA_ID,
         dramaSeriesProfile: DramaSeriesProfile = DramaSeriesProfile(),
         previousScriptSummary: String = "",
+        isNextEpisode: Boolean = false,
         requestId: String = UUID.randomUUID().toString(),
         timestamp: Long = System.currentTimeMillis(),
-        temperature: Double = 1.25
+        temperature: Double = 1.15
     ): Result<Pair<DramaSeriesProfile, VideoScript>> = withContext(Dispatchers.IO) {
-        val cleanProfile = if (previousScriptSummary.isNotBlank()) {
+        val targetEpisode = if (isNextEpisode) {
+            dramaSeriesProfile.episodeNumber.coerceAtLeast(1) + 1
+        } else {
+            dramaSeriesProfile.episodeNumber.coerceAtLeast(1)
+        }
+        val baseProfile = if (previousScriptSummary.isNotBlank()) {
             DramaSeriesProfile(
-                episodeNumber = dramaSeriesProfile.episodeNumber.coerceAtLeast(1),
+                episodeNumber = targetEpisode,
                 includeBackgroundExtras = dramaSeriesProfile.includeBackgroundExtras
             )
         } else {
-            dramaSeriesProfile
+            dramaSeriesProfile.copy(episodeNumber = targetEpisode)
         }
-        val bibleResult = generateDramaSeriesBible(
-            seriesProfile = cleanProfile,
-            storyGenre = storyGenre,
-            audienceTarget = audienceTarget,
-            aspectRatio = aspectRatio,
-            niche = niche,
-            isNextEpisode = false,
-            trendingTopics = trendingTopics,
-            useDemoMode = useDemoMode,
-            previousScriptSummary = previousScriptSummary,
-            requestId = requestId,
-            timestamp = timestamp
-        )
-        val freshProfile = bibleResult.getOrElse { return@withContext Result.failure(it) }
-        val revisedIdea = idea.copy(
-            title = "${freshProfile.seriesTitle} — Episode ${freshProfile.episodeNumber}",
-            hookAngle = freshProfile.synopsis
-        )
-        val scriptResult = generateAndPolishScript(
-            niche = niche,
-            contentGoal = ContentGoal.DRAMA_SERIES,
-            salesBrief = SalesProductBrief(),
-            audienceTarget = audienceTarget,
-            sceneCount = 6,
-            idea = revisedIdea,
-            revisionNote = revisionNote,
-            trendingTopics = trendingTopics,
-            recentIdeaHistory = recentIdeaHistory,
-            useDemoMode = useDemoMode,
-            hasModelPhoto = hasModelPhoto,
-            productPhotoCount = 0,
-            aspectRatio = aspectRatio,
-            storyGenre = storyGenre,
-            dramaSeriesProfile = freshProfile,
-            previousScriptSummary = previousScriptSummary,
-            requestId = requestId,
-            timestamp = timestamp,
-            temperature = temperature
-        )
-        scriptResult.map { freshProfile to it }
+
+        if (useDemoMode) {
+            val demoProfile = demoDramaBible(
+                seriesProfile = baseProfile,
+                storyGenre = storyGenre,
+                audienceTarget = audienceTarget,
+                isNextEpisode = isNextEpisode,
+                targetEpisode = targetEpisode
+            )
+            val demoEpIdea = idea.copy(
+                title = "${demoProfile.seriesTitle} — Episode ${demoProfile.episodeNumber}",
+                hookAngle = demoProfile.synopsis
+            )
+            val demoEpScript = demoScript(
+                niche = niche,
+                contentGoal = ContentGoal.DRAMA_SERIES,
+                salesBrief = SalesProductBrief(),
+                audienceTarget = audienceTarget,
+                sceneCount = 6,
+                sceneDurationSec = 10,
+                idea = demoEpIdea,
+                revisionNote = revisionNote,
+                hasModelPhoto = hasModelPhoto,
+                productPhotoCount = 0,
+                aspectRatio = aspectRatio,
+                storyGenre = storyGenre,
+                dramaSeriesProfile = demoProfile
+            )
+            return@withContext Result.success(demoProfile to demoEpScript)
+        }
+        if (!hasApiKey) {
+            return@withContext Result.failure(
+                IllegalStateException("GEMINI_API_KEY belum tersedia. Silakan lengkapi API key atau aktifkan Mode Demo.")
+            )
+        }
+
+        val isEnglish = audienceTarget == AudienceTarget.GLOBAL_ENGLISH
+        val requestSeed = "$timestamp-${requestId.take(12)}"
+        val genreNamingDirective = genreCharacterNamingRule(storyGenre, isEnglish)
+        val antiRepeatDirective = if (previousScriptSummary.isNotBlank()) {
+            if (isEnglish) {
+                "STRICTLY FORBIDDEN to reuse any character names, locations, or conflict from the previous script: [$previousScriptSummary]. Create a 100% BRAND-NEW cast, setting, and story."
+            } else {
+                "DILARANG KERAS memakai ulang nama tokoh, lokasi, atau konflik dari naskah sebelumnya: [$previousScriptSummary]. Wajib ciptakan tokoh, lokasi, dan cerita yang 100% BARU."
+            }
+        } else {
+            ""
+        }
+        val noteSection = if (revisionNote.isNullOrBlank()) {
+            ""
+        } else {
+            if (isEnglish) "Mandatory revision note: $revisionNote" else "Catatan revisi wajib: $revisionNote"
+        }
+        val modelDirective = if (hasModelPhoto) {
+            "For Scene 1, Scene 2, and Scene 6, include exact face & identity reference to the attached Model photo."
+        } else if (storyGenre.isAnimated3D) {
+            "Use consistent 3D CGI animated characters across all 6 scenes."
+        } else {
+            "Use consistent photorealistic human characters across all 6 scenes."
+        }
+        val extrasRule = if (baseProfile.includeBackgroundExtras) {
+            "BACKGROUND EXTRAS ON: set short English backgroundExtras (6-12 words) per scene."
+        } else {
+            "BACKGROUND EXTRAS OFF: set backgroundExtras to \"\" for every scene."
+        }
+        val lockedTitle = if (previousScriptSummary.isBlank() && baseProfile.seriesTitle.isNotBlank()) baseProfile.seriesTitle.trim() else ""
+        val lockedLocation = if (previousScriptSummary.isBlank() && baseProfile.mainLocation.isNotBlank()) baseProfile.mainLocation.trim() else ""
+        val lockedCast = if (previousScriptSummary.isBlank() && baseProfile.castMembers.isNotEmpty()) baseProfile.castMembers else emptyList()
+        val prevCliff = if (isNextEpisode) baseProfile.lastCliffhangerSummary.ifBlank { baseProfile.synopsis } else ""
+
+        val prompt = if (isEnglish) {
+            """
+                [REQUEST_ID: $requestId | SEED: $requestSeed]
+                You are a Showrunner & Cinematographer creating Episode $targetEpisode of a 1-MINUTE MICRO-DRAMA SERIES (6 scenes × 10s = 60s, ${aspectRatio.label}, Genre: ${storyGenre.label}).
+                STRICT LANGUAGE RULE: 100% NATIVE ENGLISH across all text fields.
+                $genreNamingDirective
+                $antiRepeatDirective
+                $noteSection
+                $modelDirective
+                $extrasRule
+                ${if (lockedTitle.isNotBlank()) "Locked Series Title: \"$lockedTitle\"" else ""}
+                ${if (lockedLocation.isNotBlank()) "Locked Main Location: \"$lockedLocation\"" else ""}
+                ${if (lockedCast.isNotEmpty()) "Locked Cast: ${lockedCast.joinToString("; ")}" else "Create 3-4 distinct recurring characters (Lead 1, Lead 2, Antagonist/Supporting with age, hair, exact outfit+colors)."}
+                ${if (prevCliff.isNotBlank()) "Continue directly from Episode ${targetEpisode - 1} cliffhanger: \"$prevCliff\"" else ""}
+                6-SCENE ARC: 1. Conflict Hook -> 2. Reaction -> 3. Escalation -> 4. Turning Point -> 5. Climax -> 6. Cliffhanger.
+                RULES:
+                - Generate EXACTLY 6 scenes in "scenes" (sceneIndex 1..6, timeWindow: "00:00 - 00:10" .. "00:50 - 01:00").
+                - "dialogAktor": spoken dialogue between actors in English (15-24 words).
+                - "narasiVo": inner monologue ONLY if essential; otherwise "".
+                - "visualPrompt": dense English cinema blocking starting with "${aspectRatio.promptPrefix}" (no on-screen text).
+                Reply ONLY with a valid JSON object:
+                {
+                  "seriesTitle": "${lockedTitle.ifBlank { "Punchy original series title" }}",
+                  "episodeNumber": $targetEpisode,
+                  "synopsis": "2-sentence gripping synopsis",
+                  "mainLocation": "${lockedLocation.ifBlank { "Detailed English location & lighting" }}",
+                  "castMembers": ${if (lockedCast.isNotEmpty()) JSONArray(lockedCast).toString() else "[\"Name 1 (Lead 1, age, hair, outfit)\",\"Name 2 (Lead 2, age, hair, outfit)\",\"Name 3 (Antagonist, age, hair, outfit)\"]"},
+                  "characterBible": "Concise English cast & location summary",
+                  "cliffhangerSummary": "Exact Scene 6 cliffhanger",
+                  "hook": "Scene 1 key dialog",
+                  "body": "Scenes 2-5 conflict summary",
+                  "cta": "Scene 6 cliffhanger tease",
+                  "selfCritiqueNote": "Pacing & blocking summary",
+                  "estimatedSeconds": 60,
+                  "scenes": [
+                    {
+                      "sceneIndex": 1,
+                      "timeWindow": "00:00 - 00:10",
+                      "roleLabel": "Conflict Hook",
+                      "castInScene": ["Name 1", "Name 2"],
+                      "backgroundExtras": "",
+                      "dialogAktor": "Name 1: '...' Name 2: '...'",
+                      "narasiVo": "",
+                      "visualPrompt": "${aspectRatio.promptPrefix}35mm cinema blocking..."
+                    }
+                  ]
+                }
+            """.trimIndent()
+        } else {
+            """
+                [REQUEST_ID: $requestId | SEED: $requestSeed]
+                Kamu adalah Showrunner & Sutradara SERIAL DRAMA 1 MENIT (6 Adegan × 10 detik = 60s, ${aspectRatio.label}, Genre: ${storyGenre.label}).
+                $genreNamingDirective
+                $antiRepeatDirective
+                $noteSection
+                $modelDirective
+                $extrasRule
+                ${if (lockedTitle.isNotBlank()) "Judul Serial Tetap: \"$lockedTitle\"" else ""}
+                ${if (lockedLocation.isNotBlank()) "Lokasi Utama Tetap: \"$lockedLocation\"" else ""}
+                ${if (lockedCast.isNotEmpty()) "Pemeran Tetap: ${lockedCast.joinToString("; ")}" else "Buat 3-4 tokoh tetap dalam Bahasa Inggris (Tokoh Utama 1, Tokoh Utama 2, Antagonis/Pendukung lengkap usia, rambut, pakaian+warna)."}
+                ${if (prevCliff.isNotBlank()) "WAJIB LANJUTKAN CLIFFHANGER EPISODE ${targetEpisode - 1}: \"$prevCliff\"" else ""}
+                ALUR 6 ADEGAN: 1. Hook Konflik -> 2. Reaksi -> 3. Konflik Memanas -> 4. Titik Balik -> 5. Klimaks -> 6. Cliffhanger.
+                ATURAN:
+                - Hasilkan TEPAT 6 adegan di "scenes" (sceneIndex 1..6, timeWindow: "00:00 - 00:10" s.d. "00:50 - 01:00").
+                - "dialogAktor": percakapan langsung antar-tokoh Bahasa Indonesia natural (15–24 kata) untuk diucapkan aktor.
+                - "narasiVo": suara batin HANYA jika benar-benar perlu; jika dialog sudah kuat wajib "".
+                - "visualPrompt": arahan sinematik Bahasa Inggris padat diawali "${aspectRatio.promptPrefix}" (tanpa teks di layar).
+                Balas HANYA JSON object valid:
+                {
+                  "seriesTitle": "${lockedTitle.ifBlank { "Judul serial baru yang kuat" }}",
+                  "episodeNumber": $targetEpisode,
+                  "synopsis": "Sinopsis 2 kalimat Bahasa Indonesia yang emosional",
+                  "mainLocation": "${lockedLocation.ifBlank { "Detailed English location & lighting" }}",
+                  "castMembers": ${if (lockedCast.isNotEmpty()) JSONArray(lockedCast).toString() else "[\"Name 1 (Tokoh Utama 1, age, hair, outfit)\",\"Name 2 (Tokoh Utama 2, age, hair, outfit)\",\"Name 3 (Antagonis, age, hair, outfit)\"]"},
+                  "characterBible": "Concise English cast & location summary",
+                  "cliffhangerSummary": "Ringkasan cliffhanger akhir Scene 6",
+                  "hook": "Ringkasan dialog Scene 1",
+                  "body": "Ringkasan konflik Scene 2-5",
+                  "cta": "Pancingan cliffhanger Scene 6",
+                  "selfCritiqueNote": "Catatan ritme drama & multi-cast",
+                  "estimatedSeconds": 60,
+                  "scenes": [
+                    {
+                      "sceneIndex": 1,
+                      "timeWindow": "00:00 - 00:10",
+                      "roleLabel": "Hook Konflik",
+                      "castInScene": ["Tokoh 1", "Tokoh 2"],
+                      "backgroundExtras": "",
+                      "dialogAktor": "Tokoh 1: '...' Tokoh 2: '...'",
+                      "narasiVo": "",
+                      "visualPrompt": "${aspectRatio.promptPrefix}35mm cinematic blocking..."
+                    }
+                  ]
+                }
+            """.trimIndent()
+        }
+
+        runCatching {
+            val raw = callGeminiJson(
+                prompt = prompt,
+                useGoogleSearch = false,
+                temperature = if (previousScriptSummary.isBlank()) 1.15 else temperature,
+                topP = 0.95,
+                maxOutputTokens = 4096
+            )
+            val obj = JSONObject(extractJsonObject(raw))
+            val resolvedTitle = lockedTitle.ifBlank { obj.optString("seriesTitle").trim() }
+            if (resolvedTitle.isBlank()) {
+                throw IllegalStateException("Gemini tidak mengembalikan judul serial. Silakan coba lagi.")
+            }
+            val parsedCastArr = obj.optJSONArray("castMembers")
+            val parsedCast = if (parsedCastArr != null) {
+                buildList {
+                    for (i in 0 until parsedCastArr.length()) {
+                        val entry = parsedCastArr.optString(i).trim()
+                        if (entry.isNotBlank()) add(entry)
+                    }
+                }.take(5)
+            } else {
+                emptyList()
+            }
+            val finalCast = lockedCast.ifEmpty { parsedCast }
+            val finalLocation = lockedLocation.ifBlank {
+                obj.optString("mainLocation").trim().ifBlank {
+                    obj.optString("masterVisualAnchor").trim()
+                }
+            }
+            val resolvedSynopsis = obj.optString("synopsis").trim().ifBlank { obj.optString("hook").trim() }
+            val resolvedBible = obj.optString("characterBible").trim()
+                .ifBlank { obj.optString("masterVisualAnchor").trim() }
+                .ifBlank { "Cast: ${finalCast.joinToString("; ")}. Location: $finalLocation" }
+
+            val finalProfile = DramaSeriesProfile(
+                seriesTitle = resolvedTitle,
+                episodeNumber = targetEpisode,
+                synopsis = resolvedSynopsis,
+                characterBible = resolvedBible,
+                lastCliffhangerSummary = "",
+                mainLocation = finalLocation,
+                castMembers = finalCast,
+                includeBackgroundExtras = baseProfile.includeBackgroundExtras
+            )
+
+            val arr = obj.optJSONArray("scenes")
+                ?: throw IllegalStateException("Respons Gemini tidak memuat daftar 6 adegan drama.")
+            if (arr.length() == 0) {
+                throw IllegalStateException("Daftar adegan drama dari Gemini kosong.")
+            }
+
+            val parsedScenes = buildList {
+                for (i in 0 until minOf(arr.length(), 6)) {
+                    val sObj = arr.getJSONObject(i)
+                    val idx = i + 1
+                    val castArr = sObj.optJSONArray("castInScene")
+                    val castList = if (castArr != null) {
+                        buildList {
+                            for (c in 0 until castArr.length()) {
+                                val cName = castArr.optString(c).trim()
+                                if (cName.isNotBlank()) add(cName)
+                            }
+                        }
+                    } else {
+                        finalCast.take(3)
+                    }
+                    val extrasText = if (finalProfile.includeBackgroundExtras) {
+                        sObj.optString("backgroundExtras").trim()
+                    } else {
+                        ""
+                    }
+                    val dialogText = sObj.optString("dialogAktor").trim()
+                        .ifBlank { sObj.optString("voiceOverLine").trim() }
+                    if (dialogText.isBlank()) {
+                        throw IllegalStateException("Dialog adegan $idx dari Gemini kosong. Silakan coba lagi.")
+                    }
+                    val narasiText = sObj.optString("narasiVo").trim()
+                    val hasVo = narasiText.isNotBlank()
+                    val vp = sObj.optString("visualPrompt").trim()
+                    val finalVp = buildDramaCinematicVisualPrompt(
+                        rawActionPrompt = vp.ifBlank { "Dramatic confrontation in scene $idx" },
+                        dramaProfile = finalProfile,
+                        castInScene = castList,
+                        backgroundExtras = extrasText,
+                        dialogAktor = dialogText,
+                        sceneIndex = idx,
+                        audienceTarget = audienceTarget,
+                        aspectRatio = aspectRatio,
+                        storyGenre = storyGenre
+                    )
+                    val combinedDisplayVo = if (hasVo) narasiText else dialogText
+                    add(
+                        ScenePrompt(
+                            sceneIndex = idx,
+                            timeWindow = sObj.optString("timeWindow").ifBlank { defaultTimeWindow(idx, 10) },
+                            roleLabel = sObj.optString("roleLabel").ifBlank { "Adegan $idx" },
+                            voiceOverLine = combinedDisplayVo,
+                            visualPrompt = finalVp,
+                            durationSec = 10,
+                            referenceType = resolveSceneReferenceType(idx, ContentGoal.DRAMA_SERIES, hasModelPhoto, 0),
+                            dialogAktor = dialogText,
+                            narasiVo = narasiText,
+                            voEnabled = hasVo,
+                            castInScene = castList,
+                            backgroundExtras = extrasText
+                        )
+                    )
+                }
+            }
+
+            val hookText = obj.optString("hook").ifBlank {
+                parsedScenes.firstOrNull()?.let { it.dialogAktor.ifBlank { it.narasiVo } }.orEmpty()
+            }
+            val bodyText = obj.optString("body").ifBlank {
+                parsedScenes.drop(1).dropLast(1).joinToString(" ") { it.dialogAktor.ifBlank { it.narasiVo } }
+            }
+            val ctaText = obj.optString("cta").ifBlank {
+                parsedScenes.lastOrNull()?.let { it.dialogAktor.ifBlank { it.narasiVo } }.orEmpty()
+            }
+            val cliffhangerText = obj.optString("cliffhangerSummary").trim().ifBlank { ctaText }
+
+            val script = VideoScript(
+                hook = hookText,
+                body = bodyText,
+                cta = ctaText,
+                selfCritiqueNote = obj.optString("selfCritiqueNote").ifBlank {
+                    "Naskah Drama Series (${parsedScenes.size} adegan × 10s = 60s) siap dicek."
+                },
+                estimatedSeconds = 60,
+                scenes = parsedScenes,
+                masterVisualAnchor = resolvedBible,
+                cliffhangerSummary = cliffhangerText
+            )
+            finalProfile.copy(lastCliffhangerSummary = cliffhangerText) to script
+        }
     }
 
     suspend fun generateAndPolishScript(
@@ -1211,9 +1484,10 @@ class GeminiService(
         runCatching {
             val raw = callGeminiJson(
                 prompt = prompt,
-                useGoogleSearch = true,
-                temperature = temperature,
-                topP = 0.95
+                useGoogleSearch = !isDrama,
+                temperature = if (isDrama && previousScriptSummary.isBlank()) 1.15 else temperature,
+                topP = 0.95,
+                maxOutputTokens = 4096
             )
             val cleaned = extractJsonObject(raw)
             val obj = JSONObject(cleaned)
@@ -1628,11 +1902,7 @@ class GeminiService(
                 "Ucapkan dalam Bahasa Indonesia natural (${storyGenre.ttsMoodId}) yang jernih, penuh penghayatan, dan berkarakter:\n\n$cleanScript"
             }
 
-            val ttsModels = listOf(
-                "gemini-3.8-flash-lite-tts",
-                "gemini-2.5-pro-preview-tts",
-                "gemini-3.5-flash-lite"
-            )
+            val ttsModel = "gemini-3.8-flash-lite-tts"
             val bodyJson = JSONObject().apply {
                 put(
                     "contents",
@@ -1664,68 +1934,53 @@ class GeminiService(
                 )
             }
 
-            var resolvedBytes: ByteArray? = null
-            var resolvedMimeType = "audio/L16;rate=24000"
-            var lastErrorMsg = "Gemini TTS gagal menghasilkan audio."
+            val url = "https://generativelanguage.googleapis.com/v1beta/models/$ttsModel:generateContent?key=$apiKey"
+            val connection = (URL(url).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 15000
+                readTimeout = 25000
+                doInput = true
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            }
 
-            for ((idx, ttsModel) in ttsModels.withIndex()) {
-                val url = "https://generativelanguage.googleapis.com/v1beta/models/$ttsModel:generateContent?key=$apiKey"
-                val request = Request.Builder()
-                    .url(url)
-                    .post(bodyJson.toString().toRequestBody(jsonMediaType))
-                    .build()
-
-                var attemptBytes: ByteArray? = null
-                client.newCall(request).execute().use { response ->
-                    val rawBody = response.body?.string().orEmpty()
-                    if (!response.isSuccessful) {
-                        lastErrorMsg = "Gemini TTS error (${response.code}): ${rawBody.take(180)}"
-                        val isModelFallbackable = response.code == 404 || response.code == 400
-                        if (!isModelFallbackable || idx >= ttsModels.lastIndex) {
-                            throw IllegalStateException(lastErrorMsg)
-                        }
-                    } else {
-                        val root = JSONObject(rawBody)
-                        val candidates = root.optJSONArray("candidates")
-                        val parts = candidates?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
-                        var inlineData: JSONObject? = null
-                        if (parts != null) {
-                            for (i in 0 until parts.length()) {
-                                val candidatePart = parts.getJSONObject(i)
-                                if (candidatePart.has("inlineData")) {
-                                    inlineData = candidatePart.getJSONObject("inlineData")
-                                    break
-                                }
-                            }
-                        }
-                        if (inlineData == null) {
-                            lastErrorMsg = "Audio inlineData tidak ditemukan di respons Gemini TTS ($ttsModel)."
-                            if (idx >= ttsModels.lastIndex) {
-                                throw IllegalStateException(lastErrorMsg)
-                            }
-                        } else {
-                            val base64Audio = inlineData.getString("data")
-                            resolvedMimeType = inlineData.optString("mimeType", "audio/L16;rate=24000")
-                            val decoded = Base64.decode(base64Audio, Base64.DEFAULT)
-                            if (decoded.isEmpty()) {
-                                lastErrorMsg = "Data audio Gemini TTS kosong ($ttsModel)."
-                                if (idx >= ttsModels.lastIndex) {
-                                    throw IllegalStateException(lastErrorMsg)
-                                }
-                            } else {
-                                attemptBytes = decoded
-                            }
-                        }
-                    }
+            val (responseCode, rawBody) = try {
+                connection.outputStream.use { os ->
+                    os.write(bodyJson.toString().toByteArray(Charsets.UTF_8))
+                    os.flush()
                 }
+                val code = connection.responseCode
+                val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+                val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                code to body
+            } finally {
+                connection.disconnect()
+            }
 
-                if (attemptBytes != null) {
-                    resolvedBytes = attemptBytes
+            if (responseCode !in 200..299) {
+                throw IllegalStateException("Gemini TTS error ($responseCode): ${rawBody.take(180)}")
+            }
+
+            val root = JSONObject(rawBody)
+            val candidates = root.optJSONArray("candidates")
+                ?: throw IllegalStateException("Respons Gemini TTS kosong.")
+            val parts = candidates.getJSONObject(0).getJSONObject("content").getJSONArray("parts")
+            var inlineData: JSONObject? = null
+            for (i in 0 until parts.length()) {
+                val candidatePart = parts.getJSONObject(i)
+                if (candidatePart.has("inlineData")) {
+                    inlineData = candidatePart.getJSONObject("inlineData")
                     break
                 }
             }
-
-            val decodedBytes = resolvedBytes ?: throw IllegalStateException(lastErrorMsg)
+            val dataObj = inlineData
+                ?: throw IllegalStateException("Audio inlineData tidak ditemukan di respons Gemini TTS.")
+            val base64Audio = dataObj.getString("data")
+            val resolvedMimeType = dataObj.optString("mimeType", "audio/L16;rate=24000")
+            val decodedBytes = Base64.decode(base64Audio, Base64.DEFAULT)
+            if (decodedBytes.isEmpty()) {
+                throw IllegalStateException("Data audio Gemini TTS kosong.")
+            }
 
             val isAlreadyWav = decodedBytes.size >= 4 &&
                 decodedBytes[0] == 'R'.code.toByte() &&
@@ -1786,75 +2041,63 @@ class GeminiService(
         prompt: String,
         useGoogleSearch: Boolean = false,
         temperature: Double = 1.0,
-        topP: Double = 0.95
+        topP: Double = 0.95,
+        maxOutputTokens: Int = 4096
     ): String {
         val apiKey = resolveApiKey()
         if (apiKey.isBlank()) {
             throw IllegalStateException("GEMINI_API_KEY belum tersedia. Silakan masukkan API Key Gemini atau aktifkan Mode Demo.")
         }
-        val candidateModels = listOf(
-            "gemini-3.5-flash-lite",
-            "gemini-2.5-pro"
-        )
-
-        fun executeCall(modelName: String, withSearchTool: Boolean): Pair<Int, String> {
-            val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelName:generateContent?key=$apiKey"
-            val bodyJson = JSONObject().apply {
-                put(
-                    "contents",
-                    JSONArray().put(
-                        JSONObject().put(
-                            "parts",
-                            JSONArray().put(JSONObject().put("text", prompt))
-                        )
+        val url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=$apiKey"
+        val bodyJson = JSONObject().apply {
+            put(
+                "contents",
+                JSONArray().put(
+                    JSONObject().put(
+                        "parts",
+                        JSONArray().put(JSONObject().put("text", prompt))
                     )
                 )
-                if (withSearchTool) {
-                    put(
-                        "tools",
-                        JSONArray().put(JSONObject().put("google_search", JSONObject()))
-                    )
-                }
+            )
+            if (useGoogleSearch) {
                 put(
-                    "generationConfig",
-                    JSONObject().apply {
-                        if (!withSearchTool) {
-                            put("responseMimeType", "application/json")
-                        }
-                        put("temperature", temperature)
-                        put("topP", topP)
+                    "tools",
+                    JSONArray().put(JSONObject().put("google_search", JSONObject()))
+                )
+            }
+            put(
+                "generationConfig",
+                JSONObject().apply {
+                    if (!useGoogleSearch) {
+                        put("responseMimeType", "application/json")
                     }
-                )
-            }
-
-            val request = Request.Builder()
-                .url(url)
-                .post(bodyJson.toString().toRequestBody(jsonMediaType))
-                .build()
-
-            client.newCall(request).execute().use { response ->
-                return response.code to response.body?.string().orEmpty()
-            }
+                    put("temperature", temperature)
+                    put("topP", topP)
+                    put("maxOutputTokens", maxOutputTokens)
+                }
+            )
         }
 
-        var finalCode = 0
-        var finalRawBody = ""
-        for ((index, modelName) in candidateModels.withIndex()) {
-            var (code, rawBody) = executeCall(modelName, useGoogleSearch)
-            if ((code == 400 || code == 403) && useGoogleSearch) {
-                val retry = executeCall(modelName, false)
-                code = retry.first
-                rawBody = retry.second
+        val connection = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 15000
+            readTimeout = 25000
+            doInput = true
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+        }
+
+        val (finalCode, finalRawBody) = try {
+            connection.outputStream.use { os ->
+                os.write(bodyJson.toString().toByteArray(Charsets.UTF_8))
+                os.flush()
             }
-            finalCode = code
-            finalRawBody = rawBody
-            if (code in 200..299) {
-                break
-            }
-            val hasFallback = index < candidateModels.lastIndex
-            if (code != 404 || !hasFallback) {
-                throw IllegalStateException("Gemini API error ($code): ${rawBody.take(180)}")
-            }
+            val code = connection.responseCode
+            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+            val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            code to body
+        } finally {
+            connection.disconnect()
         }
 
         if (finalCode !in 200..299) {

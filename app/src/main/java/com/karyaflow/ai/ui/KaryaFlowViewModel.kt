@@ -28,7 +28,9 @@ import com.karyaflow.ai.domain.model.VideoScript
 import com.karyaflow.ai.domain.model.WorkflowStep
 import com.karyaflow.ai.schedule.DailyScheduleManager
 import com.karyaflow.ai.util.VideoProductionManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -385,80 +387,88 @@ class KaryaFlowViewModel(
         }
         activeProductionJob?.cancel()
         activeProductionJob = viewModelScope.launch {
-            videoManager.resetProductionFiles()
-            refreshLocalVideos()
-            prefs.contentGoal = ContentGoal.DRAMA_SERIES
-            prefs.selectedMode = "Drama Series"
-            prefs.selectedSceneCount = 6
-            prefs.sceneDurationSeconds = 10
-            prefs.isGlobalVoEnabled = false
-            localControlState.update {
-                it.copy(
-                    contentGoal = ContentGoal.DRAMA_SERIES,
-                    selectedMode = "Drama Series",
-                    selectedSceneCount = 6,
-                    sceneDurationSeconds = 10,
-                    isGlobalVoEnabled = false,
-                    lastFrameUri = null,
-                    isLoading = true,
-                    loadingMessage = if (isNextEpisode) {
-                        "Merancang Episode ${currentProfile.episodeNumber + 1} melanjutkan cliffhanger (6 Adegan × 10 Detik = 60s)..."
-                    } else {
-                        "Membuat Judul Serial, Character Bible & Naskah Episode 1 (6 Adegan × 10 Detik = 60s)..."
-                    },
-                    errorMessage = null
-                )
-            }
-            var trends = localControlState.value.trendingTopics
-            if (trends.isEmpty()) {
-                val trendsRes = repository.fetchTrendingTopics(audience)
-                trends = trendsRes.getOrDefault(emptyList())
-                if (trends.isNotEmpty()) {
-                    localControlState.update { it.copy(trendingTopics = trends, trendsError = null) }
+            val thisJob = currentCoroutineContext()[Job]
+            try {
+                videoManager.resetProductionFiles()
+                refreshLocalVideos()
+                prefs.contentGoal = ContentGoal.DRAMA_SERIES
+                prefs.selectedMode = "Drama Series"
+                prefs.selectedSceneCount = 6
+                prefs.sceneDurationSeconds = 10
+                prefs.isGlobalVoEnabled = false
+                localControlState.update {
+                    it.copy(
+                        contentGoal = ContentGoal.DRAMA_SERIES,
+                        selectedMode = "Drama Series",
+                        selectedSceneCount = 6,
+                        sceneDurationSeconds = 10,
+                        isGlobalVoEnabled = false,
+                        lastFrameUri = null,
+                        isLoading = true,
+                        loadingMessage = if (isNextEpisode) {
+                            "Merancang Episode ${currentProfile.episodeNumber + 1} melanjutkan cliffhanger (6 Adegan × 10 Detik = 60s)..."
+                        } else {
+                            "Membuat Judul Serial, Character Bible & Naskah Episode 1 (6 Adegan × 10 Detik = 60s)..."
+                        },
+                        errorMessage = null
+                    )
                 }
-            }
-            val result = repository.generateDramaSeriesAndDraftEpisode(
-                niche = niche,
-                isNextEpisode = isNextEpisode,
-                trendingTopics = trends
-            )
-            if (!isActive) return@launch
-            result.fold(
-                onSuccess = { (finalProfile, projectEntity) ->
-                    val generatedScript = JsonMapper.jsonToScript(projectEntity.scriptJson)
-                    val sceneCount = generatedScript?.scenes?.size ?: 0
-                    if (sceneCount < 6) {
+                val result = repository.generateDramaSeriesAndDraftEpisode(
+                    niche = niche,
+                    isNextEpisode = isNextEpisode,
+                    trendingTopics = emptyList()
+                )
+                if (!isActive) return@launch
+                result.fold(
+                    onSuccess = { (finalProfile, projectEntity) ->
+                        val generatedScript = JsonMapper.jsonToScript(projectEntity.scriptJson)
+                        val sceneCount = generatedScript?.scenes?.size ?: 0
+                        if (sceneCount < 6) {
+                            localControlState.update {
+                                it.copy(
+                                    isLoading = false,
+                                    errorMessage = "Data 6 adegan drama belum diterima lengkap ($sceneCount/6). Tetap di Konsep — silakan generate ulang."
+                                )
+                            }
+                            return@fold
+                        }
+                        localControlState.update {
+                            it.copy(
+                                dramaSeriesProfile = finalProfile,
+                                isLoading = false,
+                                manualStepOverride = WorkflowStep.NASKAH,
+                                errorMessage = null,
+                                statusBanner = "${finalProfile.seriesTitle} — Episode ${finalProfile.episodeNumber} ($sceneCount Adegan × 10 Detik = 60s) siap dicek di Langkah 3!"
+                            )
+                        }
+                    },
+                    onFailure = { err ->
+                        val msg = err.message ?: "Gagal membuat naskah Drama Series."
+                        val isKeyMissing = msg.contains("GEMINI_API_KEY", ignoreCase = true)
                         localControlState.update {
                             it.copy(
                                 isLoading = false,
-                                errorMessage = "Data 6 adegan drama belum diterima lengkap ($sceneCount/6). Tetap di Konsep — silakan generate ulang."
+                                showApiKeyDialog = isKeyMissing,
+                                savedCustomApiKey = if (isKeyMissing) repository.getUserSavedGeminiApiKey() else it.savedCustomApiKey,
+                                errorMessage = msg
                             )
                         }
-                        return@fold
                     }
-                    localControlState.update {
-                        it.copy(
-                            dramaSeriesProfile = finalProfile,
-                            isLoading = false,
-                            manualStepOverride = WorkflowStep.NASKAH,
-                            errorMessage = null,
-                            statusBanner = "${finalProfile.seriesTitle} — Episode ${finalProfile.episodeNumber} ($sceneCount Adegan × 10 Detik = 60s) siap dicek di Langkah 3!"
-                        )
-                    }
-                },
-                onFailure = { err ->
-                    val msg = err.message ?: "Gagal membuat naskah Drama Series."
-                    val isKeyMissing = msg.contains("GEMINI_API_KEY", ignoreCase = true)
-                    localControlState.update {
-                        it.copy(
-                            isLoading = false,
-                            showApiKeyDialog = isKeyMissing,
-                            savedCustomApiKey = if (isKeyMissing) repository.getUserSavedGeminiApiKey() else it.savedCustomApiKey,
-                            errorMessage = msg
-                        )
-                    }
+                )
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                val msg = e.message ?: "Gagal membuat naskah Drama Series."
+                localControlState.update {
+                    it.copy(
+                        isLoading = false,
+                        errorMessage = msg
+                    )
                 }
-            )
+            } finally {
+                if (activeProductionJob == thisJob) {
+                    localControlState.update { it.copy(isLoading = false) }
+                }
+            }
         }
     }
 
@@ -511,27 +521,39 @@ class KaryaFlowViewModel(
     fun refreshTrendingTopics(targetOverride: AudienceTarget? = null) {
         val target = targetOverride ?: localControlState.value.audienceTarget
         viewModelScope.launch {
-            localControlState.update { it.copy(isLoadingTrends = true, trendsError = null) }
-            val result = repository.fetchTrendingTopics(target)
-            result.fold(
-                onSuccess = { topics ->
-                    localControlState.update {
-                        it.copy(
-                            trendingTopics = topics,
-                            isLoadingTrends = false,
-                            trendsError = null
-                        )
+            try {
+                localControlState.update { it.copy(isLoadingTrends = true, trendsError = null) }
+                val result = repository.fetchTrendingTopics(target)
+                result.fold(
+                    onSuccess = { topics ->
+                        localControlState.update {
+                            it.copy(
+                                trendingTopics = topics,
+                                isLoadingTrends = false,
+                                trendsError = null
+                            )
+                        }
+                    },
+                    onFailure = { err ->
+                        localControlState.update {
+                            it.copy(
+                                isLoadingTrends = false,
+                                trendsError = err.message ?: "Gagal mengambil Google Trends RSS."
+                            )
+                        }
                     }
-                },
-                onFailure = { err ->
-                    localControlState.update {
-                        it.copy(
-                            isLoadingTrends = false,
-                            trendsError = err.message ?: "Gagal mengambil Google Trends RSS."
-                        )
-                    }
+                )
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                localControlState.update {
+                    it.copy(
+                        isLoadingTrends = false,
+                        trendsError = e.message ?: "Gagal mengambil Google Trends RSS."
+                    )
                 }
-            )
+            } finally {
+                localControlState.update { it.copy(isLoadingTrends = false) }
+            }
         }
     }
 
@@ -719,95 +741,110 @@ class KaryaFlowViewModel(
         val audience = localControlState.value.audienceTarget
         activeProductionJob?.cancel()
         activeProductionJob = viewModelScope.launch {
-            videoManager.resetProductionFiles()
-            refreshLocalVideos()
-            localControlState.update {
-                it.copy(
-                    lastFrameUri = null,
-                    isLoading = true,
-                    loadingMessage = "Meriset Google Trends ${audience.geo} & mencari 5 ide viral ($niche)...",
-                    errorMessage = null,
-                    manualStepOverride = null
-                )
-            }
-
-            var trends = localControlState.value.trendingTopics
-            if (trends.isEmpty()) {
-                val trendsRes = repository.fetchTrendingTopics(audience)
-                trends = trendsRes.getOrDefault(emptyList())
-                if (trends.isNotEmpty()) {
-                    localControlState.update { it.copy(trendingTopics = trends, trendsError = null) }
+            val thisJob = currentCoroutineContext()[Job]
+            try {
+                videoManager.resetProductionFiles()
+                refreshLocalVideos()
+                localControlState.update {
+                    it.copy(
+                        lastFrameUri = null,
+                        isLoading = true,
+                        loadingMessage = "Meriset Google Trends ${audience.geo} & mencari 5 ide viral ($niche)...",
+                        errorMessage = null,
+                        manualStepOverride = null
+                    )
                 }
-            }
 
-            val result = repository.startDailyCycle(niche, trends)
-            if (!isActive) return@launch
-            result.fold(
-                onSuccess = { project ->
-                    val ideas = JsonMapper.jsonToIdeas(project.ideasJson)
-                    if (localControlState.value.autoSelectBestIdea && ideas.isNotEmpty()) {
-                        val bestIdea = ideas.first()
-                        localControlState.update {
-                            it.copy(
-                                isLoading = true,
-                                loadingMessage = "Auto-Pilih Ide: memilih Ide #1 & menyusun naskah ${localControlState.value.selectedSceneCount} Scene...",
-                                manualStepOverride = WorkflowStep.PILIH_IDE,
-                                statusBanner = "5 ide video berbasis tren siap. Menyusun naskah Ide #1 otomatis..."
-                            )
-                        }
-                        val scriptResult = repository.selectIdeaAndDraftScript(
-                            project = project,
-                            idea = bestIdea,
-                            trendingTopics = trends
-                        )
-                        if (!isActive) return@launch
-                        scriptResult.fold(
-                            onSuccess = {
-                                localControlState.update {
-                                    it.copy(
-                                        isLoading = false,
-                                        manualStepOverride = WorkflowStep.CEK_NASKAH,
-                                        statusBanner = "Ide #1 dipilih otomatis & naskah ${localControlState.value.selectedSceneCount} Scene selesai diperiksa AI. Menunggu persetujuanmu di Langkah 4."
-                                    )
-                                }
-                            },
-                            onFailure = { err ->
-                                val msg = err.message ?: "Gagal menulis naskah otomatis."
-                                val isKeyMissing = msg.contains("GEMINI_API_KEY", ignoreCase = true)
-                                localControlState.update {
-                                    it.copy(
-                                        isLoading = false,
-                                        showApiKeyDialog = isKeyMissing,
-                                        savedCustomApiKey = if (isKeyMissing) repository.getUserSavedGeminiApiKey() else it.savedCustomApiKey,
-                                        manualStepOverride = WorkflowStep.PILIH_IDE,
-                                        errorMessage = msg
-                                    )
-                                }
+                var trends = localControlState.value.trendingTopics
+                if (trends.isEmpty()) {
+                    val trendsRes = repository.fetchTrendingTopics(audience)
+                    trends = trendsRes.getOrDefault(emptyList())
+                    if (trends.isNotEmpty()) {
+                        localControlState.update { it.copy(trendingTopics = trends, trendsError = null) }
+                    }
+                }
+
+                val result = repository.startDailyCycle(niche, trends)
+                if (!isActive) return@launch
+                result.fold(
+                    onSuccess = { project ->
+                        val ideas = JsonMapper.jsonToIdeas(project.ideasJson)
+                        if (localControlState.value.autoSelectBestIdea && ideas.isNotEmpty()) {
+                            val bestIdea = ideas.first()
+                            localControlState.update {
+                                it.copy(
+                                    isLoading = true,
+                                    loadingMessage = "Auto-Pilih Ide: memilih Ide #1 & menyusun naskah ${localControlState.value.selectedSceneCount} Scene...",
+                                    manualStepOverride = WorkflowStep.PILIH_IDE,
+                                    statusBanner = "5 ide video berbasis tren siap. Menyusun naskah Ide #1 otomatis..."
+                                )
                             }
-                        )
-                    } else {
+                            val scriptResult = repository.selectIdeaAndDraftScript(
+                                project = project,
+                                idea = bestIdea,
+                                trendingTopics = trends
+                            )
+                            if (!isActive) return@launch
+                            scriptResult.fold(
+                                onSuccess = {
+                                    localControlState.update {
+                                        it.copy(
+                                            isLoading = false,
+                                            manualStepOverride = WorkflowStep.CEK_NASKAH,
+                                            statusBanner = "Ide #1 dipilih otomatis & naskah ${localControlState.value.selectedSceneCount} Scene selesai diperiksa AI. Menunggu persetujuanmu di Langkah 4."
+                                        )
+                                    }
+                                },
+                                onFailure = { err ->
+                                    val msg = err.message ?: "Gagal menulis naskah otomatis."
+                                    val isKeyMissing = msg.contains("GEMINI_API_KEY", ignoreCase = true)
+                                    localControlState.update {
+                                        it.copy(
+                                            isLoading = false,
+                                            showApiKeyDialog = isKeyMissing,
+                                            savedCustomApiKey = if (isKeyMissing) repository.getUserSavedGeminiApiKey() else it.savedCustomApiKey,
+                                            manualStepOverride = WorkflowStep.PILIH_IDE,
+                                            errorMessage = msg
+                                        )
+                                    }
+                                }
+                            )
+                        } else {
+                            localControlState.update {
+                                it.copy(
+                                    isLoading = false,
+                                    manualStepOverride = WorkflowStep.PILIH_IDE,
+                                    statusBanner = "5 ide video baru siap dipilih di Langkah 2!"
+                                )
+                            }
+                        }
+                    },
+                    onFailure = { err ->
+                        val msg = err.message ?: "Gagal membuat ide. Aktifkan Mode Demo untuk uji instan."
+                        val isKeyMissing = msg.contains("GEMINI_API_KEY", ignoreCase = true)
                         localControlState.update {
                             it.copy(
                                 isLoading = false,
-                                manualStepOverride = WorkflowStep.PILIH_IDE,
-                                statusBanner = "5 ide video baru siap dipilih di Langkah 2!"
+                                showApiKeyDialog = isKeyMissing,
+                                savedCustomApiKey = if (isKeyMissing) repository.getUserSavedGeminiApiKey() else it.savedCustomApiKey,
+                                errorMessage = msg
                             )
                         }
                     }
-                },
-                onFailure = { err ->
-                    val msg = err.message ?: "Gagal membuat ide. Aktifkan Mode Demo untuk uji instan."
-                    val isKeyMissing = msg.contains("GEMINI_API_KEY", ignoreCase = true)
-                    localControlState.update {
-                        it.copy(
-                            isLoading = false,
-                            showApiKeyDialog = isKeyMissing,
-                            savedCustomApiKey = if (isKeyMissing) repository.getUserSavedGeminiApiKey() else it.savedCustomApiKey,
-                            errorMessage = msg
-                        )
-                    }
+                )
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                localControlState.update {
+                    it.copy(
+                        isLoading = false,
+                        errorMessage = e.message ?: "Gagal membuat ide konten."
+                    )
                 }
-            )
+            } finally {
+                if (activeProductionJob == thisJob) {
+                    localControlState.update { it.copy(isLoading = false) }
+                }
+            }
         }
     }
 
@@ -828,42 +865,57 @@ class KaryaFlowViewModel(
         val trends = localControlState.value.trendingTopics
         activeProductionJob?.cancel()
         activeProductionJob = viewModelScope.launch {
-            localControlState.update {
-                it.copy(
-                    isLoading = true,
-                    loadingMessage = "Menulis naskah ${scCount * 5} detik ($scCount Scene × 5 detik) lalu diperiksa AI...",
-                    errorMessage = null
-                )
-            }
-            val result = repository.selectIdeaAndDraftScript(
-                project = project,
-                idea = idea,
-                trendingTopics = trends
-            )
-            if (!isActive) return@launch
-            result.fold(
-                onSuccess = {
-                    localControlState.update {
-                        it.copy(
-                            isLoading = false,
-                            manualStepOverride = WorkflowStep.CEK_NASKAH,
-                            statusBanner = "Naskah selesai diperiksa AI. Menunggu persetujuanmu di Langkah 4."
-                        )
-                    }
-                },
-                onFailure = { err ->
-                    val msg = err.message ?: "Gagal menulis naskah."
-                    val isKeyMissing = msg.contains("GEMINI_API_KEY", ignoreCase = true)
-                    localControlState.update {
-                        it.copy(
-                            isLoading = false,
-                            showApiKeyDialog = isKeyMissing,
-                            savedCustomApiKey = if (isKeyMissing) repository.getUserSavedGeminiApiKey() else it.savedCustomApiKey,
-                            errorMessage = msg
-                        )
-                    }
+            val thisJob = currentCoroutineContext()[Job]
+            try {
+                localControlState.update {
+                    it.copy(
+                        isLoading = true,
+                        loadingMessage = "Menulis naskah ${scCount * 5} detik ($scCount Scene × 5 detik) lalu diperiksa AI...",
+                        errorMessage = null
+                    )
                 }
-            )
+                val result = repository.selectIdeaAndDraftScript(
+                    project = project,
+                    idea = idea,
+                    trendingTopics = trends
+                )
+                if (!isActive) return@launch
+                result.fold(
+                    onSuccess = {
+                        localControlState.update {
+                            it.copy(
+                                isLoading = false,
+                                manualStepOverride = WorkflowStep.CEK_NASKAH,
+                                statusBanner = "Naskah selesai diperiksa AI. Menunggu persetujuanmu di Langkah 4."
+                            )
+                        }
+                    },
+                    onFailure = { err ->
+                        val msg = err.message ?: "Gagal menulis naskah."
+                        val isKeyMissing = msg.contains("GEMINI_API_KEY", ignoreCase = true)
+                        localControlState.update {
+                            it.copy(
+                                isLoading = false,
+                                showApiKeyDialog = isKeyMissing,
+                                savedCustomApiKey = if (isKeyMissing) repository.getUserSavedGeminiApiKey() else it.savedCustomApiKey,
+                                errorMessage = msg
+                            )
+                        }
+                    }
+                )
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                localControlState.update {
+                    it.copy(
+                        isLoading = false,
+                        errorMessage = e.message ?: "Gagal menulis naskah."
+                    )
+                }
+            } finally {
+                if (activeProductionJob == thisJob) {
+                    localControlState.update { it.copy(isLoading = false) }
+                }
+            }
         }
     }
 
@@ -872,6 +924,7 @@ class KaryaFlowViewModel(
             val msg = "GEMINI_API_KEY belum tersedia. Masukkan Gemini API Key terlebih dahulu."
             localControlState.update {
                 it.copy(
+                    isLoading = false,
                     showApiKeyDialog = true,
                     savedCustomApiKey = repository.getUserSavedGeminiApiKey(),
                     errorMessage = msg
@@ -907,60 +960,77 @@ class KaryaFlowViewModel(
         }.trim().take(1800)
 
         activeProductionJob?.cancel()
-        val clearedProject = repository.clearActiveProjectScriptAndScenes(project)
-        if (localControlState.value.contentGoal == ContentGoal.DRAMA_SERIES) {
-            prefs.clearActiveEpisodeScriptCache()
-        }
-        val requestId = UUID.randomUUID().toString()
-        val timestamp = System.currentTimeMillis()
-        localControlState.update {
-            it.copy(
-                dramaSeriesProfile = prefs.dramaSeriesProfile,
-                isLoading = true,
-                loadingMessage = "Merombak total cerita, tokoh (${it.selectedGenre.label}) & dialog baru via Gemini Live...",
-                errorMessage = null,
-                statusBanner = null
-            )
-        }
-        val result = repository.selectIdeaAndDraftScript(
-            project = clearedProject,
-            idea = idea,
-            trendingTopics = trends,
-            revisionNote = revisionNote,
-            previousScriptSummary = previousScriptSummary,
-            isFreshRevision = true,
-            requestId = requestId,
-            timestamp = timestamp,
-            temperature = 1.25
-        )
-        return result.fold(
-            onSuccess = {
-                localControlState.update {
-                    it.copy(
-                        dramaSeriesProfile = prefs.dramaSeriesProfile,
-                        isLoading = false,
-                        manualStepOverride = WorkflowStep.CEK_NASKAH,
-                        errorMessage = null,
-                        statusBanner = "Naskah 100% baru (${it.selectedGenre.label}) selesai digenerate secara live!"
-                    )
-                }
-                Result.success(Unit)
-            },
-            onFailure = { err ->
-                val msg = err.message ?: "Gagal menghubungi Gemini API saat merevisi naskah."
-                val isKeyMissing = msg.contains("GEMINI_API_KEY", ignoreCase = true)
-                localControlState.update {
-                    it.copy(
-                        isLoading = false,
-                        showApiKeyDialog = isKeyMissing,
-                        savedCustomApiKey = if (isKeyMissing) repository.getUserSavedGeminiApiKey() else it.savedCustomApiKey,
-                        manualStepOverride = WorkflowStep.CEK_NASKAH,
-                        errorMessage = msg
-                    )
-                }
-                Result.failure(err)
+        activeProductionJob = null
+        return try {
+            val clearedProject = repository.clearActiveProjectScriptAndScenes(project)
+            if (localControlState.value.contentGoal == ContentGoal.DRAMA_SERIES) {
+                prefs.clearActiveEpisodeScriptCache()
             }
-        )
+            val requestId = UUID.randomUUID().toString()
+            val timestamp = System.currentTimeMillis()
+            val isDrama = localControlState.value.contentGoal == ContentGoal.DRAMA_SERIES
+            localControlState.update {
+                it.copy(
+                    dramaSeriesProfile = prefs.dramaSeriesProfile,
+                    isLoading = true,
+                    loadingMessage = "Merombak total cerita, tokoh (${it.selectedGenre.label}) & dialog baru via Gemini Live...",
+                    errorMessage = null,
+                    statusBanner = null
+                )
+            }
+            val result = repository.selectIdeaAndDraftScript(
+                project = clearedProject,
+                idea = idea,
+                trendingTopics = if (isDrama) emptyList() else trends,
+                revisionNote = revisionNote,
+                previousScriptSummary = previousScriptSummary,
+                isFreshRevision = true,
+                requestId = requestId,
+                timestamp = timestamp,
+                temperature = if (isDrama) 1.15 else 1.25
+            )
+            result.fold(
+                onSuccess = {
+                    localControlState.update {
+                        it.copy(
+                            dramaSeriesProfile = prefs.dramaSeriesProfile,
+                            isLoading = false,
+                            manualStepOverride = WorkflowStep.CEK_NASKAH,
+                            errorMessage = null,
+                            statusBanner = "Naskah 100% baru (${it.selectedGenre.label}) selesai digenerate secara live!"
+                        )
+                    }
+                    Result.success(Unit)
+                },
+                onFailure = { err ->
+                    val msg = err.message ?: "Gagal menghubungi Gemini API saat merevisi naskah."
+                    val isKeyMissing = msg.contains("GEMINI_API_KEY", ignoreCase = true)
+                    localControlState.update {
+                        it.copy(
+                            isLoading = false,
+                            showApiKeyDialog = isKeyMissing,
+                            savedCustomApiKey = if (isKeyMissing) repository.getUserSavedGeminiApiKey() else it.savedCustomApiKey,
+                            manualStepOverride = WorkflowStep.CEK_NASKAH,
+                            errorMessage = msg
+                        )
+                    }
+                    Result.failure(err)
+                }
+            )
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            val msg = e.message ?: "Gagal menghubungi Gemini API saat merevisi naskah."
+            localControlState.update {
+                it.copy(
+                    isLoading = false,
+                    manualStepOverride = WorkflowStep.CEK_NASKAH,
+                    errorMessage = msg
+                )
+            }
+            Result.failure(e)
+        } finally {
+            localControlState.update { it.copy(isLoading = false) }
+        }
     }
 
     fun regenerateScript(revisionNote: String) {
@@ -1075,41 +1145,56 @@ class KaryaFlowViewModel(
         val aspectCode = localControlState.value.selectedAspectRatio
         activeProductionJob?.cancel()
         activeProductionJob = viewModelScope.launch {
-            videoManager.resetProductionFiles()
-            repository.resetProjectClips(project.id)
-            refreshLocalVideos()
-            localControlState.update {
-                it.copy(
-                    lastFrameUri = null,
-                    isLoading = true,
-                    loadingMessage = "Menyiapkan $scCount prompt video $aspectCode ($perSceneSec detik/scene = $totalDurationSec detik), VO & .SRT...",
-                    errorMessage = null
-                )
-            }
-            val result = repository.approveScriptAndGenerateProduction(project, idea, script)
-            if (!isActive) return@launch
-            result.fold(
-                onSuccess = {
-                    localControlState.update {
-                        it.copy(
-                            dramaSeriesProfile = prefs.dramaSeriesProfile,
-                            isLoading = false,
-                            manualStepOverride = WorkflowStep.PRODUKSI,
-                            autoStartProduction = true,
-                            isMetaAiFullScreen = true,
-                            statusBanner = "Naskah disetujui! Membuka Meta AI Studio & menyiapkan auto-prompt $scCount Scene ($aspectCode) otomatis..."
-                        )
-                    }
-                },
-                onFailure = { err ->
-                    localControlState.update {
-                        it.copy(
-                            isLoading = false,
-                            errorMessage = err.message ?: "Gagal menyiapkan paket produksi."
-                        )
-                    }
+            val thisJob = currentCoroutineContext()[Job]
+            try {
+                videoManager.resetProductionFiles()
+                repository.resetProjectClips(project.id)
+                refreshLocalVideos()
+                localControlState.update {
+                    it.copy(
+                        lastFrameUri = null,
+                        isLoading = true,
+                        loadingMessage = "Menyiapkan $scCount prompt video $aspectCode ($perSceneSec detik/scene = $totalDurationSec detik), VO & .SRT...",
+                        errorMessage = null
+                    )
                 }
-            )
+                val result = repository.approveScriptAndGenerateProduction(project, idea, script)
+                if (!isActive) return@launch
+                result.fold(
+                    onSuccess = {
+                        localControlState.update {
+                            it.copy(
+                                dramaSeriesProfile = prefs.dramaSeriesProfile,
+                                isLoading = false,
+                                manualStepOverride = WorkflowStep.PRODUKSI,
+                                autoStartProduction = true,
+                                isMetaAiFullScreen = true,
+                                statusBanner = "Naskah disetujui! Membuka Meta AI Studio & menyiapkan auto-prompt $scCount Scene ($aspectCode) otomatis..."
+                            )
+                        }
+                    },
+                    onFailure = { err ->
+                        localControlState.update {
+                            it.copy(
+                                isLoading = false,
+                                errorMessage = err.message ?: "Gagal menyiapkan paket produksi."
+                            )
+                        }
+                    }
+                )
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                localControlState.update {
+                    it.copy(
+                        isLoading = false,
+                        errorMessage = e.message ?: "Gagal menyiapkan paket produksi."
+                    )
+                }
+            } finally {
+                if (activeProductionJob == thisJob) {
+                    localControlState.update { it.copy(isLoading = false) }
+                }
+            }
         }
     }
 
@@ -1351,64 +1436,80 @@ class KaryaFlowViewModel(
 
         activeMergeJob?.cancel()
         activeMergeJob = viewModelScope.launch {
-            localControlState.update {
-                it.copy(
-                    isMergingVideo = true,
-                    isLoading = true,
-                    loadingMessage = if (isDrama) {
-                        "Media3 menggabungkan $targetSceneCount adegan (${totalDurationSec}s · $aspectCode) dengan dialog aktor 100%" +
-                            (if (hasDramaVo) " + VO Gemini selektif (ducking 25%)" else "") +
-                            (if (burnSubOverlay) " + Subtitle Overlay" else "") +
-                            "..."
-                    } else {
-                        "Media3 menggabungkan $targetSceneCount klip ($totalDurationSec dtk · $aspectCode) + Gemini VO (100%) + Backsound Meta AI (20%)" +
-                            (if (burnSubOverlay) " + Subtitle Overlay" else "") +
-                            "..."
-                    },
-                    errorMessage = null
-                )
-            }
-            val mergeResult = videoManager.mergeClipsWithVoiceOver(
-                sceneClips = combinedClips,
-                expectedSceneCount = targetSceneCount,
-                expectedSceneDurationSec = perSceneSec,
-                aspectRatioCode = aspectCode,
-                voiceOverText = voiceOver,
-                scenes = currentScenes,
-                isDramaSeries = isDrama,
-                burnSubtitleOverlay = burnSubOverlay,
-                audienceTarget = audience,
-                voiceOption = voice,
-                storyGenre = storyGenre,
-                geminiService = repository.geminiService,
-                useDemoMode = demoMode,
-                driveTreeUri = driveUri
-            )
-            if (!isActive) return@launch
-            mergeResult.fold(
-                onSuccess = { finalClip ->
-                    repository.saveFinalMergedVideo(project.id, finalClip)
-                    refreshLocalVideos()
-                    localControlState.update {
-                        it.copy(
-                            isMergingVideo = false,
-                            isLoading = false,
-                            manualStepOverride = WorkflowStep.CEK_VIDEO,
-                            statusBanner = "Video final $totalDurationSec detik selesai digabung: Movies/KARYAFLOW_AI/${finalClip.fileName}" +
-                                if (finalClip.driveBackedUp) " + Backup Google Drive" else ""
-                        )
-                    }
-                },
-                onFailure = { err ->
-                    localControlState.update {
-                        it.copy(
-                            isMergingVideo = false,
-                            isLoading = false,
-                            errorMessage = err.message ?: "Gagal menggabungkan $targetSceneCount klip dengan Media3 Transformer."
-                        )
-                    }
+            val thisJob = currentCoroutineContext()[Job]
+            try {
+                localControlState.update {
+                    it.copy(
+                        isMergingVideo = true,
+                        isLoading = true,
+                        loadingMessage = if (isDrama) {
+                            "Media3 menggabungkan $targetSceneCount adegan (${totalDurationSec}s · $aspectCode) dengan dialog aktor 100%" +
+                                (if (hasDramaVo) " + VO Gemini selektif (ducking 25%)" else "") +
+                                (if (burnSubOverlay) " + Subtitle Overlay" else "") +
+                                "..."
+                        } else {
+                            "Media3 menggabungkan $targetSceneCount klip ($totalDurationSec dtk · $aspectCode) + Gemini VO (100%) + Backsound Meta AI (20%)" +
+                                (if (burnSubOverlay) " + Subtitle Overlay" else "") +
+                                "..."
+                        },
+                        errorMessage = null
+                    )
                 }
-            )
+                val mergeResult = videoManager.mergeClipsWithVoiceOver(
+                    sceneClips = combinedClips,
+                    expectedSceneCount = targetSceneCount,
+                    expectedSceneDurationSec = perSceneSec,
+                    aspectRatioCode = aspectCode,
+                    voiceOverText = voiceOver,
+                    scenes = currentScenes,
+                    isDramaSeries = isDrama,
+                    burnSubtitleOverlay = burnSubOverlay,
+                    audienceTarget = audience,
+                    voiceOption = voice,
+                    storyGenre = storyGenre,
+                    geminiService = repository.geminiService,
+                    useDemoMode = demoMode,
+                    driveTreeUri = driveUri
+                )
+                if (!isActive) return@launch
+                mergeResult.fold(
+                    onSuccess = { finalClip ->
+                        repository.saveFinalMergedVideo(project.id, finalClip)
+                        refreshLocalVideos()
+                        localControlState.update {
+                            it.copy(
+                                isMergingVideo = false,
+                                isLoading = false,
+                                manualStepOverride = WorkflowStep.CEK_VIDEO,
+                                statusBanner = "Video final $totalDurationSec detik selesai digabung: Movies/KARYAFLOW_AI/${finalClip.fileName}" +
+                                    if (finalClip.driveBackedUp) " + Backup Google Drive" else ""
+                            )
+                        }
+                    },
+                    onFailure = { err ->
+                        localControlState.update {
+                            it.copy(
+                                isMergingVideo = false,
+                                isLoading = false,
+                                errorMessage = err.message ?: "Gagal menggabungkan $targetSceneCount klip dengan Media3 Transformer."
+                            )
+                        }
+                    }
+                )
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                localControlState.update {
+                    it.copy(
+                        isMergingVideo = false,
+                        isLoading = false,
+                        errorMessage = e.message ?: "Gagal menggabungkan $targetSceneCount klip dengan Media3 Transformer."
+                    )
+                }
+            } finally {
+                if (activeMergeJob == thisJob) {
+                    localControlState.update { it.copy(isMergingVideo = false, isLoading = false) }
+                }
+            }
         }
     }
 
@@ -1492,48 +1593,60 @@ class KaryaFlowViewModel(
         val idea = uiState.value.selectedIdea ?: return
         val script = uiState.value.script ?: return
         viewModelScope.launch {
-            localControlState.update {
-                it.copy(
-                    isLoading = true,
-                    loadingMessage = "Meracik 1 caption terbaik & menyiapkan 3 slot jadwal tayang...",
-                    errorMessage = null
-                )
-            }
-            val result = repository.approveVideoAndGenerateCaptions(project, idea, script)
-            result.fold(
-                onSuccess = { updatedProject ->
-                    val bestCaption = JsonMapper.jsonToCaptions(updatedProject.captionsJson).firstOrNull()
-                    val copied = if (bestCaption != null) {
-                        videoManager.copyToClipboard("${bestCaption.caption}\n\n${bestCaption.hashtags}".trim())
-                    } else {
-                        false
-                    }
-                    if (prefs.scheduleAutoUploadEnabled) {
-                        scheduleManager.scheduleAllDailySlots()
-                    }
-                    localControlState.update {
-                        it.copy(
-                            isLoading = false,
-                            manualStepOverride = WorkflowStep.POSTING,
-                            captionAutoCopied = copied,
-                            scheduleSlots = prefs.getAllSlotStatuses(),
-                            statusBanner = if (copied) {
-                                "Video disetujui! Caption terbaik otomatis tersalin ke Clipboard & 3 slot jadwal siap."
-                            } else {
-                                "Video disetujui! 1 caption terbaik & 3 slot jadwal tayang siap."
-                            }
-                        )
-                    }
-                },
-                onFailure = { err ->
-                    localControlState.update {
-                        it.copy(
-                            isLoading = false,
-                            errorMessage = err.message ?: "Gagal membuat caption."
-                        )
-                    }
+            try {
+                localControlState.update {
+                    it.copy(
+                        isLoading = true,
+                        loadingMessage = "Meracik 1 caption terbaik & menyiapkan 3 slot jadwal tayang...",
+                        errorMessage = null
+                    )
                 }
-            )
+                val result = repository.approveVideoAndGenerateCaptions(project, idea, script)
+                result.fold(
+                    onSuccess = { updatedProject ->
+                        val bestCaption = JsonMapper.jsonToCaptions(updatedProject.captionsJson).firstOrNull()
+                        val copied = if (bestCaption != null) {
+                            videoManager.copyToClipboard("${bestCaption.caption}\n\n${bestCaption.hashtags}".trim())
+                        } else {
+                            false
+                        }
+                        if (prefs.scheduleAutoUploadEnabled) {
+                            scheduleManager.scheduleAllDailySlots()
+                        }
+                        localControlState.update {
+                            it.copy(
+                                isLoading = false,
+                                manualStepOverride = WorkflowStep.POSTING,
+                                captionAutoCopied = copied,
+                                scheduleSlots = prefs.getAllSlotStatuses(),
+                                statusBanner = if (copied) {
+                                    "Video disetujui! Caption terbaik otomatis tersalin ke Clipboard & 3 slot jadwal siap."
+                                } else {
+                                    "Video disetujui! 1 caption terbaik & 3 slot jadwal tayang siap."
+                                }
+                            )
+                        }
+                    },
+                    onFailure = { err ->
+                        localControlState.update {
+                            it.copy(
+                                isLoading = false,
+                                errorMessage = err.message ?: "Gagal membuat caption."
+                            )
+                        }
+                    }
+                )
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                localControlState.update {
+                    it.copy(
+                        isLoading = false,
+                        errorMessage = e.message ?: "Gagal membuat caption."
+                    )
+                }
+            } finally {
+                localControlState.update { it.copy(isLoading = false) }
+            }
         }
     }
 

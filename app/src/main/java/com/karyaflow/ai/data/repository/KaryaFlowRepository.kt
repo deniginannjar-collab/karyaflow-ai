@@ -76,60 +76,56 @@ class KaryaFlowRepository(
         val genre = preferencesStore.selectedGenre
         val audience = preferencesStore.audienceTarget
         val isDemo = preferencesStore.isDemoMode
+        val targetEpisode = if (isNextEpisode) {
+            currentProfile.episodeNumber.coerceAtLeast(1) + 1
+        } else {
+            1
+        }
 
-        val bibleResult = geminiService.generateDramaSeriesBible(
-            seriesProfile = currentProfile,
-            storyGenre = genre,
-            audienceTarget = audience,
-            aspectRatio = aspectRatio,
-            niche = niche,
-            isNextEpisode = isNextEpisode,
-            trendingTopics = trendingTopics,
-            useDemoMode = isDemo
-        )
-        val nextProfile = bibleResult.getOrElse { return Result.failure(it) }
-        preferencesStore.contentGoal = ContentGoal.DRAMA_SERIES
-        preferencesStore.selectedSceneCount = 6
-        preferencesStore.dramaSeriesProfile = nextProfile
-
-        val episodeIdea = VideoIdea(
-            id = "drama_ep_${nextProfile.episodeNumber}",
-            title = "${nextProfile.seriesTitle} — Episode ${nextProfile.episodeNumber}",
-            hookAngle = nextProfile.synopsis,
-            angleTag = "${genre.label} · Ep ${nextProfile.episodeNumber}",
+        val placeholderIdea = VideoIdea(
+            id = "drama_ep_$targetEpisode",
+            title = currentProfile.seriesTitle.ifBlank { "Drama Series Episode $targetEpisode" },
+            hookAngle = currentProfile.synopsis,
+            angleTag = "${genre.label} · Ep $targetEpisode",
             trendSource = "Drama Series 1 Menit (${aspectRatio.code})"
         )
 
-        val scriptResult = geminiService.generateAndPolishScript(
+        val dramaResult = geminiService.generateDramaScript(
             niche = niche,
-            contentGoal = ContentGoal.DRAMA_SERIES,
-            salesBrief = preferencesStore.getSalesBrief(),
             audienceTarget = audience,
-            sceneCount = 6,
-            idea = episodeIdea,
+            idea = placeholderIdea,
             revisionNote = null,
-            trendingTopics = trendingTopics,
+            trendingTopics = emptyList(),
             recentIdeaHistory = preferencesStore.recentIdeaHistory,
             useDemoMode = isDemo,
             hasModelPhoto = !preferencesStore.modelPhotoUri.isNullOrBlank(),
-            productPhotoCount = preferencesStore.productPhotoUris.size,
             aspectRatio = aspectRatio,
             storyGenre = genre,
-            dramaSeriesProfile = nextProfile
+            dramaSeriesProfile = currentProfile.copy(
+                episodeNumber = if (isNextEpisode) currentProfile.episodeNumber.coerceAtLeast(1) else 1
+            ),
+            previousScriptSummary = "",
+            isNextEpisode = isNextEpisode,
+            temperature = 1.15
         )
-        val script = scriptResult.getOrElse { return Result.failure(it) }
+        val (finalizedProfile, script) = dramaResult.getOrElse { return Result.failure(it) }
         if (script.scenes.size < 6) {
             return Result.failure(
                 IllegalStateException("Naskah Drama Series belum lengkap (${script.scenes.size}/6 adegan). Silakan coba generate ulang.")
             )
         }
-        val cliffSummary = script.cliffhangerSummary.ifBlank {
-            script.scenes.lastOrNull()?.let {
-                it.dialogAktor.ifBlank { it.narasiVo.ifBlank { it.voiceOverLine } }
-            }.orEmpty()
-        }
-        val finalizedProfile = nextProfile.copy(lastCliffhangerSummary = cliffSummary)
+
+        preferencesStore.contentGoal = ContentGoal.DRAMA_SERIES
+        preferencesStore.selectedSceneCount = 6
         preferencesStore.dramaSeriesProfile = finalizedProfile
+
+        val episodeIdea = VideoIdea(
+            id = "drama_ep_${finalizedProfile.episodeNumber}",
+            title = "${finalizedProfile.seriesTitle} — Episode ${finalizedProfile.episodeNumber}",
+            hookAngle = finalizedProfile.synopsis,
+            angleTag = "${genre.label} · Ep ${finalizedProfile.episodeNumber}",
+            trendSource = "Drama Series 1 Menit (${aspectRatio.code})"
+        )
         preferencesStore.recordRecentIdeas(listOf(episodeIdea))
 
         val dateLabel = SimpleDateFormat("dd MMM yyyy, HH:mm", Locale("id", "ID")).format(Date())
