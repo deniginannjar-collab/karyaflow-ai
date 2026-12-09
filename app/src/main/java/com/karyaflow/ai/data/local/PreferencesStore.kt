@@ -48,22 +48,50 @@ class PreferencesStore(context: Context) {
         set(value) = prefs.edit().putString(KEY_STORY_GENRE, value.name).apply()
 
     var dramaSeriesProfile: DramaSeriesProfile
-        get() = DramaSeriesProfile(
-            seriesTitle = prefs.getString(KEY_DRAMA_SERIES_TITLE, "") ?: "",
-            episodeNumber = prefs.getInt(KEY_DRAMA_EPISODE_NUMBER, 1).coerceAtLeast(1),
-            synopsis = prefs.getString(KEY_DRAMA_SYNOPSIS, "") ?: "",
-            characterBible = prefs.getString(KEY_DRAMA_CHARACTER_BIBLE, "") ?: "",
-            lastCliffhangerSummary = prefs.getString(KEY_DRAMA_LAST_CLIFFHANGER, "") ?: ""
-        )
+        get() {
+            val rawCast = prefs.getString(KEY_DRAMA_CAST_MEMBERS, null)
+            val parsedCast = if (!rawCast.isNullOrBlank()) {
+                runCatching {
+                    val arr = JSONArray(rawCast)
+                    buildList {
+                        for (i in 0 until arr.length()) {
+                            val item = arr.optString(i).trim()
+                            if (item.isNotBlank()) add(item)
+                        }
+                    }.take(5)
+                }.getOrDefault(emptyList())
+            } else {
+                emptyList()
+            }
+            return DramaSeriesProfile(
+                seriesTitle = prefs.getString(KEY_DRAMA_SERIES_TITLE, "") ?: "",
+                episodeNumber = prefs.getInt(KEY_DRAMA_EPISODE_NUMBER, 1).coerceAtLeast(1),
+                synopsis = prefs.getString(KEY_DRAMA_SYNOPSIS, "") ?: "",
+                characterBible = prefs.getString(KEY_DRAMA_CHARACTER_BIBLE, "") ?: "",
+                lastCliffhangerSummary = prefs.getString(KEY_DRAMA_LAST_CLIFFHANGER, "") ?: "",
+                mainLocation = prefs.getString(KEY_DRAMA_MAIN_LOCATION, "") ?: "",
+                castMembers = parsedCast,
+                includeBackgroundExtras = prefs.getBoolean(KEY_DRAMA_INCLUDE_EXTRAS, true)
+            )
+        }
         set(value) {
+            val castArr = JSONArray()
+            value.castMembers.filter { it.isNotBlank() }.take(5).forEach { castArr.put(it.trim()) }
             prefs.edit()
                 .putString(KEY_DRAMA_SERIES_TITLE, value.seriesTitle.trim())
                 .putInt(KEY_DRAMA_EPISODE_NUMBER, value.episodeNumber.coerceAtLeast(1))
                 .putString(KEY_DRAMA_SYNOPSIS, value.synopsis.trim())
                 .putString(KEY_DRAMA_CHARACTER_BIBLE, value.characterBible.trim())
                 .putString(KEY_DRAMA_LAST_CLIFFHANGER, value.lastCliffhangerSummary.trim())
+                .putString(KEY_DRAMA_MAIN_LOCATION, value.mainLocation.trim())
+                .putString(KEY_DRAMA_CAST_MEMBERS, castArr.toString())
+                .putBoolean(KEY_DRAMA_INCLUDE_EXTRAS, value.includeBackgroundExtras)
                 .apply()
         }
+
+    var burnSubtitleOverlay: Boolean
+        get() = prefs.getBoolean(KEY_BURN_SUBTITLE_OVERLAY, false)
+        set(value) = prefs.edit().putBoolean(KEY_BURN_SUBTITLE_OVERLAY, value).apply()
 
     var audienceTarget: AudienceTarget
         get() = AudienceTarget.fromCode(prefs.getString(KEY_AUDIENCE_TARGET, AudienceTarget.INDONESIA.code))
@@ -259,6 +287,10 @@ class PreferencesStore(context: Context) {
         private const val KEY_DRAMA_SYNOPSIS = "drama_synopsis"
         private const val KEY_DRAMA_CHARACTER_BIBLE = "drama_character_bible"
         private const val KEY_DRAMA_LAST_CLIFFHANGER = "drama_last_cliffhanger"
+        private const val KEY_DRAMA_MAIN_LOCATION = "drama_main_location"
+        private const val KEY_DRAMA_CAST_MEMBERS = "drama_cast_members"
+        private const val KEY_DRAMA_INCLUDE_EXTRAS = "drama_include_extras"
+        private const val KEY_BURN_SUBTITLE_OVERLAY = "burn_subtitle_overlay"
         private const val KEY_AUDIENCE_TARGET = "audience_target"
         private const val KEY_SELECTED_SCENE_COUNT = "selected_scene_count"
         private const val KEY_GEMINI_VOICE = "gemini_voice_option"

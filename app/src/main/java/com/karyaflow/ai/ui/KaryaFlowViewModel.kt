@@ -90,7 +90,8 @@ data class KaryaFlowUiState(
     val captionAutoCopied: Boolean = false,
     val metaAiLoginEmail: String = "",
     val metaAiLoginPassword: String = "",
-    val lastFrameUri: String? = null
+    val lastFrameUri: String? = null,
+    val burnSubtitleOverlay: Boolean = false
 )
 
 class KaryaFlowViewModel(
@@ -127,7 +128,8 @@ class KaryaFlowViewModel(
             webhookUrl = prefs.webhookUrl,
             scheduleSlots = prefs.getAllSlotStatuses(),
             metaAiLoginEmail = prefs.metaAiLoginEmail,
-            metaAiLoginPassword = prefs.metaAiLoginPassword
+            metaAiLoginPassword = prefs.metaAiLoginPassword,
+            burnSubtitleOverlay = prefs.burnSubtitleOverlay
         )
     )
 
@@ -198,7 +200,8 @@ class KaryaFlowViewModel(
             captionAutoCopied = local.captionAutoCopied,
             metaAiLoginEmail = local.metaAiLoginEmail,
             metaAiLoginPassword = local.metaAiLoginPassword,
-            lastFrameUri = local.lastFrameUri
+            lastFrameUri = local.lastFrameUri,
+            burnSubtitleOverlay = local.burnSubtitleOverlay
         )
     }.stateIn(
         scope = viewModelScope,
@@ -228,7 +231,8 @@ class KaryaFlowViewModel(
             webhookUrl = prefs.webhookUrl,
             scheduleSlots = prefs.getAllSlotStatuses(),
             metaAiLoginEmail = prefs.metaAiLoginEmail,
-            metaAiLoginPassword = prefs.metaAiLoginPassword
+            metaAiLoginPassword = prefs.metaAiLoginPassword,
+            burnSubtitleOverlay = prefs.burnSubtitleOverlay
         )
     )
 
@@ -276,6 +280,62 @@ class KaryaFlowViewModel(
         )
         prefs.dramaSeriesProfile = updated
         localControlState.update { it.copy(dramaSeriesProfile = updated) }
+    }
+
+    fun updateDramaCastAndLocation(
+        seriesTitle: String,
+        synopsis: String,
+        mainLocation: String,
+        castMembers: List<String>,
+        characterBible: String
+    ) {
+        val cleanCast = castMembers.map { it.trim() }.filter { it.isNotBlank() }.take(5)
+        val combinedBible = characterBible.ifBlank {
+            buildString {
+                if (cleanCast.isNotEmpty()) append("Cast: ${cleanCast.joinToString("; ")}. ")
+                if (mainLocation.isNotBlank()) append("Location: ${mainLocation.trim()}.")
+            }.trim()
+        }
+        val updated = localControlState.value.dramaSeriesProfile.copy(
+            seriesTitle = seriesTitle,
+            synopsis = synopsis,
+            mainLocation = mainLocation,
+            castMembers = cleanCast,
+            characterBible = combinedBible
+        )
+        prefs.dramaSeriesProfile = updated
+        localControlState.update { it.copy(dramaSeriesProfile = updated) }
+    }
+
+    fun toggleIncludeBackgroundExtras(enabled: Boolean) {
+        val updated = localControlState.value.dramaSeriesProfile.copy(
+            includeBackgroundExtras = enabled
+        )
+        prefs.dramaSeriesProfile = updated
+        localControlState.update {
+            it.copy(
+                dramaSeriesProfile = updated,
+                statusBanner = if (enabled) {
+                    "Aktor Figuran Realistis (Background Extras) diaktifkan untuk adegan drama."
+                } else {
+                    "Aktor Figuran dimatikan — fokus penuh hanya pada pemeran utama."
+                }
+            )
+        }
+    }
+
+    fun toggleBurnSubtitleOverlay(enabled: Boolean) {
+        prefs.burnSubtitleOverlay = enabled
+        localControlState.update {
+            it.copy(
+                burnSubtitleOverlay = enabled,
+                statusBanner = if (enabled) {
+                    "Subtitle Overlay aktif saat penggabungan Media3."
+                } else {
+                    "Subtitle Overlay dimatikan — video final bersih tanpa teks."
+                }
+            )
+        }
     }
 
     fun generateDramaEpisode(isNextEpisode: Boolean) {
@@ -631,11 +691,25 @@ class KaryaFlowViewModel(
         val project = uiState.value.currentProject ?: return
         val idea = uiState.value.selectedIdea ?: return
         val trends = localControlState.value.trendingTopics
+        val prevScript = uiState.value.script
+        val previousScriptSummary = if (prevScript != null) {
+            buildString {
+                append("Title/Idea: ${idea.title}\n")
+                append("Master Anchor: ${prevScript.masterVisualAnchor}\n")
+                append("Hook: ${prevScript.hook}\n")
+                prevScript.scenes.forEach { sc ->
+                    val line = sc.dialogAktor.ifBlank { sc.narasiVo.ifBlank { sc.voiceOverLine } }
+                    append("Scene ${sc.sceneIndex}: $line\n")
+                }
+            }.take(1600)
+        } else {
+            ""
+        }
         viewModelScope.launch {
             localControlState.update {
                 it.copy(
                     isLoading = true,
-                    loadingMessage = "Menulis ulang naskah dengan catatanmu...",
+                    loadingMessage = "Menyusun cerita & naskah 100% baru secara live di Gemini AI...",
                     errorMessage = null
                 )
             }
@@ -643,7 +717,8 @@ class KaryaFlowViewModel(
                 project = project,
                 idea = idea,
                 trendingTopics = trends,
-                revisionNote = revisionNote
+                revisionNote = revisionNote,
+                previousScriptSummary = previousScriptSummary
             )
             result.fold(
                 onSuccess = {
@@ -651,7 +726,7 @@ class KaryaFlowViewModel(
                         it.copy(
                             isLoading = false,
                             manualStepOverride = WorkflowStep.CEK_NASKAH,
-                            statusBanner = "Naskah versi revisi siap dicek ulang."
+                            statusBanner = "Naskah 100% baru versi revisi siap dicek ulang."
                         )
                     }
                 },
@@ -674,7 +749,7 @@ class KaryaFlowViewModel(
 
         val updatedScenes = currentScript.scenes.map { sc ->
             if (sc.sceneIndex == sceneIndex) {
-                sc.copy(voiceOverLine = voiceOverLine, visualPrompt = visualPrompt)
+                sc.copy(voiceOverLine = voiceOverLine, narasiVo = voiceOverLine, visualPrompt = visualPrompt)
             } else {
                 sc
             }
@@ -683,6 +758,63 @@ class KaryaFlowViewModel(
             hook = updatedScenes.firstOrNull()?.voiceOverLine ?: currentScript.hook,
             body = updatedScenes.drop(1).dropLast(1).joinToString(" ") { it.voiceOverLine },
             cta = updatedScenes.lastOrNull()?.voiceOverLine ?: currentScript.cta,
+            scenes = updatedScenes
+        )
+
+        viewModelScope.launch {
+            repository.updateScriptInProject(project, updatedScript)
+        }
+    }
+
+    fun updateDramaScriptScene(
+        sceneIndex: Int,
+        dialogAktor: String,
+        narasiVo: String,
+        voEnabled: Boolean,
+        visualPrompt: String
+    ) {
+        val project = uiState.value.currentProject ?: return
+        val currentScript = uiState.value.script ?: return
+        if (currentScript.scenes.isEmpty()) return
+
+        val dramaProfile = localControlState.value.dramaSeriesProfile
+        val audience = localControlState.value.audienceTarget
+        val aspectOption = AspectRatioOption.fromCode(localControlState.value.selectedAspectRatio)
+        val genre = localControlState.value.selectedGenre
+
+        val updatedScenes = currentScript.scenes.map { sc ->
+            if (sc.sceneIndex == sceneIndex) {
+                val nextVp = if (dialogAktor != sc.dialogAktor) {
+                    repository.geminiService.buildDramaCinematicVisualPrompt(
+                        rawActionPrompt = visualPrompt,
+                        dramaProfile = dramaProfile,
+                        castInScene = sc.castInScene,
+                        backgroundExtras = sc.backgroundExtras,
+                        dialogAktor = dialogAktor,
+                        sceneIndex = sceneIndex,
+                        audienceTarget = audience,
+                        aspectRatio = aspectOption,
+                        storyGenre = genre
+                    )
+                } else {
+                    visualPrompt
+                }
+                val displayVo = if (voEnabled && narasiVo.isNotBlank()) narasiVo else dialogAktor
+                sc.copy(
+                    dialogAktor = dialogAktor,
+                    narasiVo = narasiVo,
+                    voEnabled = voEnabled,
+                    voiceOverLine = displayVo,
+                    visualPrompt = nextVp
+                )
+            } else {
+                sc
+            }
+        }
+        val updatedScript = currentScript.copy(
+            hook = updatedScenes.firstOrNull()?.let { it.dialogAktor.ifBlank { it.voiceOverLine } } ?: currentScript.hook,
+            body = updatedScenes.drop(1).dropLast(1).joinToString(" ") { it.dialogAktor.ifBlank { it.voiceOverLine } },
+            cta = updatedScenes.lastOrNull()?.let { it.dialogAktor.ifBlank { it.voiceOverLine } } ?: currentScript.cta,
             scenes = updatedScenes
         )
 
@@ -979,17 +1111,29 @@ class KaryaFlowViewModel(
         }
 
         val voiceOver = uiState.value.voiceOverText
+        val currentScenes = uiState.value.scenes
+        val burnSubOverlay = localControlState.value.burnSubtitleOverlay
         val driveUri = if (prefs.autoDriveBackup) prefs.driveFolderUri else null
         val audience = localControlState.value.audienceTarget
         val voice = localControlState.value.selectedVoiceOption
         val demoMode = localControlState.value.isDemoMode
+        val hasDramaVo = isDrama && currentScenes.any { it.voEnabled && it.narasiVo.isNotBlank() }
 
         viewModelScope.launch {
             localControlState.update {
                 it.copy(
                     isMergingVideo = true,
                     isLoading = true,
-                    loadingMessage = "Media3 menggabungkan $targetSceneCount klip ($totalDurationSec dtk · $aspectCode) + Gemini VO (100%) + Backsound Meta AI (20%)...",
+                    loadingMessage = if (isDrama) {
+                        "Media3 menggabungkan $targetSceneCount adegan (${totalDurationSec}s · $aspectCode) dengan dialog aktor 100%" +
+                            (if (hasDramaVo) " + VO Gemini selektif (ducking 25%)" else "") +
+                            (if (burnSubOverlay) " + Subtitle Overlay" else "") +
+                            "..."
+                    } else {
+                        "Media3 menggabungkan $targetSceneCount klip ($totalDurationSec dtk · $aspectCode) + Gemini VO (100%) + Backsound Meta AI (20%)" +
+                            (if (burnSubOverlay) " + Subtitle Overlay" else "") +
+                            "..."
+                    },
                     errorMessage = null
                 )
             }
@@ -999,6 +1143,9 @@ class KaryaFlowViewModel(
                 expectedSceneDurationSec = perSceneSec,
                 aspectRatioCode = aspectCode,
                 voiceOverText = voiceOver,
+                scenes = currentScenes,
+                isDramaSeries = isDrama,
+                burnSubtitleOverlay = burnSubOverlay,
                 audienceTarget = audience,
                 voiceOption = voice,
                 storyGenre = storyGenre,
@@ -1344,7 +1491,8 @@ class KaryaFlowViewModel(
         val captionAutoCopied: Boolean = false,
         val metaAiLoginEmail: String = "",
         val metaAiLoginPassword: String = "",
-        val lastFrameUri: String? = null
+        val lastFrameUri: String? = null,
+        val burnSubtitleOverlay: Boolean = false
     )
 
     class Factory(

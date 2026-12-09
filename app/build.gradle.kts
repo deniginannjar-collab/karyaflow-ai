@@ -28,8 +28,8 @@ android {
         applicationId = "com.karyaflow.ai"
         minSdk = 26
         targetSdk = 35
-        versionCode = 14
-        versionName = "1.0.13"
+        versionCode = 16
+        versionName = "1.0.15"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "GEMINI_API_KEY", "\"$geminiApiKey\"")
@@ -97,6 +97,7 @@ dependencies {
     implementation(libs.google.material)
     implementation(libs.okhttp)
     implementation(libs.kotlinx.coroutines.android)
+    implementation("com.google.guava:guava:33.2.1-android")
 
     debugImplementation(libs.androidx.ui.tooling)
 }

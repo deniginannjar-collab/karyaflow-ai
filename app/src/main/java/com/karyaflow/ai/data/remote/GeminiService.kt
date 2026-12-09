@@ -31,6 +31,7 @@ import java.io.FileOutputStream
 import java.io.StringReader
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 class GeminiService {
@@ -51,6 +52,10 @@ class GeminiService {
             "Photorealistic raw candid footage, real Indonesian person, natural skin texture with pores, shot on 35mm lens, natural lighting, slight handheld camera movement, 4k realistic video, no 3D render, no cartoon, no CGI"
         const val PHOTOREALISTIC_KEYWORDS_GLOBAL =
             "Photorealistic raw candid footage, real expressive young adult creator, natural skin texture with pores, shot on 35mm lens, natural lighting, slight handheld camera movement, 4k realistic video, no 3D render, no cartoon, no CGI"
+        const val CLEAN_FRAME_NEGATIVE_REGULAR =
+            "clean cinematic frame, strictly no on-screen text, no subtitles, no captions, no letters, no watermark"
+        const val CLEAN_FRAME_NEGATIVE_DRAMA =
+            "realistic ambient room audio and subtle dramatic background score, clean cinematic frame, strictly no on-screen text, no subtitles, no captions, no letters, no watermark, natural lip sync"
         const val DEFAULT_MASTER_VISUAL_ANCHOR_ID =
             "Indonesian young person in early 20s, short textured black hair, wearing a clean navy blue crewneck t-shirt and dark grey chinos, seated in a warm sunlit modern minimalist Indonesian workspace with light wooden desk and indoor green plant, natural warm daylight from side window, 35mm lens, candid angle"
         const val DEFAULT_MASTER_VISUAL_ANCHOR_GLOBAL =
@@ -60,7 +65,14 @@ class GeminiService {
     private fun photorealisticKeywords(audienceTarget: AudienceTarget): String =
         if (audienceTarget == AudienceTarget.GLOBAL_ENGLISH) PHOTOREALISTIC_KEYWORDS_GLOBAL else PHOTOREALISTIC_KEYWORDS_ID
 
-    private fun visualStyleKeywords(audienceTarget: AudienceTarget, storyGenre: StoryGenre): String {
+    private fun visualStyleKeywords(
+        audienceTarget: AudienceTarget,
+        storyGenre: StoryGenre,
+        isDramaSeries: Boolean = false
+    ): String {
+        if (!isDramaSeries) {
+            return photorealisticKeywords(audienceTarget)
+        }
         return if (storyGenre.isAnimated3D) {
             storyGenre.stylePrompt
         } else {
@@ -70,29 +82,38 @@ class GeminiService {
 
     private fun defaultAnchor(
         audienceTarget: AudienceTarget,
-        storyGenre: StoryGenre = StoryGenre.DRAMA_ID
+        storyGenre: StoryGenre = StoryGenre.DRAMA_ID,
+        isDramaSeries: Boolean = false
     ): String {
-        if (storyGenre == StoryGenre.ANIMATION_3D) {
-            return "Expressive 3D animated young hero with bright amber eyes, spiky dark chestnut hair, wearing a teal utility jacket over a mustard hoodie, inside a whimsical sunlit lantern-lit workshop with glowing crystal props, rich Pixar-inspired volumetric lighting"
+        if (isDramaSeries && storyGenre == StoryGenre.ANIMATION_3D) {
+            return "Expressive 3D animated young hero with bright amber eyes, spiky dark chestnut hair, wearing a teal utility jacket over a mustard hoodie, inside a whimsical sunlit lantern-lit workshop with glowing crystal props, rich volumetric lighting"
         }
         return if (audienceTarget == AudienceTarget.GLOBAL_ENGLISH) DEFAULT_MASTER_VISUAL_ANCHOR_GLOBAL else DEFAULT_MASTER_VISUAL_ANCHOR_ID
+    }
+
+    private fun stripPromptBoilerplate(raw: String): String {
+        var cleaned = raw.trim()
+        cleaned = cleaned.replace(Regex("^Vertical 9:16( portrait)? aspect ratio[^,]*,\\s*", RegexOption.IGNORE_CASE), "")
+        cleaned = cleaned.replace(Regex("^Horizontal 16:9( widescreen cinema)? aspect ratio[^,]*,\\s*", RegexOption.IGNORE_CASE), "")
+        cleaned = cleaned.replace(Regex(",?\\s*clean cinematic frame,.*$", RegexOption.IGNORE_CASE), "").trim()
+        cleaned = cleaned.replace(Regex(",?\\s*realistic ambient room audio.*$", RegexOption.IGNORE_CASE), "").trim()
+        cleaned = cleaned.replace(Regex(",?\\s*Photorealistic raw candid footage.*$", RegexOption.IGNORE_CASE), "").trim()
+        cleaned = cleaned.replace(Regex(",?\\s*High-end 3D CGI cinematic animated movie.*$", RegexOption.IGNORE_CASE), "").trim()
+        cleaned = cleaned.replace(Regex(",?\\s*(cinematic Indonesian|Korean drama|high-octane theatrical|eerie atmospheric|bright lively modern comedy).*$", RegexOption.IGNORE_CASE), "").trim()
+        return cleaned.trimEnd(',', '.', ' ')
     }
 
     private fun ensureStyledPrompt(
         prompt: String,
         audienceTarget: AudienceTarget,
         aspectRatio: AspectRatioOption,
-        storyGenre: StoryGenre
+        storyGenre: StoryGenre,
+        isDramaSeries: Boolean = false
     ): String {
-        var cleaned = prompt.trim()
-        cleaned = cleaned.replace(Regex("^Vertical 9:16( portrait)? aspect ratio[^,]*,\\s*", RegexOption.IGNORE_CASE), "")
-        cleaned = cleaned.replace(Regex("^Horizontal 16:9( widescreen cinema)? aspect ratio[^,]*,\\s*", RegexOption.IGNORE_CASE), "")
-        val styleTag = visualStyleKeywords(audienceTarget, storyGenre)
-        val hasStyle = cleaned.contains("Photorealistic raw candid footage", ignoreCase = true) ||
-            cleaned.contains("3D CGI cinematic animated movie", ignoreCase = true)
-        val base = if (cleaned.endsWith(",")) cleaned.dropLast(1).trim() else cleaned
-        val withStyle = if (hasStyle) base else "$base, $styleTag"
-        return "${aspectRatio.promptPrefix}$withStyle"
+        val base = stripPromptBoilerplate(prompt)
+        val styleTag = visualStyleKeywords(audienceTarget, storyGenre, isDramaSeries)
+        val negTag = if (isDramaSeries) CLEAN_FRAME_NEGATIVE_DRAMA else CLEAN_FRAME_NEGATIVE_REGULAR
+        return "${aspectRatio.promptPrefix}$base, $styleTag, $negTag"
     }
 
     private fun buildConsistentVisualPrompt(
@@ -104,14 +125,9 @@ class GeminiService {
         storyGenre: StoryGenre = StoryGenre.DRAMA_ID,
         isDramaSeries: Boolean = false
     ): String {
-        val anchor = masterVisualAnchor.ifBlank { defaultAnchor(audienceTarget, storyGenre) }.trim().trimEnd('.')
-        val keywords = visualStyleKeywords(audienceTarget, storyGenre)
-        var base = rawPrompt.trim()
-        base = base.replace(Regex("^Vertical 9:16( portrait)? aspect ratio[^,]*,\\s*", RegexOption.IGNORE_CASE), "")
-        base = base.replace(Regex("^Horizontal 16:9( widescreen cinema)? aspect ratio[^,]*,\\s*", RegexOption.IGNORE_CASE), "")
-        base = base.replace(Regex(",?\\s*Photorealistic raw candid footage.*$", RegexOption.IGNORE_CASE), "").trim()
-        base = base.replace(Regex(",?\\s*High-end 3D CGI cinematic animated movie.*$", RegexOption.IGNORE_CASE), "").trim()
-        base = base.replace(Regex(",?\\s*(cinematic Indonesian|Korean drama|high-octane theatrical|eerie atmospheric|bright lively modern comedy).*$", RegexOption.IGNORE_CASE), "").trim()
+        val anchor = masterVisualAnchor.ifBlank { defaultAnchor(audienceTarget, storyGenre, isDramaSeries) }.trim().trimEnd('.')
+        val keywords = visualStyleKeywords(audienceTarget, storyGenre, isDramaSeries)
+        var base = stripPromptBoilerplate(rawPrompt)
         base = base.replace(Regex("^Master Visual Anchor:?\\s*[^.]+\\.\\s*", RegexOption.IGNORE_CASE), "").trim()
         base = base.replace(Regex("^Continuing smoothly from [^:]*:\\s*", RegexOption.IGNORE_CASE), "").trim()
         base = base.replace(Regex("^Scene 1 Hook setup:\\s*", RegexOption.IGNORE_CASE), "").trim()
@@ -119,13 +135,84 @@ class GeminiService {
 
         val transition = if (sceneIndex > 1) {
             "Continuing smoothly from Scene ${sceneIndex - 1} end position with exact same character, identical outfit, same room/location, and consistent lighting angle: "
-        } else if (isDramaSeries) {
-            "Episode Scene 1 Opening Hook: "
         } else {
             "Scene 1 Hook setup: "
         }
 
-        return "${aspectRatio.promptPrefix}Master Visual Anchor: $anchor. $transition$base, $keywords"
+        return "${aspectRatio.promptPrefix}Master Visual Anchor: $anchor. $transition$base, $keywords, $CLEAN_FRAME_NEGATIVE_REGULAR"
+    }
+
+    fun buildDramaCinematicVisualPrompt(
+        rawActionPrompt: String,
+        dramaProfile: DramaSeriesProfile,
+        castInScene: List<String>,
+        backgroundExtras: String,
+        dialogAktor: String,
+        sceneIndex: Int,
+        audienceTarget: AudienceTarget,
+        aspectRatio: AspectRatioOption,
+        storyGenre: StoryGenre
+    ): String {
+        val isEnglish = audienceTarget == AudienceTarget.GLOBAL_ENGLISH
+        var cleanAction = stripPromptBoilerplate(rawActionPrompt)
+        cleanAction = cleanAction
+            .replace(Regex("^.*?(?:Opening Scene 1 establishing shot|Continuing seamlessly from Scene \\d+ in the exact same world):\\s*", RegexOption.IGNORE_CASE), "")
+            .replace(Regex(",?\\s*characters acting and speaking naturally.*$", RegexOption.IGNORE_CASE), "")
+            .replace(Regex(",?\\s*speaking naturally with emotional expression.*$", RegexOption.IGNORE_CASE), "")
+            .replace(Regex(",?\\s*realistic background extras in soft shallow depth-of-field:.*$", RegexOption.IGNORE_CASE), "")
+            .trim()
+            .trimEnd(',', '.')
+        if (cleanAction.isBlank()) {
+            cleanAction = "Dramatic cinema framing and emotional reaction in scene $sceneIndex"
+        }
+
+        val locationClause = dramaProfile.mainLocation.trim().ifBlank {
+            dramaProfile.characterBible.trim().ifBlank { "consistent dramatic indoor cinema set" }
+        }.trimEnd('.')
+
+        val castDescriptions = if (castInScene.isNotEmpty() && dramaProfile.castMembers.isNotEmpty()) {
+            val matched = dramaProfile.castMembers.filter { member ->
+                castInScene.any { name ->
+                    member.contains(name.substringBefore("(").trim(), ignoreCase = true) ||
+                        name.contains(member.substringBefore("(").trim(), ignoreCase = true)
+                }
+            }
+            (if (matched.isNotEmpty()) matched else castInScene).joinToString("; ")
+        } else if (castInScene.isNotEmpty()) {
+            castInScene.joinToString("; ")
+        } else if (dramaProfile.castMembers.isNotEmpty()) {
+            dramaProfile.castMembers.take(3).joinToString("; ")
+        } else {
+            dramaProfile.characterBible.trim()
+        }
+
+        val extrasClause = if (dramaProfile.includeBackgroundExtras && backgroundExtras.isNotBlank()) {
+            ", realistic background extras in soft shallow depth-of-field: ${backgroundExtras.trim().trimEnd('.')}"
+        } else {
+            ""
+        }
+
+        val cleanDialog = dialogAktor.replace("\"", "'").replace("\n", " ").trim()
+        val dialogClause = if (cleanDialog.isNotBlank()) {
+            val langLabel = if (isEnglish) "English" else "Indonesian"
+            ", characters acting and speaking naturally with emotional lip-sync in $langLabel: \"$cleanDialog\""
+        } else {
+            ""
+        }
+
+        val styleClause = if (storyGenre.isAnimated3D) {
+            "${storyGenre.stylePrompt}, 35mm cinema framing"
+        } else {
+            "shot on 35mm cinema lens, ${storyGenre.stylePrompt}, photorealistic skin texture, natural lighting"
+        }
+
+        val transitionNote = if (sceneIndex > 1) {
+            "Continuing seamlessly from Scene ${sceneIndex - 1} in the exact same world"
+        } else {
+            "Opening Scene 1 establishing shot"
+        }
+
+        return "${aspectRatio.promptPrefix}$styleClause. Location: $locationClause. Cast in scene: $castDescriptions. $transitionNote: $cleanAction$extrasClause$dialogClause, $CLEAN_FRAME_NEGATIVE_DRAMA"
     }
 
     suspend fun fetchGoogleTrendsRss(audienceTarget: AudienceTarget): Result<List<TrendingTopic>> =
@@ -249,50 +336,74 @@ class GeminiService {
 
         val isEnglish = audienceTarget == AudienceTarget.GLOBAL_ENGLISH
         val trendsHint = trendingTopics.take(5).joinToString("; ") { it.title }.ifBlank { niche }
+        val requestSeed = "${System.currentTimeMillis()}-${UUID.randomUUID().toString().take(8)}"
         val prompt = if (isEnglish) {
             if (isNextEpisode) {
+                val existingCast = if (seriesProfile.castMembers.isNotEmpty()) {
+                    seriesProfile.castMembers.joinToString("; ")
+                } else {
+                    seriesProfile.characterBible.ifBlank { demoResult.characterBible }
+                }
+                val existingLoc = seriesProfile.mainLocation.ifBlank { "same recurring series location" }
                 """
-                    You are an acclaimed Showrunner at KARYAFLOW AI writing Episode $targetEpisode of an ongoing 1-minute vertical/widescreen micro-drama series.
+                    [SEED: $requestSeed]
+                    You are an acclaimed Showrunner at KARYAFLOW AI writing Episode $targetEpisode of an ongoing 1-minute micro-drama series.
                     Genre: ${storyGenre.label} | Aspect Ratio: ${aspectRatio.label}.
-                    STRICT LANGUAGE RULE: Generate "seriesTitle" and "synopsis" 100% in NATIVE ENGLISH. Keep "characterBible" in detailed visual English.
+                    STRICT LANGUAGE RULE: Generate "seriesTitle" and "synopsis" 100% in NATIVE ENGLISH. Keep "mainLocation", "castMembers", and "characterBible" in detailed visual English.
                     EXISTING SERIES TITLE: "${seriesProfile.seriesTitle.ifBlank { demoResult.seriesTitle }}"
-                    LOCKED CHARACTER BIBLE (DO NOT CHANGE names, ages, outfits, or main setting):
-                    "${seriesProfile.characterBible.ifBlank { demoResult.characterBible }}"
+                    LOCKED MAIN LOCATION: "$existingLoc"
+                    LOCKED MULTI-CAST (DO NOT CHANGE names, ages, or outfits): "$existingCast"
                     PREVIOUS EPISODE CLIFFHANGER TO CONTINUE DIRECTLY FROM:
                     "${seriesProfile.lastCliffhangerSummary.ifBlank { seriesProfile.synopsis }}"
 
-                    Write a high-tension Episode $targetEpisode synopsis picking up at the exact second the Episode ${targetEpisode - 1} cliffhanger ended, escalating the stakes for a new 60-second episode.
+                    Write a fresh high-tension Episode $targetEpisode synopsis picking up at the exact second Episode ${targetEpisode - 1} ended, escalating stakes for a 60-second episode.
                     Reply ONLY with valid JSON object:
                     {
                       "seriesTitle": "${seriesProfile.seriesTitle.ifBlank { demoResult.seriesTitle }}",
                       "episodeNumber": $targetEpisode,
                       "synopsis": "2-3 gripping English sentences continuing directly from Episode ${targetEpisode - 1} cliffhanger",
+                      "mainLocation": "$existingLoc",
+                      "castMembers": ${JSONArray(seriesProfile.castMembers.ifEmpty { demoResult.castMembers })},
                       "characterBible": "${seriesProfile.characterBible.ifBlank { demoResult.characterBible }}"
                     }
                 """.trimIndent()
             } else {
                 """
-                    You are an acclaimed Showrunner at KARYAFLOW AI creating Episode 1 of a brand-new addictive 1-minute micro-drama series.
-                    Genre: ${storyGenre.label} | Style: ${storyGenre.stylePrompt} | Aspect Ratio: ${aspectRatio.label} | Theme/Trends hint: "$trendsHint".
-                    STRICT LANGUAGE RULE: Generate "seriesTitle" and "synopsis" 100% in NATIVE ENGLISH. Generate "characterBible" in detailed visual English.
-                    Make a punchy memorable series title, an addictive Episode 1 hook synopsis, and a crystal-clear "characterBible" describing 1-2 fixed characters (exact age, hairstyle, exact clothing items & colors) + 1 fixed main room/location + lighting mood so Meta AI keeps 100% consistency across episodes.
+                    [UNIQUE GENERATION SEED: $requestSeed]
+                    You are an acclaimed Showrunner creating Episode 1 of a COMPLETELY ORIGINAL, BRAND-NEW 1-minute micro-drama series.
+                    Genre: ${storyGenre.label} | Style: ${storyGenre.stylePrompt} | Aspect Ratio: ${aspectRatio.label} | Inspiration hint: "$trendsHint".
+                    STRICT UNIQUENESS RULE: Invent 100% fresh character names, fresh setting, and original plot conflict (never reuse cliché templates).
+                    STRICT LANGUAGE RULE: Generate "seriesTitle" and "synopsis" 100% in NATIVE ENGLISH. Generate "mainLocation", "castMembers" (3 to 5 distinct characters: Lead 1, Lead 2, and 1-3 Supporting/Antagonist characters with age, hair, and exact outfit+colors), and "characterBible" in detailed visual English.
                     Reply ONLY with valid JSON object:
                     {
-                      "seriesTitle": "Short punchy series title",
+                      "seriesTitle": "Short punchy original series title",
                       "episodeNumber": 1,
                       "synopsis": "2-3 gripping sentences setting up Episode 1 conflict and big twist",
-                      "characterBible": "Exact English visual description of protagonist(s), outfits with colors, recurring room/location, and ${storyGenre.label} lighting"
+                      "mainLocation": "Detailed English description of the fixed main recurring location & lighting",
+                      "castMembers": [
+                        "Name 1 (Lead 1, age, hairstyle, exact outfit with colors)",
+                        "Name 2 (Lead 2, age, hairstyle, exact outfit with colors)",
+                        "Name 3 (Antagonist/Supporting, age, hairstyle, exact outfit with colors)"
+                      ],
+                      "characterBible": "Combined English visual summary of cast and main location"
                     }
                 """.trimIndent()
             }
         } else {
             if (isNextEpisode) {
+                val existingCast = if (seriesProfile.castMembers.isNotEmpty()) {
+                    seriesProfile.castMembers.joinToString("; ")
+                } else {
+                    seriesProfile.characterBible.ifBlank { demoResult.characterBible }
+                }
+                val existingLoc = seriesProfile.mainLocation.ifBlank { "lokasi utama serial sebelumnya" }
                 """
-                    Kamu adalah Showrunner Serial Drama Pendek 1 Menit di KARYAFLOW AI yang menulis kelanjutan Episode $targetEpisode.
+                    [SEED: $requestSeed]
+                    Kamu adalah Showrunner Serial Drama Pendek 1 Menit yang menulis kelanjutan Episode $targetEpisode.
                     Genre: ${storyGenre.label} | Orientasi Layar: ${aspectRatio.label}.
                     JUDUL SERIAL TETAP: "${seriesProfile.seriesTitle.ifBlank { demoResult.seriesTitle }}"
-                    CHARACTER BIBLE TETAP (DILARANG MENGUBAH nama tokoh, umur, pakaian, atau lokasi utama):
-                    "${seriesProfile.characterBible.ifBlank { demoResult.characterBible }}"
+                    LOKASI UTAMA TETAP: "$existingLoc"
+                    MULTI-CAST TETAP (DILARANG MENGUBAH nama, umur, atau pakaian): "$existingCast"
                     CLIFFHANGER EPISODE ${targetEpisode - 1} YANG WAJIB DILANJUTKAN LANGSUNG:
                     "${seriesProfile.lastCliffhangerSummary.ifBlank { seriesProfile.synopsis }}"
 
@@ -302,20 +413,30 @@ class GeminiService {
                       "seriesTitle": "${seriesProfile.seriesTitle.ifBlank { demoResult.seriesTitle }}",
                       "episodeNumber": $targetEpisode,
                       "synopsis": "2-3 kalimat Bahasa Indonesia menegangkan melanjutkan langsung cliffhanger episode sebelumnya",
+                      "mainLocation": "$existingLoc",
+                      "castMembers": ${JSONArray(seriesProfile.castMembers.ifEmpty { demoResult.castMembers })},
                       "characterBible": "${seriesProfile.characterBible.ifBlank { demoResult.characterBible }}"
                     }
                 """.trimIndent()
             } else {
                 """
-                    Kamu adalah Showrunner Serial Drama Pendek 1 Menit di KARYAFLOW AI yang merancang Episode 1 serial baru yang bikin ketagihan penonton TikTok/Reels/YouTube.
-                    Genre: ${storyGenre.label} | Gaya Visual: ${storyGenre.stylePrompt} | Orientasi Layar: ${aspectRatio.label} | Inspirasi Tren/Tema: "$trendsHint".
-                    Buat "seriesTitle" & "synopsis" dalam Bahasa Indonesia yang emosional dan memikat, serta "characterBible" dalam BAHASA INGGRIS visual super detail (1-2 nama tokoh tetap, usia, gaya rambut, warna pakaian lengkap, lokasi ruangan utama, dan pencahayaan) agar konsisten 100% di Meta AI dari episode ke episode.
+                    [UNIQUE GENERATION SEED: $requestSeed]
+                    Kamu adalah Showrunner Serial Drama Pendek 1 Menit yang merancang Episode 1 serial BARU yang 100% orisinal dan bikin ketagihan penonton.
+                    Genre: ${storyGenre.label} | Gaya Visual: ${storyGenre.stylePrompt} | Orientasi Layar: ${aspectRatio.label} | Inspirasi Tren: "$trendsHint".
+                    WAJIB: Ciptakan nama-nama tokoh yang 100% baru, lokasi latar baru, dan konflik yang benar-benar segar.
+                    Buat "seriesTitle" & "synopsis" dalam Bahasa Indonesia yang emosional, serta "mainLocation" dan "castMembers" (3 sampai 5 pemeran tetap: Tokoh Utama 1, Tokoh Utama 2, dan 1-3 Tokoh Pendukung/Antagonis lengkap dengan nama, usia, gaya rambut, dan pakaian tetap dalam BAHASA INGGRIS) plus "characterBible".
                     Balas HANYA JSON object valid:
                     {
                       "seriesTitle": "Judul serial singkat yang kuat dan bikin penasaran",
                       "episodeNumber": 1,
                       "synopsis": "2-3 kalimat Bahasa Indonesia konflik pembuka Episode 1 yang emosional dan mengejutkan",
-                      "characterBible": "Detailed English visual anchor of fixed characters, exact clothing colors, main recurring location, and ${storyGenre.label} cinematography"
+                      "mainLocation": "Detailed English visual description of recurring location and ${storyGenre.label} lighting",
+                      "castMembers": [
+                        "Name 1 (Tokoh Utama 1, age, hair, exact outfit & colors)",
+                        "Name 2 (Tokoh Utama 2, age, hair, exact outfit & colors)",
+                        "Name 3 (Antagonis/Pendukung, age, hair, exact outfit & colors)"
+                      ],
+                      "characterBible": "Combined English visual summary of cast and main location"
                     }
                 """.trimIndent()
             }
@@ -325,7 +446,7 @@ class GeminiService {
             val raw = callGeminiJson(
                 prompt = prompt,
                 useGoogleSearch = true,
-                temperature = 1.15,
+                temperature = 1.2,
                 topP = 0.95
             )
             val obj = JSONObject(extractJsonObject(raw))
@@ -334,17 +455,48 @@ class GeminiService {
             } else {
                 obj.optString("seriesTitle").trim().ifBlank { demoResult.seriesTitle }
             }
+            val parsedCastArr = obj.optJSONArray("castMembers")
+            val parsedCast = if (parsedCastArr != null) {
+                buildList {
+                    for (i in 0 until parsedCastArr.length()) {
+                        val entry = parsedCastArr.optString(i).trim()
+                        if (entry.isNotBlank()) add(entry)
+                    }
+                }.take(5)
+            } else {
+                emptyList()
+            }
+            val finalCast = if (isNextEpisode && seriesProfile.castMembers.isNotEmpty()) {
+                seriesProfile.castMembers
+            } else if (parsedCast.isNotEmpty()) {
+                parsedCast
+            } else {
+                demoResult.castMembers
+            }
+            val finalLocation = if (isNextEpisode && seriesProfile.mainLocation.isNotBlank()) {
+                seriesProfile.mainLocation
+            } else {
+                obj.optString("mainLocation").trim().ifBlank { demoResult.mainLocation }
+            }
             val resolvedBible = if (isNextEpisode && seriesProfile.characterBible.isNotBlank()) {
                 seriesProfile.characterBible
             } else {
-                obj.optString("characterBible").trim().ifBlank { demoResult.characterBible }
+                obj.optString("characterBible").trim().ifBlank {
+                    buildString {
+                        if (finalCast.isNotEmpty()) append("Cast: ${finalCast.joinToString("; ")}. ")
+                        if (finalLocation.isNotBlank()) append("Location: $finalLocation")
+                    }.trim().ifBlank { demoResult.characterBible }
+                }
             }
             DramaSeriesProfile(
                 seriesTitle = resolvedTitle,
                 episodeNumber = targetEpisode,
                 synopsis = obj.optString("synopsis").trim().ifBlank { demoResult.synopsis },
                 characterBible = resolvedBible,
-                lastCliffhangerSummary = if (isNextEpisode) "" else seriesProfile.lastCliffhangerSummary
+                lastCliffhangerSummary = if (isNextEpisode) "" else seriesProfile.lastCliffhangerSummary,
+                mainLocation = finalLocation,
+                castMembers = finalCast,
+                includeBackgroundExtras = seriesProfile.includeBackgroundExtras
             )
         }.recoverCatching {
             if (useDemoMode) demoResult else throw it
@@ -416,7 +568,7 @@ class GeminiService {
                     val problem = salesBrief.targetProblem.ifBlank { "everyday frustration in $niche" }
                     """
                         CONTENT GOAL: PRODUCT & AFFILIATE SALES.
-                        Genre Aesthetic: ${storyGenre.label} | Screen Format: ${aspectRatio.label}.
+                        Screen Format: ${aspectRatio.label}.
                         Product/Service: "$product"
                         Key Benefit / Offer: "$benefit"
                         Target Pain Point: "$problem"
@@ -437,14 +589,14 @@ class GeminiService {
                 else -> {
                     """
                         CONTENT GOAL: VIRAL EDUCATION & STORYTELLING.
-                        Genre Visual Style: ${storyGenre.label} | Screen Format: ${aspectRatio.label}.
+                        Screen Format: ${aspectRatio.label}.
                         Focus on 5 fresh, scroll-stopping angles built for high saves, shares, and comments in "$niche".
                     """.trimIndent()
                 }
             }
 
             """
-                You are the Lead Viral Content Strategist at KARYAFLOW AI targeting GLOBAL / US English audiences.
+                You are the Lead Viral Content Strategist targeting GLOBAL / US English audiences.
                 STRICT LANGUAGE RULE: Generate 100% of your output in natural, idiomatic NATIVE ENGLISH (US/Global). Zero Indonesian words allowed anywhere.
                 Target duration: $targetDurationSec seconds ($effectiveScenes scenes). Niche: "$niche".
                 $modeDirective
@@ -464,7 +616,7 @@ class GeminiService {
                     "id": "idea_1",
                     "title": "Punchy English title max 12 words",
                     "hookAngle": "Fresh opening hook line with high curiosity or emotional tension",
-                    "angleTag": "${storyGenre.label} / Hook / Plot Twist",
+                    "angleTag": "${if (isDrama) storyGenre.label else "Viral Hook"}",
                     "trendSource": "Google Trends US — 100K+ searches"
                   }
                 ]
@@ -477,7 +629,7 @@ class GeminiService {
                     val problem = salesBrief.targetProblem.ifBlank { "Masalah harian calon pembeli di niche $niche" }
                     """
                         MODE TUJUAN: KONTEN JUALAN (PRODUK & AFFILIATE).
-                        Gaya Film/Visual: ${storyGenre.label} | Orientasi Layar: ${aspectRatio.label}.
+                        Orientasi Layar: ${aspectRatio.label}.
                         Detail Produk/Jasa: "$product" | Keunggulan Utama: "$benefit" | Masalah Pembeli: "$problem".
                         Buat 5 sudut pandang jualan yang segar dan berbeda: Problem-Agitate-Solve, Review Jujur, Sebelum vs Sesudah, Unboxing/Demo, Promo Terbatas.
                     """.trimIndent()
@@ -496,14 +648,14 @@ class GeminiService {
                 else -> {
                     """
                         MODE TUJUAN: KONTEN BIASA (EDUKASI & VIRAL).
-                        Gaya Film/Visual: ${storyGenre.label} | Orientasi Layar: ${aspectRatio.label}.
+                        Orientasi Layar: ${aspectRatio.label}.
                         Fokus menghasilkan 5 ide segar yang memancing rasa penasaran tinggi, save/share, dan komentar aktif di niche "$niche".
                     """.trimIndent()
                 }
             }
 
             """
-                Kamu adalah Kepala Strategi Konten AI di KARYAFLOW AI untuk TARGET AUDIENS INDONESIA.
+                Kamu adalah Kepala Strategi Konten AI untuk TARGET AUDIENS INDONESIA.
                 Tugas: Buat tepat 5 ide video (${aspectRatio.label}, durasi $targetDurationSec detik / $effectiveScenes adegan) dalam Bahasa Indonesia natural untuk niche: "$niche".
                 $modeDirective
 
@@ -523,7 +675,7 @@ class GeminiService {
                     "id": "idea_1",
                     "title": "Judul segar maksimal 12 kata",
                     "hookAngle": "Kalimat hook pembuka 3 detik yang unik & penuh tensi",
-                    "angleTag": "${storyGenre.label} / Konflik / Plot Twist",
+                    "angleTag": "${if (isDrama) storyGenre.label else "Hook Viral"}",
                     "trendSource": "Google Trends — 100rb+ pencarian"
                   }
                 ]
@@ -534,7 +686,7 @@ class GeminiService {
             val raw = callGeminiJson(
                 prompt = prompt,
                 useGoogleSearch = true,
-                temperature = 1.15,
+                temperature = 1.2,
                 topP = 0.95
             )
             val cleaned = extractJsonArray(raw)
@@ -556,7 +708,7 @@ class GeminiService {
                             id = obj.optString("id", "idea_${i + 1}"),
                             title = obj.optString("title"),
                             hookAngle = obj.optString("hookAngle"),
-                            angleTag = obj.optString("angleTag", storyGenre.label),
+                            angleTag = obj.optString("angleTag", if (isDrama) storyGenre.label else "Viral"),
                             trendSource = parsedSource
                         )
                     )
@@ -606,7 +758,8 @@ class GeminiService {
         productPhotoCount: Int = 0,
         aspectRatio: AspectRatioOption = AspectRatioOption.VERTICAL_9_16,
         storyGenre: StoryGenre = StoryGenre.DRAMA_ID,
-        dramaSeriesProfile: DramaSeriesProfile = DramaSeriesProfile()
+        dramaSeriesProfile: DramaSeriesProfile = DramaSeriesProfile(),
+        previousScriptSummary: String = ""
     ): Result<VideoScript> = withContext(Dispatchers.IO) {
         val isDrama = contentGoal == ContentGoal.DRAMA_SERIES
         val safeSceneCount = if (isDrama) 6 else sceneCount.coerceIn(3, 12)
@@ -634,7 +787,8 @@ class GeminiService {
         }
 
         val isEnglish = audienceTarget == AudienceTarget.GLOBAL_ENGLISH
-        val keywords = visualStyleKeywords(audienceTarget, storyGenre)
+        val requestSeed = "${System.currentTimeMillis()}-${UUID.randomUUID().toString().take(8)}"
+        val keywords = visualStyleKeywords(audienceTarget, storyGenre, isDrama)
         val lockedCharacterBible = if (isDrama && dramaSeriesProfile.characterBible.isNotBlank()) {
             dramaSeriesProfile.characterBible.trim()
         } else {
@@ -642,19 +796,37 @@ class GeminiService {
         }
 
         val noteSection = if (revisionNote.isNullOrBlank()) {
-            if (isEnglish) "No revision note." else "Tidak ada catatan revisi khusus."
+            if (isEnglish) "No manual revision note." else "Tidak ada catatan revisi khusus."
         } else {
             if (isEnglish) "Mandatory user revision note: $revisionNote"
             else "Catatan revisi pengguna yang WAJIB diterapkan: $revisionNote"
         }
 
+        val freshRewriteDirective = if (previousScriptSummary.isNotBlank()) {
+            if (isEnglish) {
+                """
+                    MANDATORY FRESH REWRITE DIRECTIVE (SEED: $requestSeed):
+                    CREATE A 100% DIFFERENT STORY from the previous script below. Completely change character names, locations, and core conflict. Do NOT repeat lines or scenes from the previous script:
+                    $previousScriptSummary
+                """.trimIndent()
+            } else {
+                """
+                    INSTRUKSI KERAS REVISI TOTAL (SEED: $requestSeed):
+                    WAJIB: BUAT CERITA YANG 100% BERBEDA dari naskah sebelumnya. Ganti nama tokoh, lokasi, dan inti konflik secara total. Dilarang mendaur ulang adegan atau kalimat dari naskah lama berikut:
+                    $previousScriptSummary
+                """.trimIndent()
+            }
+        } else {
+            "[UNIQUE REQUEST SEED: $requestSeed]"
+        }
+
         val modelDirective = if (hasModelPhoto) {
             "For Scene 1, Scene 2, and Scene $safeSceneCount, MUST include in visualPrompt: \"Keep the exact same face, hairstyle, skin tone, and character identity matching the attached Model reference photo\"."
-        } else if (storyGenre.isAnimated3D) {
+        } else if (isDrama && storyGenre.isAnimated3D) {
             if (isEnglish) "Use consistent 3D CGI animated characters across all $safeSceneCount scenes."
             else "Gunakan tokoh animasi 3D CGI sinematik yang konsisten 100% di seluruh $safeSceneCount adegan."
         } else {
-            if (isEnglish) "Use a natural photorealistic character consistent across all $safeSceneCount scenes."
+            if (isEnglish) "Use natural photorealistic human characters consistent across all $safeSceneCount scenes."
             else "Gunakan deskripsi tokoh manusia nyata yang natural & konsisten pada seluruh $safeSceneCount adegan."
         }
 
@@ -672,94 +844,167 @@ class GeminiService {
             "None"
         }
 
-        val wordRangeRuleEn = if (isDrama) {
-            "22–26 spoken words per scene (timed carefully for a 10-second emotional narration per scene)"
-        } else {
-            "MINIMUM 10–15 spoken words per scene"
-        }
-        val wordRangeRuleId = if (isDrama) {
-            "WAJIB tepat 22–26 kata per adegan (pas untuk durasi Voice Over 10 detik per adegan)"
-        } else {
-            "MINIMAL 10–15 kata per adegan"
-        }
-
-        val prompt = if (isEnglish) {
-            val formulaInstruction = when (contentGoal) {
-                ContentGoal.SALES_AFFILIATE -> {
-                    val product = salesBrief.productName.ifBlank { "Featured Product ($niche)" }
-                    val benefit = salesBrief.mainBenefitPromo.ifBlank { "fast guaranteed results" }
-                    val problem = salesBrief.targetProblem.ifBlank { "everyday frustration in $niche" }
-                    """
-                        MODE: PRODUCT & AFFILIATE SALES — EXACTLY $totalSeconds SECONDS ($safeSceneCount scenes × ${sceneDurationSec}s).
-                        Genre Style: ${storyGenre.label} (${storyGenre.stylePrompt}) | Aspect Ratio: ${aspectRatio.label}.
-                        Product: "$product" | Benefit/Offer: "$benefit" | Pain Point: "$problem".
-                        - Scene 1 (Hook): Hit the pain point "$problem" immediately so viewers stop scrolling.
-                        - Scenes 2..${safeSceneCount - 1}: Smooth progression from problem agitation -> product reveal -> hands-on demonstration -> proof/before-after -> daily lifestyle outcome.
-                        - Scene $safeSceneCount (CTA): Strong call-to-action ("Tap the link or shop cart now while today's offer is live!").
-                    """.trimIndent()
-                }
-                ContentGoal.DRAMA_SERIES -> {
-                    val seriesTitle = dramaSeriesProfile.seriesTitle.ifBlank { idea.title }
-                    val epNum = dramaSeriesProfile.episodeNumber.coerceAtLeast(1)
-                    val synopsis = dramaSeriesProfile.synopsis.ifBlank { idea.hookAngle }
-                    val prevCliff = dramaSeriesProfile.lastCliffhangerSummary
-                    val cliffBlock = if (prevCliff.isNotBlank()) "MUST CONTINUE DIRECTLY FROM PREVIOUS EPISODE CLIFFHANGER: \"$prevCliff\"" else ""
-                    """
-                        MODE: SERIALIZED 1-MINUTE DRAMA SERIES — EXACTLY 60 SECONDS (6 scenes × 10 seconds each).
-                        Series Title: "$seriesTitle" — Episode #$epNum | Genre: ${storyGenre.label} | Aspect Ratio: ${aspectRatio.label}.
-                        Episode Synopsis: "$synopsis"
-                        $cliffBlock
-                        MANDATORY 6-SCENE DRAMATURGY ARC:
-                        - Scene 1 ("Conflict Hook" / 00:00 - 00:10): Immediate tense situation or shocking reveal hooking viewers in second 1.
-                        - Scene 2 ("Reaction" / 00:10 - 00:20): Emotional facial/physical reaction and initial confrontation.
-                        - Scene 3 ("Escalating Conflict" / 00:20 - 00:30): Stakes rise sharply with unexpected pressure or secret clue.
-                        - Scene 4 ("Turning Point" / 00:30 - 00:40): Crucial realization, betrayal reveal, or bold counter-move.
-                        - Scene 5 ("Climax" / 00:40 - 00:50): Peak dramatic showdown of the episode.
-                        - Scene 6 ("Suspenseful Cliffhanger" / 00:50 - 01:00): Unresolved shocking twist ending right at a gasp moment + narrator tease for Episode ${epNum + 1}.
-                        Also populate "cliffhangerSummary" with 1-2 sentences describing the exact unresolved moment at the end of Scene 6 for Episode ${epNum + 1}.
-                    """.trimIndent()
-                }
-                else -> {
-                    """
-                        MODE: VIRAL EDUCATION — EXACTLY $totalSeconds SECONDS ($safeSceneCount scenes × ${sceneDurationSec}s).
-                        Genre Visual Style: ${storyGenre.label} | Aspect Ratio: ${aspectRatio.label}.
-                        - Scene 1 (Hook): High-curiosity opening statement that stops scrolling in 2 seconds.
-                        - Scenes 2..${safeSceneCount - 1}: Step-by-step actionable insights, real examples, and tangible proof.
-                        - Scene $safeSceneCount (CTA): Save, follow, and comment engagement prompt.
-                    """.trimIndent()
-                }
+        val prompt = if (isDrama) {
+            val seriesTitle = dramaSeriesProfile.seriesTitle.ifBlank { idea.title }
+            val epNum = dramaSeriesProfile.episodeNumber.coerceAtLeast(1)
+            val synopsis = dramaSeriesProfile.synopsis.ifBlank { idea.hookAngle }
+            val prevCliff = dramaSeriesProfile.lastCliffhangerSummary
+            val castBlock = if (dramaSeriesProfile.castMembers.isNotEmpty()) {
+                dramaSeriesProfile.castMembers.joinToString("\n- ")
+            } else {
+                lockedCharacterBible.ifBlank { "Create 3 to 5 distinct fixed characters (Lead 1, Lead 2, Antagonist/Supporting) in English with exact ages, hair, and outfits." }
+            }
+            val locationBlock = dramaSeriesProfile.mainLocation.ifBlank {
+                "Define 1 rich fixed recurring location in English matching ${storyGenre.label}."
+            }
+            val extrasRule = if (dramaSeriesProfile.includeBackgroundExtras) {
+                "BACKGROUND EXTRAS ON: For each scene, set \"backgroundExtras\" (English, 8-15 words) describing realistic background extras appropriate to the location reacting naturally without stealing camera focus."
+            } else {
+                "BACKGROUND EXTRAS OFF: Set \"backgroundExtras\" to \"\" (empty string) for all scenes."
             }
 
-            val anchorRule = if (lockedCharacterBible.isNotBlank()) {
-                "LOCKED CHARACTER BIBLE — YOU MUST USE THIS EXACT STRING AS \"masterVisualAnchor\" VERBATIM:\n\"$lockedCharacterBible\""
+            if (isEnglish) {
+                """
+                    $freshRewriteDirective
+                    You are a Showrunner, Dialogue Writer, and Cinematographer for a 1-MINUTE SERIALIZED MICRO-DRAMA (6 scenes × 10s = 60s total, ${aspectRatio.label}, Genre: ${storyGenre.label}).
+                    STRICT LANGUAGE RULE: 100% NATIVE ENGLISH across ALL fields. ZERO Indonesian words.
+                    Series: "$seriesTitle" — Episode #$epNum | Synopsis: "$synopsis"
+                    ${if (prevCliff.isNotBlank()) "Continue directly from Episode ${epNum - 1} cliffhanger: \"$prevCliff\"" else ""}
+                    $noteSection
+                    $modelDirective
+
+                    MULTI-CAST & MAIN LOCATION BIBLE:
+                    Location: $locationBlock
+                    Fixed Cast (3-5 recurring characters):
+                    - $castBlock
+                    $extrasRule
+
+                    6-SCENE DRAMATURGY ARC (10s per scene, $timeSlotsList):
+                    1. Conflict Hook -> 2. Reaction -> 3. Escalating Conflict -> 4. Turning Point -> 5. Climax -> 6. Cliffhanger + "cliffhangerSummary".
+
+                    DIRECT ACTOR DIALOG + CONDITIONAL VO RULE:
+                    - "castInScene": array of 2 to 4 character names present in that scene.
+                    - "dialogAktor": Natural back-and-forth spoken dialogue between actors in English (18-26 words) to be performed directly by Meta AI actors with lip-sync.
+                    - "narasiVo": Inner monologue, flashback, or time-bridge narration ONLY when truly needed; MUST BE EMPTY "" if direct actor dialogue carries the scene!
+                    - "visualPrompt": Dense 120-155 word English cinematic visual direction (blocking: two-shot, over-the-shoulder, close-up reaction; NO text/subtitles/captions on screen).
+
+                    Reply ONLY with valid JSON object:
+                    {
+                      "masterVisualAnchor": "Combined English summary of cast and main location",
+                      "cliffhangerSummary": "Exact unresolved twist at Scene 6 end",
+                      "hook": "Scene 1 key dialog/hook",
+                      "body": "Scenes 2-5 core drama summary",
+                      "cta": "Scene 6 cliffhanger tease",
+                      "selfCritiqueNote": "Showrunner review of pacing, multi-cast blocking & audio balance",
+                      "estimatedSeconds": 60,
+                      "scenes": [
+                        {
+                          "sceneIndex": 1,
+                          "timeWindow": "00:00 - 00:10",
+                          "roleLabel": "Conflict Hook",
+                          "castInScene": ["Character 1", "Character 2"],
+                          "backgroundExtras": "${if (dramaSeriesProfile.includeBackgroundExtras) "nearby cafe patrons glancing discreetly in soft bokeh" else ""}",
+                          "dialogAktor": "Character 1: '...' Character 2: '...'",
+                          "narasiVo": "",
+                          "visualPrompt": "${aspectRatio.promptPrefix}35mm cinema blocking..."
+                        }
+                      ]
+                    }
+                """.trimIndent()
             } else {
-                "Define ONE specific \"masterVisualAnchor\" in English (age, hairstyle, exact outfit & colors, room/location, ${storyGenre.label} lighting) and keep that EXACT same anchor across all $safeSceneCount scenes."
+                """
+                    $freshRewriteDirective
+                    Kamu adalah Showrunner, Penulis Dialog, & Sutradara Film untuk SERIAL DRAMA 1 MENIT (6 Adegan × 10 detik = 60 detik, ${aspectRatio.label}, Genre: ${storyGenre.label}).
+                    Judul Serial: "$seriesTitle" — Episode #$epNum | Sinopsis: "$synopsis"
+                    ${if (prevCliff.isNotBlank()) "WAJIB MENYAMBUNG LANGSUNG DARI CLIFFHANGER EPISODE ${epNum - 1}: \"$prevCliff\"" else ""}
+                    $noteSection
+                    $modelDirective
+
+                    MULTI-CAST & LOKASI TETAP:
+                    Lokasi Utama: $locationBlock
+                    Daftar Pemeran Tetap (3-5 tokoh):
+                    - $castBlock
+                    $extrasRule
+
+                    STRUKTUR 6 ADEGAN WAJIB (10 detik/adegan, $timeSlotsList):
+                    1. Hook Konflik -> 2. Reaksi -> 3. Konflik Memanas -> 4. Titik Balik -> 5. Klimaks -> 6. Cliffhanger Menggantung + isi "cliffhangerSummary".
+
+                    ATURAN DIALOG AKTOR & NARASI VO KONDISIONAL:
+                    - "castInScene": array berisi 2 sampai 4 nama tokoh yang hadir di adegan ini.
+                    - "dialogAktor": WAJIB percakapan langsung sahut-menyahut antar-tokoh dalam Bahasa Indonesia natural (18–26 kata) agar diucapkan langsung oleh aktor Meta AI.
+                    - "narasiVo": Kalimat suara batin (inner monologue) / kilas balik / jembatan waktu — HANYA diisi jika adegan benar-benar membutuhkan VO. Jika adegan cukup kuat dengan dialog langsung, WAJIB kosongkan ""!
+                    - "visualPrompt": Arahan sinematik Bahasa Inggris padat (bloking kamera: two-shot, over-the-shoulder, close-up reaction, tanpa teks/subtitle di layar).
+
+                    Balas HANYA dalam JSON object valid:
+                    {
+                      "masterVisualAnchor": "Ringkasan Bahasa Inggris pemeran dan lokasi tetap",
+                      "cliffhangerSummary": "Ringkasan 1-2 kalimat akhir adegan ke-6 yang menggantung",
+                      "hook": "Ringkasan dialog pembuka Scene 1",
+                      "body": "Ringkasan konflik Scene 2-5",
+                      "cta": "Pancingan cliffhanger Scene 6",
+                      "selfCritiqueNote": "Catatan kualitas ritme drama, multi-cast & audio dialog/VO",
+                      "estimatedSeconds": 60,
+                      "scenes": [
+                        {
+                          "sceneIndex": 1,
+                          "timeWindow": "00:00 - 00:10",
+                          "roleLabel": "Hook Konflik",
+                          "castInScene": ["Tokoh 1", "Tokoh 2"],
+                          "backgroundExtras": "${if (dramaSeriesProfile.includeBackgroundExtras) "beberapa pengunjung kafe di latar belakang blur alami" else ""}",
+                          "dialogAktor": "Tokoh 1: '...' Tokoh 2: '...'",
+                          "narasiVo": "",
+                          "visualPrompt": "${aspectRatio.promptPrefix}35mm cinematic blocking..."
+                        }
+                      ]
+                    }
+                """.trimIndent()
+            }
+        } else if (isEnglish) {
+            val formulaInstruction = if (contentGoal == ContentGoal.SALES_AFFILIATE) {
+                val product = salesBrief.productName.ifBlank { "Featured Product ($niche)" }
+                val benefit = salesBrief.mainBenefitPromo.ifBlank { "fast guaranteed results" }
+                val problem = salesBrief.targetProblem.ifBlank { "everyday frustration in $niche" }
+                """
+                    MODE: PRODUCT & AFFILIATE SALES — EXACTLY $totalSeconds SECONDS ($safeSceneCount scenes × ${sceneDurationSec}s).
+                    Aspect Ratio: ${aspectRatio.label}.
+                    Product: "$product" | Benefit/Offer: "$benefit" | Pain Point: "$problem".
+                    - Scene 1 (Hook): Hit the pain point "$problem" immediately so viewers stop scrolling.
+                    - Scenes 2..${safeSceneCount - 1}: Smooth progression from problem agitation -> product reveal -> hands-on demonstration -> proof/before-after -> daily lifestyle outcome.
+                    - Scene $safeSceneCount (CTA): Strong call-to-action ("Tap the link or shop cart now while today's offer is live!").
+                """.trimIndent()
+            } else {
+                """
+                    MODE: VIRAL EDUCATION — EXACTLY $totalSeconds SECONDS ($safeSceneCount scenes × ${sceneDurationSec}s).
+                    Aspect Ratio: ${aspectRatio.label}.
+                    - Scene 1 (Hook): High-curiosity opening statement that stops scrolling in 2 seconds.
+                    - Scenes 2..${safeSceneCount - 1}: Step-by-step actionable insights, real examples, and tangible proof.
+                    - Scene $safeSceneCount (CTA): Save, follow, and comment engagement prompt.
+                """.trimIndent()
             }
 
             """
-                You are an AI Scriptwriter, Showrunner, Visual Director, and Self-Critique Editor for ${aspectRatio.label} videos lasting EXACTLY $totalSeconds SECONDS ($safeSceneCount scenes × ${sceneDurationSec} seconds each).
-                STRICT LANGUAGE RULE: Output 100% NATIVE ENGLISH across ALL fields (voiceOverLine, hook, body, cta, roleLabel, selfCritiqueNote, masterVisualAnchor, visualPrompt, cliffhangerSummary). ZERO Indonesian words.
-                Niche: "$niche" | Idea: "${idea.title}" | Hook Angle: "${idea.hookAngle}" | Genre: "${storyGenre.label}" | Trend Context: "$trendContext".
+                $freshRewriteDirective
+                You are an AI Scriptwriter, Visual Director, and Editor for ${aspectRatio.label} videos lasting EXACTLY $totalSeconds SECONDS ($safeSceneCount scenes × ${sceneDurationSec} seconds each).
+                STRICT LANGUAGE RULE: Output 100% NATIVE ENGLISH across ALL fields. ZERO Indonesian words.
+                Niche: "$niche" | Idea: "${idea.title}" | Hook Angle: "${idea.hookAngle}" | Trend Context: "$trendContext".
                 Avoid repeating old hook patterns: $antiMonotoneNote
                 $formulaInstruction
                 $noteSection
                 $modelDirective
                 $productDirective
 
-                MASTER VISUAL ANCHOR RULE:
-                $anchorRule
+                Define ONE specific "masterVisualAnchor" in English (age, hairstyle, exact outfit & colors, room/location, natural lighting) and keep that EXACT same anchor across all $safeSceneCount scenes.
 
                 MANDATORY RULES FOR ALL $safeSceneCount SCENES:
                 1. Generate EXACTLY $safeSceneCount objects in "scenes" (sceneIndex 1..$safeSceneCount).
                 2. "timeWindow": must strictly use $timeSlotsList.
-                3. "voiceOverLine": Natural spoken English narration ready for TTS ($wordRangeRuleEn, NEVER empty or camera directions).
-                4. "visualPrompt": Cinematic ${aspectRatio.code} English prompt matching ${storyGenre.label} (NO lip-sync talking-to-camera) starting with "${aspectRatio.promptPrefix}", referencing the exact same Master Visual Anchor, ending with "$keywords".
+                3. "voiceOverLine": Natural spoken English narration ready for TTS (MINIMUM 10-15 words per scene, NEVER empty).
+                4. "visualPrompt": Photorealistic ${aspectRatio.code} English prompt (NO lip-sync talking-to-camera, NO on-screen text) starting with "${aspectRatio.promptPrefix}", referencing the exact same Master Visual Anchor, ending with "$keywords, $CLEAN_FRAME_NEGATIVE_REGULAR".
 
                 Reply ONLY with a valid JSON object:
                 {
-                  "masterVisualAnchor": "${lockedCharacterBible.ifBlank { defaultAnchor(audienceTarget, storyGenre) }}",
-                  "cliffhangerSummary": "Exact unresolved twist at Scene $safeSceneCount end (for series continuation)",
-                  "hook": "Scene 1 voiceover summary",
+                  "masterVisualAnchor": "${defaultAnchor(audienceTarget, storyGenre, false)}",
+                  "hook": "Scene 1 voiceover",
                   "body": "Combined Scenes 2..${safeSceneCount - 1} voiceover",
                   "cta": "Scene $safeSceneCount voiceover",
                   "selfCritiqueNote": "Editor critique of pacing across $safeSceneCount scenes × ${sceneDurationSec}s ($totalSeconds seconds)",
@@ -768,100 +1013,69 @@ class GeminiService {
                     {
                       "sceneIndex": 1,
                       "timeWindow": "${defaultTimeWindow(1, sceneDurationSec)}",
-                      "roleLabel": "${if (isDrama) "Conflict Hook" else "Hook"}",
-                      "voiceOverLine": "Spoken English voiceover line matching target word count...",
-                      "visualPrompt": "${aspectRatio.promptPrefix}Master Visual Anchor: ..., ..., $keywords"
+                      "roleLabel": "Hook",
+                      "voiceOverLine": "Spoken English voiceover line...",
+                      "visualPrompt": "${aspectRatio.promptPrefix}Master Visual Anchor: ..., $keywords, $CLEAN_FRAME_NEGATIVE_REGULAR"
                     }
                   ]
                 }
             """.trimIndent()
         } else {
-            val formulaInstruction = when (contentGoal) {
-                ContentGoal.SALES_AFFILIATE -> {
-                    val product = salesBrief.productName.ifBlank { "Produk Unggulan ($niche)" }
-                    val benefit = salesBrief.mainBenefitPromo.ifBlank { "Promo spesial & bergaransi" }
-                    val problem = salesBrief.targetProblem.ifBlank { "Masalah utama pembeli di niche $niche" }
-                    """
-                        MODE: KONTEN JUALAN (PRODUK & AFFILIATE) — TEPAT $totalSeconds DETIK ($safeSceneCount Adegan × ${sceneDurationSec} detik).
-                        Gaya Visual/Genre: ${storyGenre.label} | Rasio Layar: ${aspectRatio.label}.
-                        Produk: "$product" | Keunggulan/Promo: "$benefit" | Masalah: "$problem".
-                        - Scene 1 (Hook): Sentuh langsung masalah "$problem".
-                        - Scene 2..${safeSceneCount - 1}: Alur bertahap dari masalah -> solusi -> demo fitur nyata "$product" -> bukti hasil "$benefit" -> pemakaian harian.
-                        - Scene $safeSceneCount (CTA): Ajakan aksi tegas ("Klik Keranjang Kuning sekarang atau chat link di bio mumpung promo aktif!").
-                    """.trimIndent()
-                }
-                ContentGoal.DRAMA_SERIES -> {
-                    val seriesTitle = dramaSeriesProfile.seriesTitle.ifBlank { idea.title }
-                    val epNum = dramaSeriesProfile.episodeNumber.coerceAtLeast(1)
-                    val synopsis = dramaSeriesProfile.synopsis.ifBlank { idea.hookAngle }
-                    val prevCliff = dramaSeriesProfile.lastCliffhangerSummary
-                    val cliffBlock = if (prevCliff.isNotBlank()) "WAJIB MENYAMBUNG LANGSUNG DARI CLIFFHANGER EPISODE SEBELUMNYA: \"$prevCliff\"" else ""
-                    """
-                        MODE: DRAMA SERIES 1 MENIT — TEPAT 60 DETIK (6 Adegan × 10 detik per adegan).
-                        Judul Serial: "$seriesTitle" — Episode #$epNum | Genre: ${storyGenre.label} | Orientasi Layar: ${aspectRatio.label}.
-                        Sinopsis Episode: "$synopsis"
-                        $cliffBlock
-                        STRUKTUR DRAMATURGI 6 ADEGAN WAJIB:
-                        - Scene 1 ("Hook Konflik" / 00:00 - 00:10): Konflik pembuka menegangkan atau rahasia mengejutkan di detik pertama.
-                        - Scene 2 ("Reaksi" / 00:10 - 00:20): Reaksi emosional tokoh utama & benturan awal.
-                        - Scene 3 ("Konflik Memanas" / 00:20 - 00:30): Tekanan makin tinggi karena bukti/ucapan baru.
-                        - Scene 4 ("Titik Balik" / 00:30 - 00:40): Fakta tak terduga atau keputusan berani membalikkan keadaan.
-                        - Scene 5 ("Klimaks" / 00:40 - 00:50): Puncak ketegangan / konfrontasi emosional episode ini.
-                        - Scene 6 ("Cliffhanger Menggantung" / 00:50 - 01:00): Kejutan akhir menggantung bikin penasaran + kalimat pancingan menuju Episode ${epNum + 1}.
-                        Wajib isi "cliffhangerSummary" dengan 1-2 kalimat tepat posisi akhir adegan ke-6 agar Episode ${epNum + 1} bisa menyambung otomatis.
-                    """.trimIndent()
-                }
-                else -> {
-                    """
-                        MODE: KONTEN BIASA (EDUKASI & VIRAL) — TEPAT $totalSeconds DETIK ($safeSceneCount Adegan × ${sceneDurationSec} detik).
-                        Gaya Visual/Genre: ${storyGenre.label} | Rasio Layar: ${aspectRatio.label}.
-                        - Scene 1 (Hook): Kalimat pembuka memancing rasa penasaran tinggi & anti-klise.
-                        - Scene 2..${safeSceneCount - 1}: Penjelasan bertahap masalah umum -> langkah praktis 1, 2, dst -> bukti nyata & hasil harian.
-                        - Scene $safeSceneCount (CTA): Ajakan Simpan, Follow, dan Komentar aktif.
-                    """.trimIndent()
-                }
-            }
-
-            val anchorRule = if (lockedCharacterBible.isNotBlank()) {
-                "CHARACTER BIBLE TERKUNCI — WAJIB SALIN PERSIS TEKS INI SEBAGAI \"masterVisualAnchor\":\n\"$lockedCharacterBible\""
+            val formulaInstruction = if (contentGoal == ContentGoal.SALES_AFFILIATE) {
+                val product = salesBrief.productName.ifBlank { "Produk Unggulan ($niche)" }
+                val benefit = salesBrief.mainBenefitPromo.ifBlank { "Promo spesial & bergaransi" }
+                val problem = salesBrief.targetProblem.ifBlank { "Masalah utama pembeli di niche $niche" }
+                """
+                    MODE: KONTEN JUALAN (PRODUK & AFFILIATE) — TEPAT $totalSeconds DETIK ($safeSceneCount Adegan × ${sceneDurationSec} detik).
+                    Rasio Layar: ${aspectRatio.label}.
+                    Produk: "$product" | Keunggulan/Promo: "$benefit" | Masalah: "$problem".
+                    - Scene 1 (Hook): Sentuh langsung masalah "$problem".
+                    - Scene 2..${safeSceneCount - 1}: Alur bertahap dari masalah -> solusi -> demo fitur nyata "$product" -> bukti hasil "$benefit" -> pemakaian harian.
+                    - Scene $safeSceneCount (CTA): Ajakan aksi tegas ("Klik Keranjang Kuning sekarang atau chat link di bio mumpung promo aktif!").
+                """.trimIndent()
             } else {
-                "Tentukan SATU \"masterVisualAnchor\" dalam Bahasa Inggris yang sangat spesifik (usia, tokoh, gaya rambut, pakaian lengkap dengan warna, ruangan/lokasi, pencahayaan ${storyGenre.label}) dan pakai SAMA PERSIS di seluruh $safeSceneCount scene."
+                """
+                    MODE: KONTEN BIASA (EDUKASI & VIRAL) — TEPAT $totalSeconds DETIK ($safeSceneCount Adegan × ${sceneDurationSec} detik).
+                    Rasio Layar: ${aspectRatio.label}.
+                    - Scene 1 (Hook): Kalimat pembuka memancing rasa penasaran tinggi & anti-klise.
+                    - Scene 2..${safeSceneCount - 1}: Penjelasan bertahap masalah umum -> langkah praktis 1, 2, dst -> bukti nyata & hasil harian.
+                    - Scene $safeSceneCount (CTA): Ajakan Simpan, Follow, dan Komentar aktif.
+                """.trimIndent()
             }
 
             """
-                Kamu adalah Penulis Naskah, Showrunner Drama, Sutradara Visual, + Editor Self-Critique AI untuk video ${aspectRatio.label} TEPAT $totalSeconds DETIK ($safeSceneCount Adegan × ${sceneDurationSec} detik).
-                Niche: "$niche" | Judul Ide: "${idea.title}" | Hook Angle: "${idea.hookAngle}" | Genre: "${storyGenre.label}" | Konteks Tren: "$trendContext".
+                $freshRewriteDirective
+                Kamu adalah Penulis Naskah, Sutradara Visual, + Editor AI untuk video ${aspectRatio.label} TEPAT $totalSeconds DETIK ($safeSceneCount Adegan × ${sceneDurationSec} detik).
+                Niche: "$niche" | Judul Ide: "${idea.title}" | Hook Angle: "${idea.hookAngle}" | Konteks Tren: "$trendContext".
                 Hindari pola kalimat pembuka yang mirip riwayat lama: $antiMonotoneNote
                 $formulaInstruction
                 $noteSection
                 $modelDirective
                 $productDirective
 
-                KUNCI KONSISTENSI VISUAL (MASTER VISUAL ANCHOR / CHARACTER BIBLE):
-                $anchorRule
+                Tentukan SATU "masterVisualAnchor" dalam Bahasa Inggris yang sangat spesifik (usia, tokoh, gaya rambut, pakaian lengkap dengan warna, ruangan/lokasi, pencahayaan alami) dan pakai SAMA PERSIS di seluruh $safeSceneCount scene.
 
                 ATURAN WAJIB SETIAP SCENE (1 sampai $safeSceneCount):
                 1. Wajib hasilkan TEPAT $safeSceneCount objek dalam array "scenes" (sceneIndex 1..$safeSceneCount).
                 2. "timeWindow": wajib tepat mengikuti urutan $timeSlotsList.
-                3. "voiceOverLine": WAJIB dialog / narasi Voice Over Bahasa Indonesia yang natural, hidup, ekspresif (${storyGenre.ttsMoodId}), siap diucapkan pengisi suara ($wordRangeRuleId, DILARANG KOSONG atau deskripsi kamera).
-                4. "visualPrompt": WAJIB prompt sinematik Bahasa Inggris rasio ${aspectRatio.code} bergaya ${storyGenre.label} (NO lip-sync to camera) diawali "${aspectRatio.promptPrefix}", memuat Master Visual Anchor yang sama persis, diakhiri: "$keywords".
+                3. "voiceOverLine": WAJIB narasi Voice Over Bahasa Indonesia yang natural, hidup, ekspresif, siap diucapkan pengisi suara (MINIMAL 10–15 kata per adegan, DILARANG KOSONG).
+                4. "visualPrompt": WAJIB prompt fotorealistik Bahasa Inggris rasio ${aspectRatio.code} (NO lip-sync to camera, NO on-screen text) diawali "${aspectRatio.promptPrefix}", memuat Master Visual Anchor yang sama persis, diakhiri: "$keywords, $CLEAN_FRAME_NEGATIVE_REGULAR".
 
                 Balas HANYA dalam JSON object valid:
                 {
-                  "masterVisualAnchor": "${lockedCharacterBible.ifBlank { defaultAnchor(audienceTarget, storyGenre) }}",
-                  "cliffhangerSummary": "Ringkasan posisi akhir adegan ke-$safeSceneCount yang menggantung untuk episode lanjutannya",
-                  "hook": "Ringkasan dialog Scene 1",
-                  "body": "Gabungan dialog Scene 2..${safeSceneCount - 1}",
-                  "cta": "Ringkasan dialog Scene $safeSceneCount",
+                  "masterVisualAnchor": "${defaultAnchor(audienceTarget, storyGenre, false)}",
+                  "hook": "Ringkasan narasi Scene 1",
+                  "body": "Gabungan narasi Scene 2..${safeSceneCount - 1}",
+                  "cta": "Ringkasan narasi Scene $safeSceneCount",
                   "selfCritiqueNote": "Ringkasan pemeriksaan mandiri AI terhadap ritme $safeSceneCount adegan × ${sceneDurationSec} detik ($totalSeconds detik)",
                   "estimatedSeconds": $totalSeconds,
                   "scenes": [
                     {
                       "sceneIndex": 1,
                       "timeWindow": "${defaultTimeWindow(1, sceneDurationSec)}",
-                      "roleLabel": "${if (isDrama) "Hook Konflik" else "Hook"}",
-                      "voiceOverLine": "Kalimat ucapan VO Bahasa Indonesia sesuai target jumlah kata...",
-                      "visualPrompt": "${aspectRatio.promptPrefix}Master Visual Anchor: ..., ..., $keywords"
+                      "roleLabel": "Hook",
+                      "voiceOverLine": "Kalimat ucapan VO Bahasa Indonesia minimal 10-15 kata...",
+                      "visualPrompt": "${aspectRatio.promptPrefix}Master Visual Anchor: ..., $keywords, $CLEAN_FRAME_NEGATIVE_REGULAR"
                     }
                   ]
                 }
@@ -872,84 +1086,133 @@ class GeminiService {
             val raw = callGeminiJson(
                 prompt = prompt,
                 useGoogleSearch = true,
-                temperature = 1.15,
+                temperature = 1.2,
                 topP = 0.95
             )
             val cleaned = extractJsonObject(raw)
             val obj = JSONObject(cleaned)
-            val fallbackScript = demoScript(
-                niche = niche,
-                contentGoal = contentGoal,
-                salesBrief = salesBrief,
-                audienceTarget = audienceTarget,
-                sceneCount = safeSceneCount,
-                sceneDurationSec = sceneDurationSec,
-                idea = idea,
-                revisionNote = revisionNote,
-                hasModelPhoto = hasModelPhoto,
-                productPhotoCount = productPhotoCount,
-                aspectRatio = aspectRatio,
-                storyGenre = storyGenre,
-                dramaSeriesProfile = dramaSeriesProfile
-            )
             val masterAnchor = lockedCharacterBible.ifBlank {
                 obj.optString("masterVisualAnchor").trim().ifBlank {
-                    fallbackScript.masterVisualAnchor.ifBlank { defaultAnchor(audienceTarget, storyGenre) }
+                    defaultAnchor(audienceTarget, storyGenre, isDrama)
                 }
             }
             val arr = obj.optJSONArray("scenes")
+                ?: throw IllegalStateException("Respons Gemini tidak memuat daftar adegan (scenes). Silakan coba ulang.")
+            if (arr.length() == 0) {
+                throw IllegalStateException("Daftar adegan Gemini kosong. Silakan coba generate ulang.")
+            }
+
             val parsedScenes = buildList {
-                if (arr != null) {
-                    for (i in 0 until minOf(arr.length(), safeSceneCount)) {
-                        val sObj = arr.getJSONObject(i)
-                        val idx = i + 1
-                        val fb = fallbackScript.scenes[i]
+                for (i in 0 until minOf(arr.length(), safeSceneCount)) {
+                    val sObj = arr.getJSONObject(i)
+                    val idx = i + 1
+                    val vp = sObj.optString("visualPrompt").trim()
+                    if (isDrama) {
+                        val castArr = sObj.optJSONArray("castInScene")
+                        val castList = if (castArr != null) {
+                            buildList {
+                                for (c in 0 until castArr.length()) {
+                                    val cName = castArr.optString(c).trim()
+                                    if (cName.isNotBlank()) add(cName)
+                                }
+                            }
+                        } else {
+                            dramaSeriesProfile.castMembers.take(3)
+                        }
+                        val extrasText = if (dramaSeriesProfile.includeBackgroundExtras) {
+                            sObj.optString("backgroundExtras").trim()
+                        } else {
+                            ""
+                        }
+                        val dialogText = sObj.optString("dialogAktor").trim()
+                            .ifBlank { sObj.optString("voiceOverLine").trim() }
+                        val narasiText = sObj.optString("narasiVo").trim()
+                        val hasVo = narasiText.isNotBlank()
+                        val effectiveProfile = dramaSeriesProfile.copy(
+                            characterBible = masterAnchor,
+                            mainLocation = dramaSeriesProfile.mainLocation.ifBlank { masterAnchor }
+                        )
+                        val finalVp = buildDramaCinematicVisualPrompt(
+                            rawActionPrompt = vp.ifBlank { "Dramatic confrontation in scene $idx" },
+                            dramaProfile = effectiveProfile,
+                            castInScene = castList,
+                            backgroundExtras = extrasText,
+                            dialogAktor = dialogText,
+                            sceneIndex = idx,
+                            audienceTarget = audienceTarget,
+                            aspectRatio = aspectRatio,
+                            storyGenre = storyGenre
+                        )
+                        val combinedDisplayVo = if (hasVo) narasiText else dialogText
+                        add(
+                            ScenePrompt(
+                                sceneIndex = idx,
+                                timeWindow = sObj.optString("timeWindow").ifBlank { defaultTimeWindow(idx, sceneDurationSec) },
+                                roleLabel = sObj.optString("roleLabel").ifBlank { "Adegan $idx" },
+                                voiceOverLine = combinedDisplayVo,
+                                visualPrompt = finalVp,
+                                durationSec = sceneDurationSec,
+                                referenceType = resolveSceneReferenceType(idx, contentGoal, hasModelPhoto, productPhotoCount),
+                                dialogAktor = dialogText,
+                                narasiVo = narasiText,
+                                voEnabled = hasVo,
+                                castInScene = castList,
+                                backgroundExtras = extrasText
+                            )
+                        )
+                    } else {
                         val vo = sObj.optString("voiceOverLine").trim()
-                        val vp = sObj.optString("visualPrompt").trim()
                         val finalVp = buildConsistentVisualPrompt(
-                            rawPrompt = if (vp.isNotBlank()) vp else fb.visualPrompt,
+                            rawPrompt = vp.ifBlank { "Candid real-life scene $idx for $niche" },
                             masterVisualAnchor = masterAnchor,
                             sceneIndex = idx,
                             audienceTarget = audienceTarget,
                             aspectRatio = aspectRatio,
                             storyGenre = storyGenre,
-                            isDramaSeries = isDrama
+                            isDramaSeries = false
                         )
-                        val minWords = if (isDrama) 10 else 6
                         add(
                             ScenePrompt(
                                 sceneIndex = idx,
                                 timeWindow = sObj.optString("timeWindow").ifBlank { defaultTimeWindow(idx, sceneDurationSec) },
-                                roleLabel = sObj.optString("roleLabel").ifBlank { fb.roleLabel },
-                                voiceOverLine = if (vo.split(Regex("\\s+")).size >= minWords) vo else fb.voiceOverLine,
+                                roleLabel = sObj.optString("roleLabel").ifBlank { if (idx == 1) "Hook" else if (idx == safeSceneCount) "CTA" else "Isi $idx" },
+                                voiceOverLine = vo,
                                 visualPrompt = finalVp,
                                 durationSec = sceneDurationSec,
-                                referenceType = resolveSceneReferenceType(idx, contentGoal, hasModelPhoto, productPhotoCount)
+                                referenceType = resolveSceneReferenceType(idx, contentGoal, hasModelPhoto, productPhotoCount),
+                                dialogAktor = "",
+                                narasiVo = vo,
+                                voEnabled = true
                             )
                         )
                     }
                 }
             }
-            val finalScenes = if (parsedScenes.size == safeSceneCount) {
-                parsedScenes
-            } else {
-                (parsedScenes + fallbackScript.scenes.drop(parsedScenes.size)).take(safeSceneCount)
+            val hookText = obj.optString("hook").ifBlank {
+                parsedScenes.firstOrNull()?.let { if (isDrama) it.dialogAktor.ifBlank { it.narasiVo } else it.voiceOverLine }.orEmpty()
             }
-            val hookText = obj.optString("hook").ifBlank { finalScenes.first().voiceOverLine }
             val bodyText = obj.optString("body").ifBlank {
-                finalScenes.drop(1).dropLast(1).joinToString(" ") { it.voiceOverLine }
+                parsedScenes.drop(1).dropLast(1).joinToString(" ") {
+                    if (isDrama) it.dialogAktor.ifBlank { it.narasiVo } else it.voiceOverLine
+                }
             }
-            val ctaText = obj.optString("cta").ifBlank { finalScenes.last().voiceOverLine }
-            val cliffhangerText = obj.optString("cliffhangerSummary").trim().ifBlank {
-                if (isDrama) finalScenes.last().voiceOverLine else ""
+            val ctaText = obj.optString("cta").ifBlank {
+                parsedScenes.lastOrNull()?.let { if (isDrama) it.dialogAktor.ifBlank { it.narasiVo } else it.voiceOverLine }.orEmpty()
+            }
+            val cliffhangerText = if (isDrama) {
+                obj.optString("cliffhangerSummary").trim().ifBlank { ctaText }
+            } else {
+                ""
             }
             VideoScript(
                 hook = hookText,
                 body = bodyText,
                 cta = ctaText,
-                selfCritiqueNote = obj.optString("selfCritiqueNote").ifBlank { fallbackScript.selfCritiqueNote },
-                estimatedSeconds = totalSeconds,
-                scenes = finalScenes,
+                selfCritiqueNote = obj.optString("selfCritiqueNote").ifBlank {
+                    "Pemeriksaan naskah selesai (${parsedScenes.size} adegan × ${sceneDurationSec}s)."
+                },
+                estimatedSeconds = parsedScenes.sumOf { it.durationSec }.coerceAtLeast(totalSeconds),
+                scenes = parsedScenes,
                 masterVisualAnchor = masterAnchor,
                 cliffhangerSummary = cliffhangerText
             )
@@ -1005,25 +1268,44 @@ class GeminiService {
         val masterAnchor = if (isDrama && dramaSeriesProfile.characterBible.isNotBlank()) {
             dramaSeriesProfile.characterBible.trim()
         } else {
-            script.masterVisualAnchor.ifBlank { defaultAnchor(audienceTarget, storyGenre) }
+            script.masterVisualAnchor.ifBlank { defaultAnchor(audienceTarget, storyGenre, isDrama) }
         }
 
         if (script.scenes.size == safeSceneCount) {
             val preserved = script.scenes.mapIndexed { idx, scene ->
                 val sceneNum = idx + 1
-                scene.copy(
-                    sceneIndex = sceneNum,
-                    timeWindow = defaultTimeWindow(sceneNum, sceneDurationSec),
-                    durationSec = sceneDurationSec,
-                    visualPrompt = buildConsistentVisualPrompt(
+                val builtPrompt = if (isDrama) {
+                    val effectiveProfile = dramaSeriesProfile.copy(
+                        characterBible = masterAnchor,
+                        mainLocation = dramaSeriesProfile.mainLocation.ifBlank { masterAnchor }
+                    )
+                    buildDramaCinematicVisualPrompt(
+                        rawActionPrompt = scene.visualPrompt,
+                        dramaProfile = effectiveProfile,
+                        castInScene = scene.castInScene,
+                        backgroundExtras = scene.backgroundExtras,
+                        dialogAktor = scene.dialogAktor,
+                        sceneIndex = sceneNum,
+                        audienceTarget = audienceTarget,
+                        aspectRatio = aspectRatio,
+                        storyGenre = storyGenre
+                    )
+                } else {
+                    buildConsistentVisualPrompt(
                         rawPrompt = scene.visualPrompt,
                         masterVisualAnchor = masterAnchor,
                         sceneIndex = sceneNum,
                         audienceTarget = audienceTarget,
                         aspectRatio = aspectRatio,
                         storyGenre = storyGenre,
-                        isDramaSeries = isDrama
-                    ),
+                        isDramaSeries = false
+                    )
+                }
+                scene.copy(
+                    sceneIndex = sceneNum,
+                    timeWindow = defaultTimeWindow(sceneNum, sceneDurationSec),
+                    durationSec = sceneDurationSec,
+                    visualPrompt = builtPrompt,
                     referenceType = resolveSceneReferenceType(
                         sceneIndex = sceneNum,
                         contentGoal = contentGoal,
@@ -1056,20 +1338,19 @@ class GeminiService {
 
         val isEnglish = audienceTarget == AudienceTarget.GLOBAL_ENGLISH
         val totalSeconds = safeSceneCount * sceneDurationSec
-        val keywords = visualStyleKeywords(audienceTarget, storyGenre)
+        val keywords = visualStyleKeywords(audienceTarget, storyGenre, isDrama)
 
         val prompt = """
             Generate EXACTLY $safeSceneCount ${aspectRatio.code} Meta AI video scenes ($sceneDurationSec seconds each, total $totalSeconds seconds) for:
-            Niche: "$niche", Genre: "${storyGenre.label}", Idea: "${idea.title}", Master Visual Anchor: "$masterAnchor".
+            Niche: "$niche", Idea: "${idea.title}", Master Visual Anchor: "$masterAnchor".
             Language for voiceOverLine & roleLabel: ${if (isEnglish) "100% NATIVE ENGLISH (zero Indonesian)" else "Natural Bahasa Indonesia"}.
-            VisualPrompt: MUST be English prompt starting with "${aspectRatio.promptPrefix}", including the exact Master Visual Anchor, NO talking head / NO lip-sync, ending with "$keywords".
-            Each voiceOverLine must have ${if (isDrama) "22-26" else "10-15"} spoken words.
+            VisualPrompt: MUST be English prompt starting with "${aspectRatio.promptPrefix}", including the exact Master Visual Anchor, ending with "$keywords, $CLEAN_FRAME_NEGATIVE_REGULAR".
             Reply ONLY with a JSON array of $safeSceneCount objects:
             [{"sceneIndex":1,"timeWindow":"${defaultTimeWindow(1, sceneDurationSec)}","roleLabel":"${if (isDrama) "Hook Konflik" else "Hook"}","visualPrompt":"...","voiceOverLine":"...","durationSec":$sceneDurationSec}]
         """.trimIndent()
 
         runCatching {
-            val raw = callGeminiJson(prompt, useGoogleSearch = false, temperature = 0.9, topP = 0.95)
+            val raw = callGeminiJson(prompt, useGoogleSearch = false, temperature = 1.2, topP = 0.95)
             val cleaned = extractJsonArray(raw)
             val arr = JSONArray(cleaned)
             val parsed = buildList {
@@ -1082,11 +1363,12 @@ class GeminiService {
                         ScenePrompt(
                             sceneIndex = sceneNum,
                             timeWindow = defaultTimeWindow(sceneNum, sceneDurationSec),
-                            visualPrompt = ensureStyledPrompt(obj.optString("visualPrompt").ifBlank { fb.visualPrompt }, audienceTarget, aspectRatio, storyGenre),
-                            voiceOverLine = if (vo.split(Regex("\\s+")).size >= 6) vo else fb.voiceOverLine,
+                            visualPrompt = ensureStyledPrompt(obj.optString("visualPrompt").ifBlank { fb.visualPrompt }, audienceTarget, aspectRatio, storyGenre, isDrama),
+                            voiceOverLine = vo.ifBlank { fb.voiceOverLine },
                             durationSec = sceneDurationSec,
                             roleLabel = obj.optString("roleLabel").ifBlank { fb.roleLabel },
-                            referenceType = resolveSceneReferenceType(sceneNum, contentGoal, hasModelPhoto, productPhotoCount)
+                            referenceType = resolveSceneReferenceType(sceneNum, contentGoal, hasModelPhoto, productPhotoCount),
+                            voEnabled = !isDrama
                         )
                     )
                 }
@@ -1385,16 +1667,25 @@ class GeminiService {
         return textSb.toString()
     }
 
+    private fun stripMarkdownCodeFences(raw: String): String {
+        return raw
+            .replace(Regex("```(?:json|JSON)?\\s*"), "")
+            .replace("```", "")
+            .trim()
+    }
+
     private fun extractJsonArray(raw: String): String {
-        val start = raw.indexOf('[')
-        val end = raw.lastIndexOf(']')
-        return if (start >= 0 && end > start) raw.substring(start, end + 1) else raw.trim()
+        val clean = stripMarkdownCodeFences(raw)
+        val start = clean.indexOf('[')
+        val end = clean.lastIndexOf(']')
+        return if (start >= 0 && end > start) clean.substring(start, end + 1) else clean
     }
 
     private fun extractJsonObject(raw: String): String {
-        val start = raw.indexOf('{')
-        val end = raw.lastIndexOf('}')
-        return if (start >= 0 && end > start) raw.substring(start, end + 1) else raw.trim()
+        val clean = stripMarkdownCodeFences(raw)
+        val start = clean.indexOf('{')
+        val end = clean.lastIndexOf('}')
+        return if (start >= 0 && end > start) clean.substring(start, end + 1) else clean
     }
 
     fun buildSrt(scenes: List<ScenePrompt>): String {
@@ -1404,9 +1695,14 @@ class GeminiService {
             val startStr = formatSrtTime(currentSec)
             currentSec += scene.durationSec.coerceAtLeast(5)
             val endStr = formatSrtTime(currentSec)
+            val line = when {
+                scene.voEnabled && scene.narasiVo.isNotBlank() -> scene.narasiVo
+                scene.dialogAktor.isNotBlank() -> scene.dialogAktor
+                else -> scene.voiceOverLine
+            }
             sb.appendLine("${idx + 1}")
             sb.appendLine("$startStr --> $endStr")
-            sb.appendLine(scene.voiceOverLine)
+            sb.appendLine(line)
             sb.appendLine()
         }
         return sb.toString().trim()
@@ -1427,23 +1723,24 @@ class GeminiService {
         targetEpisode: Int
     ): DramaSeriesProfile {
         val isEnglish = audienceTarget == AudienceTarget.GLOBAL_ENGLISH
+        val seedIdx = ((System.currentTimeMillis() / 1000L) % 3L).toInt()
         val defaultTitle = if (isEnglish) {
             when (storyGenre) {
-                StoryGenre.KDRAMA -> "Paper Umbrellas at Seoul Station"
-                StoryGenre.ACTION -> "Last Signal Before Midnight"
-                StoryGenre.HORROR -> "Room 404 Never Checked Out"
-                StoryGenre.ANIMATION_3D -> "The Clockwork Lantern Keeper"
-                StoryGenre.COMEDY -> "My Boss Is Actually My Roommate"
-                StoryGenre.DRAMA_ID -> "The Secret Behind the Velvet Door"
+                StoryGenre.KDRAMA -> listOf("Rain Over Hangang Bridge", "The Second Contract", "After Last Train")[seedIdx]
+                StoryGenre.ACTION -> listOf("Redline Protocol", "Midnight Extraction", "Zero Hour Signal")[seedIdx]
+                StoryGenre.HORROR -> listOf("Basement Ward 9", "The Unanswered Knock", "Dead Frequency")[seedIdx]
+                StoryGenre.ANIMATION_3D -> listOf("The Brass Compass Guild", "Skyport Lanterns", "Orbit Workshop")[seedIdx]
+                StoryGenre.COMEDY -> listOf("Wrong Desk, Right Boss", "Office Espresso War", "Roommate NDA")[seedIdx]
+                StoryGenre.DRAMA_ID -> listOf("Janji di Ruang Arsip", "Saksi Meja Nomor Tiga", "Surat Kuasa Malam Itu")[seedIdx]
             }
         } else {
             when (storyGenre) {
-                StoryGenre.KDRAMA -> "Payung Senja di Stasiun Kota"
-                StoryGenre.ACTION -> "Sandi Terakhir Tengah Malam"
-                StoryGenre.HORROR -> "Pintu Kamar 404 Jam Tiga"
-                StoryGenre.ANIMATION_3D -> "Penjaga Lentera Ajaib"
-                StoryGenre.COMEDY -> "Bos Galak Tetangga Sebelah"
-                StoryGenre.DRAMA_ID -> "Rahasia di Balik Pintu Merah"
+                StoryGenre.KDRAMA -> listOf("Hujan di Atas Jembatan", "Kontrak Kedua Malam Ini", "Kereta Terakhir Jam Dua Belas")[seedIdx]
+                StoryGenre.ACTION -> listOf("Protokol Garis Merah", "Evakuasi Tengah Malam", "Sandi Nol Jam")[seedIdx]
+                StoryGenre.HORROR -> listOf("Bangsal Bawah Sembilan", "Ketukan Tanpa Nama", "Frekuensi Mati")[seedIdx]
+                StoryGenre.ANIMATION_3D -> listOf("Kompas Kuningan Ajaib", "Lentera Pelabuhan Langit", "Bengkel Bintang")[seedIdx]
+                StoryGenre.COMEDY -> listOf("Salah Meja Bos Baru", "Perang Kopi Kantor", "Kontrakan Dua Aturan")[seedIdx]
+                StoryGenre.DRAMA_ID -> listOf("Janji di Ruang Arsip", "Saksi Meja Nomor Tiga", "Surat Kuasa Malam Itu")[seedIdx]
             }
         }
         val title = if (isNextEpisode && seriesProfile.seriesTitle.isNotBlank()) {
@@ -1451,38 +1748,75 @@ class GeminiService {
         } else {
             defaultTitle
         }
+        val defaultCast = when (storyGenre) {
+            StoryGenre.ANIMATION_3D -> listOf(
+                "Bimo (Lead 1, animated 3D hero, spiky chestnut hair, teal vest over cream knit)",
+                "Lina (Lead 2, expressive big hazel eyes, braided dark hair, amber satchel)",
+                "Captain Jaya (Supporting mentor, silver beard, navy explorer coat)"
+            )
+            StoryGenre.ACTION -> listOf(
+                "Arga (Lead 1, mid-20s, sharp jawline, tactical charcoal utility jacket over black tee)",
+                "Maya (Lead 2, late 20s, tied-back dark hair, olive field jacket)",
+                "Darius (Antagonist, mid-30s, sleek dark trench coat, stern expression)"
+            )
+            StoryGenre.HORROR -> listOf(
+                "Nadia (Lead 1, early 20s, dark ponytail, beige trench coat over burgundy knit)",
+                "Rama (Lead 2, mid-20s, dark denim jacket over grey hoodie, flashlight in hand)",
+                "Pak Darma (Supporting, 50s security guard, dark uniform jacket)"
+            )
+            StoryGenre.KDRAMA -> listOf(
+                "Sora (Lead 1, mid-20s, layered shoulder-length hair, charcoal blazer over ivory silk shirt)",
+                "Minho (Lead 2, late 20s, neat parted hair, navy wool overcoat)",
+                "Yuna (Antagonist, mid-20s, sleek bob hair, crimson structured coat)"
+            )
+            StoryGenre.COMEDY -> listOf(
+                "Bagas (Lead 1, mid-20s, round glasses, mint cardigan over striped shirt)",
+                "Tania (Lead 2, mid-20s, messy bun, yellow blazer over white tee)",
+                "Pak Hendra (Supporting boss, 40s, crisp white shirt with loosened tie)"
+            )
+            StoryGenre.DRAMA_ID -> listOf(
+                "Sinta (Lead 1, mid-20s, neat low bun, emerald linen blouse over cream trousers)",
+                "Dimas (Lead 2, late 20s, short textured black hair, slate grey shirt)",
+                "Ibu Ratna (Antagonist, late 40s, maroon batik outer, sharp gaze)"
+            )
+        }
+        val defaultLocation = when (storyGenre) {
+            StoryGenre.ANIMATION_3D -> "glowing skyport clocktower workshop with floating golden dust and brass gears"
+            StoryGenre.ACTION -> "rain-slicked underground parking deck lit by flickering cyan and amber fluorescent tubes"
+            StoryGenre.HORROR -> "dimly lit heritage hospital corridor with pale green walls and emergency red exit light"
+            StoryGenre.KDRAMA -> "warm glass-walled corner bistro overlooking wet city street lights at dusk"
+            StoryGenre.COMEDY -> "bright modern creative office pantry with sunlit windows and coffee counter"
+            StoryGenre.DRAMA_ID -> "warm sunlit Indonesian family dining-study room with teak furniture and tall glass doors"
+        }
+        val finalCast = if (isNextEpisode && seriesProfile.castMembers.isNotEmpty()) {
+            seriesProfile.castMembers
+        } else {
+            defaultCast
+        }
+        val finalLocation = if (isNextEpisode && seriesProfile.mainLocation.isNotBlank()) {
+            seriesProfile.mainLocation
+        } else {
+            defaultLocation
+        }
         val bible = if (isNextEpisode && seriesProfile.characterBible.isNotBlank()) {
             seriesProfile.characterBible
         } else {
-            when (storyGenre) {
-                StoryGenre.ANIMATION_3D ->
-                    "Animated 3D hero Raka (expressive big hazel eyes, messy dark curls, teal explorer vest over cream sweater) inside a glowing lantern-lit wooden clocktower attic with floating golden dust and brass gears"
-                StoryGenre.ACTION ->
-                    "Determined protagonist Arga (mid-20s, sharp jawline, tactical charcoal utility jacket over black crewneck tee) inside a rain-slicked dim underground parking garage illuminated by flickering cyan and amber overhead lights"
-                StoryGenre.HORROR ->
-                    "Alert young protagonist Nadia (early 20s, tied-back dark hair, beige trench coat over burgundy knit top) holding a warm flashlight in a narrow vintage apartment corridor with peeling cream wallpaper and flickering ceiling bulbs"
-                StoryGenre.KDRAMA ->
-                    "Expressive young protagonist Hana (early 20s, soft shoulder-length dark hair, camel wool coat over white turtleneck) at a golden-hour rain-kissed glass coffee shop overlooking a quiet urban avenue"
-                StoryGenre.COMEDY ->
-                    "Relatable young office worker Bagas (mid-20s, round glasses, mint cardigan over striped shirt) in a bright cozy Jakarta living-kitchenette with warm daylight and colorful coffee mugs"
-                StoryGenre.DRAMA_ID ->
-                    "Indonesian young woman Sinta (mid-20s, neat low bun, emerald linen blouse over cream trousers) in a warm sunlit Indonesian family living room with teak wood furniture, vintage wall clock, and soft window light"
-            }
+            "Cast: ${finalCast.joinToString("; ")}. Location: $finalLocation"
         }
         val synopsis = if (isNextEpisode) {
             val prev = seriesProfile.lastCliffhangerSummary.ifBlank {
-                if (isEnglish) "the mysterious envelope left on the table" else "amplop rahasia yang tergeletak di meja"
+                if (isEnglish) "the sudden confession in front of everyone" else "pengakuan mendadak di depan semua orang"
             }
             if (isEnglish) {
-                "Picking up 1 second after Episode ${targetEpisode - 1} ended ($prev), an unexpected confrontation forces the truth out before midnight—ending in an even bigger betrayal."
+                "Picking up 1 second after Episode ${targetEpisode - 1} ended ($prev), an unexpected witness exposes hidden proof before midnight."
             } else {
-                "Melanjutkan tepat 1 detik setelah Episode ${targetEpisode - 1} berakhir ($prev), sebuah pengakuan mengejutkan pecah dan membuka rahasia lebih besar menjelang tengah malam."
+                "Melanjutkan tepat 1 detik setelah Episode ${targetEpisode - 1} berakhir ($prev), saksi kunci muncul membawa bukti yang membalikkan keadaan."
             }
         } else {
             if (isEnglish) {
-                "A calm evening shatters when a hidden message reveals someone inside the closest circle has been keeping a dangerous secret all along."
+                "A routine evening turns explosive when leaked company files force three close allies to confront a hidden betrayal."
             } else {
-                "Malam yang tampak biasa mendadak berubah tegang ketika sebuah pesan rahasia membongkar kebohongan orang terdekat yang selama ini dipercaya."
+                "Pertemuan malam yang tampak tenang mendadak pecah saat berkas asli terbongkar di hadapan tiga tokoh utama."
             }
         }
         return DramaSeriesProfile(
@@ -1490,7 +1824,10 @@ class GeminiService {
             episodeNumber = targetEpisode,
             synopsis = synopsis,
             characterBible = bible,
-            lastCliffhangerSummary = if (isNextEpisode) "" else seriesProfile.lastCliffhangerSummary
+            lastCliffhangerSummary = if (isNextEpisode) "" else seriesProfile.lastCliffhangerSummary,
+            mainLocation = finalLocation,
+            castMembers = finalCast,
+            includeBackgroundExtras = seriesProfile.includeBackgroundExtras
         )
     }
 
@@ -1727,26 +2064,37 @@ class GeminiService {
                 else -> listOf("Masalah Umum", "Langkah 1", "Langkah 2", "Bukti Nyata", "Hasil Harian", "Tips Tambahan")[(idx - 2) % 6]
             }
 
+            val dramaDialogsId = listOf(
+                "Sinta: 'Kenapa tanda tangan di berkas ini persis seperti milikmu?' Dimas: 'Itu bukan dariku—ada yang memalsukannya malam tadi!'",
+                "Dimas: 'Jangan percaya dulu sebelum cek rekaman CCTV ruang arsip.' Ibu Ratna: 'Semua salinan sudah dibersihkan pagi tadi.'",
+                "Sinta: 'Kalau bukan kalian berdua, lalu siapa yang pegang akses brankas?' Dimas: 'Lihat daftar tamu di meja resepsionis.'",
+                "Ibu Ratna: 'Kalian terlambat satu langkah—keputusan rapat sudah disahkan.' Sinta: 'Belum, aku masih simpan bukti aslinya di ponsel.'",
+                "Dimas: 'Tunggu! Semua bukti transaksi baru saja masuk ke layar proyektor!' Ibu Ratna: 'Matikan sekarang juga!'",
+                "Sinta: 'Sekarang semua orang tahu kebenarannya—atau justru ini baru awal jebakanmu?' Dimas: 'Lihat pintu belakang itu terbuka!'"
+            )
+            val dramaDialogsEn = listOf(
+                "Sora: 'Why does this transfer carry your exact seal?' Minho: 'Wait—someone cloned my badge before midnight!'",
+                "Minho: 'Check the lobby log before jumping to conclusions.' Yuna: 'Too late, the board already froze your clearance.'",
+                "Sora: 'If neither of you opened the vault, who used the backup key?' Minho: 'Look at the reflection in the glass behind us.'",
+                "Yuna: 'You have no proof left to stop tomorrow's merger.' Sora: 'Wrong—I backed up every audit file an hour ago.'",
+                "Minho: 'Stop talking and look at the conference monitor right now!' Yuna: 'Who gave you access to that folder?'",
+                "Sora: 'Everyone just heard the recording—Wait, whose car just pulled up outside the gate?'"
+            )
+            val dramaExtrasPool = if (dramaSeriesProfile.includeBackgroundExtras) {
+                listOf(
+                    "two colleagues whispering near glass partitions in soft bokeh",
+                    "quiet cafe patrons seated by distant windows out of focus",
+                    "office staff walking past hallway glass panels naturally",
+                    "guests conversing softly at background tables",
+                    "security staff checking distant doorway without looking at camera",
+                    "bystanders pausing near lobby entrance in shallow depth of field"
+                )
+            } else {
+                List(6) { "" }
+            }
+
             val voLine = if (isDrama) {
-                if (isEnglish) {
-                    when (idx) {
-                        1 -> "Episode $epNum begins the second the hallway light flickers out and a folded message slips silently beneath the locked door right at midnight."
-                        2 -> "Hands trembling slightly, our protagonist picks up the note, realizing only someone inside this very room could know that old private code.$revisionTail"
-                        3 -> "Suddenly the phone vibrates with an unknown call warning that three witnesses already left town before the truth could ever reach the morning meeting."
-                        4 -> "Flipping the photo frame on the desk, a hidden brass key taped behind the glass changes every suspicion held since last Tuesday evening."
-                        5 -> "Footsteps rush past the stairwell as the locked wooden drawer snaps open, exposing torn ledger pages signed in unmistakable familiar ink tonight."
-                        else -> "Before anyone can breathe, the main door handle turns slowly from outside—follow now so you do not miss Episode ${epNum + 1} tomorrow!"
-                    }
-                } else {
-                    when (idx) {
-                        1 -> "Episode $epNum dibuka tepat saat lampu lorong berkedip dan sepucuk catatan terlipat diselipkan diam-diam dari balik pintu kamar yang sudah terkunci rapat."
-                        2 -> "Tangannya bergetar pelan membaca tulisan itu, sadar betul bahwa hanya orang terdekat di ruangan ini yang tahu kode rahasia lama tersebut.$revisionTail"
-                        3 -> "Tiba-tiba layar ponsel bergetar menampilkan pesan ancaman bahwa semua bukti penting akan dihapus sebelum matahari terbit kalau dia berani buka suara malam ini."
-                        4 -> "Saat membalik bingkai foto di sudut meja, kunci kuningan kecil yang tertempel di balik kaca seketika mematahkan semua dugaan sejak kemarin sore."
-                        5 -> "Langkah tergesa terdengar mendekat ke tangga sementara laci kayu akhirnya terbuka, memperlihatkan lembaran perjanjian asli dengan tanda tangan yang sangat dikenalinya."
-                        else -> "Tepat sebelum sempat bersembunyi, gagang pintu utama berputar perlahan dari luar—ikuti akun ini sekarang biar tidak ketinggalan kelanjutan Episode ${epNum + 1}!"
-                    }
-                }
+                if (isEnglish) dramaDialogsEn[idx - 1] else dramaDialogsId[idx - 1]
             } else if (isEnglish) {
                 if (contentGoal == ContentGoal.SALES_AFFILIATE) {
                     when {
@@ -1788,19 +2136,26 @@ class GeminiService {
                 }
             }
 
+            val narasiDrama = if (isDrama && idx == 4) {
+                if (isEnglish) "Only then did everyone realize the second copy was hidden in plain sight all week."
+                else "Di detik itulah ia sadar salinan asli perjanjian memang sengaja disembunyikan sejak minggu lalu."
+            } else {
+                ""
+            }
+
             val rawAction = when {
                 isDrama && idx == 1 ->
-                    "${modelIdentityLock}dramatic cinematic scene of a folded paper note sliding slowly beneath a closed wooden door while the main character turns sharply in suspense, no lip-sync"
+                    "${modelIdentityLock}two-shot medium framing across the table as Lead 1 slides the signed folder forward facing Lead 2"
                 isDrama && idx == 2 ->
-                    "${modelIdentityLock}close-up emotional reaction shot as the character picks up the folded note and reads it with wide shocked eyes under dramatic ${storyGenre.label} lighting, no lip-sync"
+                    "${modelIdentityLock}over-the-shoulder shot focusing on Lead 2 reacting sharply while Supporting character leans in beside the doorway"
                 isDrama && idx == 3 ->
-                    "${modelIdentityLock}tense mid-shot of the character glancing down at a glowing smartphone screen showing an incoming alert, shoulders tense, dramatic camera push-in, no lip-sync"
+                    "${modelIdentityLock}tight two-shot tension build with subtle handheld push-in as characters argue over the tablet log"
                 isDrama && idx == 4 ->
-                    "${modelIdentityLock}over-the-shoulder reveal shot of hands flipping a desk photo frame to discover a small brass key taped behind the glass, dramatic focus rack, no lip-sync"
+                    "${modelIdentityLock}dramatic close-up reaction shifting to Lead 1 revealing the backup phone screen in tense confrontation"
                 isDrama && idx == 5 ->
-                    "${modelIdentityLock}intense climax shot of the character unlocking the wooden desk drawer and pulling out a stamped document folder in rising tension, no lip-sync"
+                    "${modelIdentityLock}intense climax three-shot around the desk as projected evidence lights up the wall behind the Antagonist"
                 isDrama ->
-                    "${modelIdentityLock}suspenseful cliffhanger wide-to-medium shot as the character freezes looking toward the main door handle slowly turning in shadow, no lip-sync"
+                    "${modelIdentityLock}cliffhanger medium-wide shot as all three characters freeze turning toward the suddenly opening rear door"
                 isHook && contentGoal == ContentGoal.SALES_AFFILIATE ->
                     "${modelIdentityLock}candid B-roll action of the person looking at a smartphone screen with surprised expression facing $problemEn, no talking head, no lip-sync"
                 isHook ->
@@ -1815,22 +2170,49 @@ class GeminiService {
                     "over-the-shoulder and close-up candid B-roll showing practical hands-on progress for $niche at the sunlit desk, smooth natural movement, no talking head, no lip-sync"
             }
 
-            ScenePrompt(
-                sceneIndex = idx,
-                timeWindow = timeWindow,
-                roleLabel = roleLabel,
-                referenceType = refType,
-                visualPrompt = buildConsistentVisualPrompt(
+            val castForScene = if (isDrama) {
+                dramaSeriesProfile.castMembers.take(3).ifEmpty { listOf("Lead 1", "Lead 2", "Supporting") }
+            } else {
+                emptyList()
+            }
+            val extrasForScene = if (isDrama) dramaExtrasPool[idx - 1] else ""
+            val visualPromptText = if (isDrama) {
+                buildDramaCinematicVisualPrompt(
+                    rawActionPrompt = rawAction,
+                    dramaProfile = dramaSeriesProfile.copy(characterBible = anchor),
+                    castInScene = castForScene,
+                    backgroundExtras = extrasForScene,
+                    dialogAktor = voLine,
+                    sceneIndex = idx,
+                    audienceTarget = audienceTarget,
+                    aspectRatio = aspectRatio,
+                    storyGenre = storyGenre
+                )
+            } else {
+                buildConsistentVisualPrompt(
                     rawPrompt = rawAction,
                     masterVisualAnchor = anchor,
                     sceneIndex = idx,
                     audienceTarget = audienceTarget,
                     aspectRatio = aspectRatio,
                     storyGenre = storyGenre,
-                    isDramaSeries = isDrama
-                ),
-                voiceOverLine = voLine,
-                durationSec = durSec
+                    isDramaSeries = false
+                )
+            }
+
+            ScenePrompt(
+                sceneIndex = idx,
+                timeWindow = timeWindow,
+                roleLabel = roleLabel,
+                referenceType = refType,
+                visualPrompt = visualPromptText,
+                voiceOverLine = if (isDrama && narasiDrama.isNotBlank()) narasiDrama else voLine,
+                durationSec = durSec,
+                dialogAktor = if (isDrama) voLine else "",
+                narasiVo = if (isDrama) narasiDrama else voLine,
+                voEnabled = if (isDrama) narasiDrama.isNotBlank() else true,
+                castInScene = castForScene,
+                backgroundExtras = extrasForScene
             )
         }
     }

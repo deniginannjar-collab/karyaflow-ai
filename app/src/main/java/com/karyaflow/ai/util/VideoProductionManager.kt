@@ -11,29 +11,42 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Typeface
 import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import android.media.MediaScannerConnection
 import android.net.Uri
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
 import androidx.annotation.OptIn
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.documentfile.provider.DocumentFile
 import androidx.media3.common.C
+import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.effect.BitmapOverlay
+import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.Presentation
+import androidx.media3.effect.StaticOverlaySettings
+import androidx.media3.effect.TextureOverlay
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
@@ -41,10 +54,12 @@ import androidx.media3.transformer.Effects
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.Transformer
+import com.google.common.collect.ImmutableList
 import com.karyaflow.ai.data.remote.GeminiService
 import com.karyaflow.ai.domain.model.AudienceTarget
 import com.karyaflow.ai.domain.model.DownloadedClip
 import com.karyaflow.ai.domain.model.GeminiVoiceOption
+import com.karyaflow.ai.domain.model.ScenePrompt
 import com.karyaflow.ai.domain.model.SocialPlatform
 import com.karyaflow.ai.domain.model.StoryGenre
 import kotlinx.coroutines.CoroutineScope
@@ -437,6 +452,9 @@ class VideoProductionManager(private val context: Context) {
         expectedSceneDurationSec: Int = 5,
         aspectRatioCode: String = "9:16",
         voiceOverText: String,
+        scenes: List<ScenePrompt> = emptyList(),
+        isDramaSeries: Boolean = false,
+        burnSubtitleOverlay: Boolean = false,
         audienceTarget: AudienceTarget = AudienceTarget.INDONESIA,
         voiceOption: GeminiVoiceOption = GeminiVoiceOption.AOEDE,
         storyGenre: StoryGenre = StoryGenre.DRAMA_ID,
@@ -466,17 +484,48 @@ class VideoProductionManager(private val context: Context) {
         val tempOutFile = File(context.cacheDir, finalFileName)
         if (tempOutFile.exists()) tempOutFile.delete()
 
-        val voWavFile = synthesizeVoiceOverWav(
-            voiceOverText = voiceOverText,
-            audienceTarget = audienceTarget,
-            voiceOption = voiceOption,
-            storyGenre = storyGenre,
-            geminiService = geminiService,
-            useDemoMode = useDemoMode
-        )
+        val activeVoSceneSet: Set<Int> = if (isDramaSeries) {
+            scenes
+                .filter { it.voEnabled && it.narasiVo.isNotBlank() }
+                .map { it.sceneIndex }
+                .toSet()
+        } else {
+            emptySet()
+        }
+
+        val voWavFile: File? = if (isDramaSeries) {
+            if (activeVoSceneSet.isEmpty()) {
+                null
+            } else {
+                buildConditionalDramaVoWav(
+                    orderedClips = orderedClips,
+                    scenes = scenes,
+                    defaultDurationMs = safeDurationPerScene * 1000L,
+                    audienceTarget = audienceTarget,
+                    voiceOption = voiceOption,
+                    storyGenre = storyGenre,
+                    geminiService = geminiService,
+                    useDemoMode = useDemoMode
+                )
+            }
+        } else {
+            synthesizeVoiceOverWav(
+                voiceOverText = voiceOverText,
+                audienceTarget = audienceTarget,
+                voiceOption = voiceOption,
+                storyGenre = storyGenre,
+                geminiService = geminiService,
+                useDemoMode = useDemoMode
+            )
+        }
+
+        val overlayBitmaps = mutableListOf<Bitmap>()
 
         @OptIn(UnstableApi::class)
-        suspend fun runTransformerExport(preserveMetaAudioAt20Percent: Boolean): Result<File> {
+        suspend fun runTransformerExport(
+            preserveMetaAudio: Boolean,
+            allowSubtitleOverlay: Boolean
+        ): Result<File> {
             if (tempOutFile.exists()) tempOutFile.delete()
             return withContext(Dispatchers.Main) {
                 suspendCancellableCoroutine { cont ->
@@ -486,16 +535,55 @@ class VideoProductionManager(private val context: Context) {
                     )
 
                     val videoItems = orderedClips.map { clip ->
-                        val builder = EditedMediaItem.Builder(MediaItem.fromUri(Uri.parse(clip.localUri)))
-                        if (preserveMetaAudioAt20Percent) {
-                            val clipEffects = Effects(
-                                listOf(VolumeScalingAudioProcessor(0.20f)),
-                                listOf(targetPresentation)
-                            )
-                            builder.setEffects(clipEffects)
+                        val sceneMeta = scenes.firstOrNull { it.sceneIndex == clip.sceneIndex }
+                        val clipHasVo = if (isDramaSeries) {
+                            clip.sceneIndex in activeVoSceneSet && voWavFile != null
                         } else {
-                            val clipEffects = Effects(emptyList(), listOf(targetPresentation))
-                            builder.setRemoveAudio(true).setEffects(clipEffects)
+                            voWavFile != null
+                        }
+
+                        val videoEffectsList = buildList<Effect> {
+                            add(targetPresentation)
+                            if (allowSubtitleOverlay) {
+                                val subText = if (isDramaSeries) {
+                                    sceneMeta?.dialogAktor?.ifBlank { sceneMeta.narasiVo } ?: ""
+                                } else {
+                                    sceneMeta?.voiceOverLine ?: ""
+                                }
+                                if (subText.isNotBlank()) {
+                                    val subBmp = createSubtitleBitmap(
+                                        text = subText,
+                                        isLandscape = (aspectRatioCode == "16:9")
+                                    )
+                                    overlayBitmaps.add(subBmp)
+                                    val overlaySettings = StaticOverlaySettings.Builder()
+                                        .setBackgroundFrameAnchor(0f, -0.78f)
+                                        .setOverlayFrameAnchor(0f, 0f)
+                                        .build()
+                                    val bitmapOverlay = BitmapOverlay.createStaticBitmapOverlay(subBmp, overlaySettings)
+                                    add(OverlayEffect(ImmutableList.of<TextureOverlay>(bitmapOverlay)))
+                                }
+                            }
+                        }
+
+                        val audioProcessorsList: List<AudioProcessor> = if (!preserveMetaAudio) {
+                            emptyList()
+                        } else if (isDramaSeries) {
+                            if (clipHasVo) {
+                                listOf(VolumeScalingAudioProcessor(0.25f))
+                            } else {
+                                emptyList()
+                            }
+                        } else if (voWavFile != null) {
+                            listOf(VolumeScalingAudioProcessor(0.20f))
+                        } else {
+                            emptyList()
+                        }
+
+                        val builder = EditedMediaItem.Builder(MediaItem.fromUri(Uri.parse(clip.localUri)))
+                            .setEffects(Effects(audioProcessorsList, videoEffectsList))
+                        if (!preserveMetaAudio) {
+                            builder.setRemoveAudio(true)
                         }
                         builder.build()
                     }
@@ -550,9 +638,21 @@ class VideoProductionManager(private val context: Context) {
         }
 
         return try {
-            var exportResult = runTransformerExport(preserveMetaAudioAt20Percent = true)
+            var exportResult = runTransformerExport(
+                preserveMetaAudio = true,
+                allowSubtitleOverlay = burnSubtitleOverlay
+            )
+            if (exportResult.isFailure && burnSubtitleOverlay) {
+                exportResult = runTransformerExport(
+                    preserveMetaAudio = true,
+                    allowSubtitleOverlay = false
+                )
+            }
             if (exportResult.isFailure) {
-                exportResult = runTransformerExport(preserveMetaAudioAt20Percent = false)
+                exportResult = runTransformerExport(
+                    preserveMetaAudio = false,
+                    allowSubtitleOverlay = false
+                )
             }
 
             if (exportResult.isFailure) {
@@ -568,9 +668,209 @@ class VideoProductionManager(private val context: Context) {
                 Result.success(savedClip)
             }
         } finally {
+            overlayBitmaps.forEach { bmp -> runCatching { if (!bmp.isRecycled) bmp.recycle() } }
             runCatching { if (tempOutFile.exists()) tempOutFile.delete() }
             runCatching { if (voWavFile?.exists() == true) voWavFile.delete() }
         }
+    }
+
+    private suspend fun buildConditionalDramaVoWav(
+        orderedClips: List<DownloadedClip>,
+        scenes: List<ScenePrompt>,
+        defaultDurationMs: Long,
+        audienceTarget: AudienceTarget,
+        voiceOption: GeminiVoiceOption,
+        storyGenre: StoryGenre,
+        geminiService: GeminiService?,
+        useDemoMode: Boolean
+    ): File? = withContext(Dispatchers.IO) {
+        val sampleRate = 24000
+        val outWav = File(context.cacheDir, "karyaflow_drama_vo_${System.currentTimeMillis()}.wav")
+        if (outWav.exists()) outWav.delete()
+
+        val tempTtsFiles = mutableListOf<File>()
+        try {
+            val segments = orderedClips.map { clip ->
+                val clipDurationMs = measureClipDurationMs(clip, defaultDurationMs)
+                val targetBytesCount = (((clipDurationMs * sampleRate) / 1000L) * 2L).toInt().coerceAtLeast(2)
+                val alignedBytes = ByteArray(targetBytesCount)
+                val scene = scenes.firstOrNull { it.sceneIndex == clip.sceneIndex }
+                if (scene != null && scene.voEnabled && scene.narasiVo.isNotBlank()) {
+                    val ttsFile = synthesizeVoiceOverWav(
+                        voiceOverText = scene.narasiVo,
+                        audienceTarget = audienceTarget,
+                        voiceOption = voiceOption,
+                        storyGenre = storyGenre,
+                        geminiService = geminiService,
+                        useDemoMode = useDemoMode
+                    )
+                    if (ttsFile != null) {
+                        tempTtsFiles.add(ttsFile)
+                        val pcm = extractPcm16Mono24k(ttsFile)
+                        if (pcm.isNotEmpty()) {
+                            val copyLen = minOf(pcm.size, alignedBytes.size)
+                            System.arraycopy(pcm, 0, alignedBytes, 0, copyLen)
+                        }
+                    }
+                }
+                alignedBytes
+            }
+
+            val totalDataSize = segments.sumOf { it.size }
+            if (totalDataSize <= 0) return@withContext null
+
+            FileOutputStream(outWav).use { fos ->
+                fos.write(buildWavHeader(totalDataSize = totalDataSize, sampleRate = sampleRate, channels = 1, bitsPerSample = 16))
+                segments.forEach { chunk -> fos.write(chunk) }
+            }
+            outWav
+        } catch (_: Throwable) {
+            runCatching { if (outWav.exists()) outWav.delete() }
+            null
+        } finally {
+            tempTtsFiles.forEach { f -> runCatching { if (f.exists()) f.delete() } }
+        }
+    }
+
+    private fun measureClipDurationMs(clip: DownloadedClip, fallbackMs: Long): Long {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            val localFile = clip.localPath.takeIf { it.isNotBlank() }?.let { File(it) }
+            if (localFile != null && localFile.exists() && localFile.length() > 0L) {
+                retriever.setDataSource(localFile.absolutePath)
+            } else {
+                retriever.setDataSource(context, Uri.parse(clip.localUri))
+            }
+            val durStr = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+            durStr?.toLongOrNull()?.takeIf { it > 500L } ?: fallbackMs
+        } catch (_: Throwable) {
+            fallbackMs
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
+
+    private fun extractPcm16Mono24k(wavFile: File): ByteArray {
+        val raw = runCatching { wavFile.readBytes() }.getOrNull() ?: return ByteArray(0)
+        if (raw.size < 44) return ByteArray(0)
+        val headerBuf = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
+        var channels = 1
+        var sampleRate = 24000
+        var bitsPerSample = 16
+        var dataOffset = 44
+        var dataSize = raw.size - 44
+
+        var pos = 12
+        while (pos + 8 <= raw.size) {
+            val chunkId = String(raw, pos, 4, Charsets.US_ASCII)
+            val chunkSize = headerBuf.getInt(pos + 4).coerceAtLeast(0)
+            val payloadStart = pos + 8
+            if (chunkId == "fmt " && payloadStart + 16 <= raw.size) {
+                channels = headerBuf.getShort(payloadStart + 2).toInt().coerceAtLeast(1)
+                sampleRate = headerBuf.getInt(payloadStart + 4).coerceAtLeast(8000)
+                bitsPerSample = headerBuf.getShort(payloadStart + 14).toInt().coerceAtLeast(8)
+            } else if (chunkId == "data") {
+                dataOffset = payloadStart
+                dataSize = minOf(chunkSize, raw.size - payloadStart).coerceAtLeast(0)
+                break
+            }
+            pos = payloadStart + chunkSize + (chunkSize and 1)
+        }
+
+        if (bitsPerSample != 16 || dataSize < 2) return ByteArray(0)
+
+        val pcmMono = if (channels == 1) {
+            raw.copyOfRange(dataOffset, dataOffset + dataSize)
+        } else {
+            val frameCount = dataSize / (2 * channels)
+            val mono = ByteArray(frameCount * 2)
+            val srcBuf = ByteBuffer.wrap(raw, dataOffset, dataSize).order(ByteOrder.LITTLE_ENDIAN)
+            val dstBuf = ByteBuffer.wrap(mono).order(ByteOrder.LITTLE_ENDIAN)
+            for (f in 0 until frameCount) {
+                var sum = 0
+                for (c in 0 until channels) {
+                    sum += srcBuf.getShort().toInt()
+                }
+                dstBuf.putShort((sum / channels).coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort())
+            }
+            mono
+        }
+
+        if (sampleRate == 24000) return pcmMono
+
+        val srcSamples = pcmMono.size / 2
+        if (srcSamples <= 0) return ByteArray(0)
+        val dstSamples = ((srcSamples.toLong() * 24000L) / sampleRate.toLong()).toInt().coerceAtLeast(1)
+        val resampled = ByteArray(dstSamples * 2)
+        val srcBuf = ByteBuffer.wrap(pcmMono).order(ByteOrder.LITTLE_ENDIAN)
+        val dstBuf = ByteBuffer.wrap(resampled).order(ByteOrder.LITTLE_ENDIAN)
+        for (i in 0 until dstSamples) {
+            val srcIdx = ((i.toLong() * srcSamples.toLong()) / dstSamples.toLong()).toInt().coerceIn(0, srcSamples - 1)
+            dstBuf.putShort(srcBuf.getShort(srcIdx * 2))
+        }
+        return resampled
+    }
+
+    private fun buildWavHeader(
+        totalDataSize: Int,
+        sampleRate: Int,
+        channels: Int,
+        bitsPerSample: Int
+    ): ByteArray {
+        val byteRate = sampleRate * channels * (bitsPerSample / 8)
+        val blockAlign = channels * (bitsPerSample / 8)
+        val totalSize = totalDataSize + 36
+        return ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
+            put("RIFF".toByteArray(Charsets.US_ASCII))
+            putInt(totalSize)
+            put("WAVE".toByteArray(Charsets.US_ASCII))
+            put("fmt ".toByteArray(Charsets.US_ASCII))
+            putInt(16)
+            putShort(1.toShort())
+            putShort(channels.toShort())
+            putInt(sampleRate)
+            putInt(byteRate)
+            putShort(blockAlign.toShort())
+            putShort(bitsPerSample.toShort())
+            put("data".toByteArray(Charsets.US_ASCII))
+            putInt(totalDataSize)
+        }.array()
+    }
+
+    private fun createSubtitleBitmap(text: String, isLandscape: Boolean): Bitmap {
+        val width = if (isLandscape) 1040 else 860
+        val padH = 28
+        val padV = 16
+        val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.WHITE
+            textSize = if (isLandscape) 34f else 38f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            setShadowLayer(4f, 0f, 2f, android.graphics.Color.BLACK)
+        }
+        val layout = StaticLayout.Builder.obtain(
+            text.trim().take(160),
+            0,
+            text.trim().take(160).length,
+            textPaint,
+            (width - padH * 2).coerceAtLeast(200)
+        )
+            .setAlignment(Layout.Alignment.ALIGN_CENTER)
+            .setLineSpacing(4f, 1.05f)
+            .setMaxLines(3)
+            .build()
+
+        val height = (layout.height + padV * 2).coerceAtLeast(80)
+        val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.argb(175, 11, 15, 25)
+        }
+        canvas.drawRoundRect(RectF(0f, 0f, width.toFloat(), height.toFloat()), 22f, 22f, bgPaint)
+        canvas.save()
+        canvas.translate(padH.toFloat(), padV.toFloat())
+        layout.draw(canvas)
+        canvas.restore()
+        return bmp
     }
 
     @OptIn(UnstableApi::class)

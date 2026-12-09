@@ -81,6 +81,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.karyaflow.ai.domain.model.AspectRatioOption
+import com.karyaflow.ai.domain.model.AudienceTarget
 import com.karyaflow.ai.domain.model.ContentGoal
 import com.karyaflow.ai.domain.model.ScenePrompt
 import com.karyaflow.ai.domain.model.StoryGenre
@@ -215,6 +216,7 @@ internal fun resolveReferenceUrisForScene(
 fun MetaAiWebViewPanel(
     scenes: List<ScenePrompt>,
     contentGoal: ContentGoal,
+    audienceTarget: AudienceTarget = AudienceTarget.INDONESIA,
     selectedAspectRatio: String = AspectRatioOption.VERTICAL_9_16.code,
     selectedGenre: StoryGenre = StoryGenre.DRAMA_ID,
     isFullScreen: Boolean,
@@ -321,7 +323,9 @@ fun MetaAiWebViewPanel(
                 needsUpload = needsUpload,
                 refPrefix = refPrefix,
                 aspectRatio = aspectOption,
-                storyGenre = selectedGenre
+                storyGenre = selectedGenre,
+                contentGoal = contentGoal,
+                audienceTarget = audienceTarget
             ),
             null
         )
@@ -835,13 +839,23 @@ fun MetaAiWebViewPanel(
                                         val target = activeScene
                                         if (target != null) {
                                             val (_, manualPrefix) = resolvePrefixAndUploadForScene(target.sceneIndex)
-                                            onCopyPromptText("Prompt Scene ${target.sceneIndex}", target.visualPrompt)
+                                            val composed = buildFinalMetaAiPrompt(
+                                                scene = target,
+                                                refPrefix = manualPrefix,
+                                                aspectRatio = aspectOption,
+                                                storyGenre = selectedGenre,
+                                                contentGoal = contentGoal,
+                                                audienceTarget = audienceTarget
+                                            )
+                                            onCopyPromptText("Prompt Scene ${target.sceneIndex}", composed)
                                             webViewRef?.evaluateJavascript(
                                                 buildPasteSingleSceneJs(
                                                     scene = target,
                                                     refPrefix = manualPrefix,
                                                     aspectRatio = aspectOption,
-                                                    storyGenre = selectedGenre
+                                                    storyGenre = selectedGenre,
+                                                    contentGoal = contentGoal,
+                                                    audienceTarget = audienceTarget
                                                 ),
                                                 null
                                             )
@@ -1188,30 +1202,38 @@ fun MetaAiAutoWebView(
     )
 }
 
-private fun summarizeSceneWords(scene: ScenePrompt): String {
-    val cleaned = scene.voiceOverLine
-        .replace(Regex("[^\\p{L}\\p{N}\\s'-]"), " ")
-        .trim()
-        .split(Regex("\\s+"))
-        .filter { it.isNotBlank() }
-    val words = cleaned.take(6)
-    return when {
-        words.size >= 4 -> words.joinToString(" ")
-        words.isNotEmpty() -> words.joinToString(" ")
-        scene.roleLabel.isNotBlank() -> scene.roleLabel
-        else -> "Scene ${scene.sceneIndex} Highlight"
-    }.replace("\"", "")
-}
-
-private fun appendAudioAndCaptionDirective(
-    prompt: String,
+private fun buildFinalMetaAiPrompt(
     scene: ScenePrompt,
+    refPrefix: String,
     aspectRatio: AspectRatioOption,
-    storyGenre: StoryGenre
+    storyGenre: StoryGenre,
+    contentGoal: ContentGoal,
+    audienceTarget: AudienceTarget = AudienceTarget.INDONESIA
 ): String {
-    val base = prompt.trim().trimEnd(',', '.')
-    val summary = summarizeSceneWords(scene)
-    return "$base, with soft ambient instrumental background music (${storyGenre.bgmMood}, no singing, no voiceover), and clean bold social media caption text at the ${aspectRatio.captionSafeZone} reading: \"$summary\""
+    val isDrama = contentGoal == ContentGoal.DRAMA_SERIES
+    val durSec = scene.durationSec.coerceAtLeast(if (isDrama) 10 else 5)
+    val langLabel = if (audienceTarget == AudienceTarget.GLOBAL_ENGLISH) "English" else "Indonesian"
+    var body = scene.visualPrompt.trim()
+    body = body.replace(Regex("^Vertical 9:16( portrait)? aspect ratio[^,]*,\\s*", RegexOption.IGNORE_CASE), "")
+    body = body.replace(Regex("^Horizontal 16:9( widescreen cinema)? aspect ratio[^,]*,\\s*", RegexOption.IGNORE_CASE), "")
+    body = body.replace(Regex("^Animate\\s+(?:9:16|16:9)\\s+(?:drama cinema clip|video)\\s*\\([^)]*\\):\\s*", RegexOption.IGNORE_CASE), "")
+    body = body.replace(Regex(",?\\s*(clean cinematic frame|strictly no on-screen text|with soft ambient instrumental|realistic ambient room audio).*$", RegexOption.IGNORE_CASE), "")
+        .trim()
+        .trimEnd(',', '.')
+
+    return if (isDrama) {
+        val cleanDialog = scene.dialogAktor.replace("\"", "'").replace("\n", " ").trim()
+        val hasDialogClause = body.contains("emotional lip-sync in", ignoreCase = true) ||
+            body.contains("saying:", ignoreCase = true)
+        val dialogAddon = if (cleanDialog.isNotBlank() && !hasDialogClause) {
+            ", characters acting and speaking naturally with emotional lip-sync in $langLabel: \"$cleanDialog\""
+        } else {
+            ""
+        }
+        "${refPrefix}${aspectRatio.promptPrefix}Animate ${aspectRatio.code} drama cinema clip ($durSec seconds real-time clip, no slow motion): $body$dialogAddon, realistic ambient room audio and subtle dramatic background score (${storyGenre.bgmMood}), clean cinematic frame, strictly no on-screen text, no subtitles, no captions, no letters, no watermark, natural lip sync"
+    } else {
+        "${refPrefix}${aspectRatio.promptPrefix}Animate ${aspectRatio.code} video ($durSec seconds real-time clip, no slow motion): $body, with soft ambient instrumental background score, clean cinematic frame, strictly no on-screen text, no subtitles, no captions, no letters, no watermark"
+    }
 }
 
 private fun buildSequentialSceneAndPollJs(
@@ -1219,14 +1241,17 @@ private fun buildSequentialSceneAndPollJs(
     needsUpload: Boolean,
     refPrefix: String,
     aspectRatio: AspectRatioOption,
-    storyGenre: StoryGenre
+    storyGenre: StoryGenre,
+    contentGoal: ContentGoal,
+    audienceTarget: AudienceTarget = AudienceTarget.INDONESIA
 ): String {
-    val durSec = scene.durationSec.coerceAtLeast(5)
-    val fullPrompt = appendAudioAndCaptionDirective(
-        prompt = "${refPrefix}${aspectRatio.promptPrefix}Animate ${aspectRatio.code} video ($durSec seconds real-time clip, no slow motion): ${scene.visualPrompt}",
+    val fullPrompt = buildFinalMetaAiPrompt(
         scene = scene,
+        refPrefix = refPrefix,
         aspectRatio = aspectRatio,
-        storyGenre = storyGenre
+        storyGenre = storyGenre,
+        contentGoal = contentGoal,
+        audienceTarget = audienceTarget
     )
     val payload = JSONObject().apply {
         put("sceneIndex", scene.sceneIndex)
@@ -1467,14 +1492,17 @@ private fun buildPasteSingleSceneJs(
     scene: ScenePrompt,
     refPrefix: String,
     aspectRatio: AspectRatioOption,
-    storyGenre: StoryGenre
+    storyGenre: StoryGenre,
+    contentGoal: ContentGoal,
+    audienceTarget: AudienceTarget = AudienceTarget.INDONESIA
 ): String {
-    val durSec = scene.durationSec.coerceAtLeast(5)
-    val fullPrompt = appendAudioAndCaptionDirective(
-        prompt = "${refPrefix}${aspectRatio.promptPrefix}Animate ${aspectRatio.code} video ($durSec seconds real-time clip, no slow motion): ${scene.visualPrompt}",
+    val fullPrompt = buildFinalMetaAiPrompt(
         scene = scene,
+        refPrefix = refPrefix,
         aspectRatio = aspectRatio,
-        storyGenre = storyGenre
+        storyGenre = storyGenre,
+        contentGoal = contentGoal,
+        audienceTarget = audienceTarget
     )
     val payload = JSONObject().apply {
         put("sceneIndex", scene.sceneIndex)

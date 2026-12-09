@@ -112,6 +112,7 @@ fun WorkspaceBottomPanel(
     onStartCycle: () -> Unit,
     onSelectIdea: (VideoIdea) -> Unit,
     onUpdateScriptScene: (Int, String, String) -> Unit,
+    onUpdateDramaScriptScene: (Int, String, String, Boolean, String) -> Unit,
     onApproveScript: () -> Unit,
     onRegenerateScript: (String) -> Unit,
     onCopyPromptText: (String, String) -> Unit,
@@ -128,6 +129,7 @@ fun WorkspaceBottomPanel(
     onOpenManualWebViewFilePicker: (ValueCallback<Array<Uri>>) -> Unit,
     onToggleAutoDriveBackup: (Boolean) -> Unit,
     onPickDriveFolder: () -> Unit,
+    onToggleBurnSubtitleOverlay: (Boolean) -> Unit,
     onMergeFinal30sVideo: () -> Unit,
     onProceedToVideoCheck: () -> Unit,
     onRefreshLocalClips: () -> Unit,
@@ -172,6 +174,7 @@ fun WorkspaceBottomPanel(
                     ScriptCheckWorkspaceSection(
                         state = state,
                         onUpdateScriptScene = onUpdateScriptScene,
+                        onUpdateDramaScriptScene = onUpdateDramaScriptScene,
                         onApproveScript = onApproveScript,
                         onRegenerateScript = onRegenerateScript,
                         onGenerateDramaEpisode = onGenerateDramaEpisode
@@ -196,6 +199,7 @@ fun WorkspaceBottomPanel(
                         onOpenManualWebViewFilePicker = onOpenManualWebViewFilePicker,
                         onToggleAutoDriveBackup = onToggleAutoDriveBackup,
                         onPickDriveFolder = onPickDriveFolder,
+                        onToggleBurnSubtitleOverlay = onToggleBurnSubtitleOverlay,
                         onMergeFinal30sVideo = onMergeFinal30sVideo,
                         onProceedToVideoCheck = onProceedToVideoCheck
                     )
@@ -205,6 +209,7 @@ fun WorkspaceBottomPanel(
                     VideoCheckWorkspaceSection(
                         state = state,
                         onRefreshLocalClips = onRefreshLocalClips,
+                        onToggleBurnSubtitleOverlay = onToggleBurnSubtitleOverlay,
                         onMergeFinal30sVideo = onMergeFinal30sVideo,
                         onApproveVideo = onApproveVideo,
                         onRepeatProduction = onRepeatProduction
@@ -461,7 +466,7 @@ private fun IdeasWorkspaceSection(
             text = if (isDrama) {
                 "Siap menyusun Character Bible & Episode ${state.dramaSeriesProfile.episodeNumber} ($scCount Adegan × ${perSceneSec}s · ${aspectOption.code} · ${state.selectedGenre.label})."
             } else {
-                "Siap meriset 5 konsep video ($scCount Scene × ${perSceneSec}s = ${totalSeconds}s · ${aspectOption.code} · ${state.selectedGenre.label})."
+                "Siap meriset 5 konsep video ($scCount Scene × ${perSceneSec}s = ${totalSeconds}s · ${aspectOption.code} · $activeNiche)."
             },
             fontSize = 13.sp,
             color = CoolGray
@@ -571,10 +576,12 @@ private fun IdeasWorkspaceSection(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ScriptCheckWorkspaceSection(
     state: KaryaFlowUiState,
     onUpdateScriptScene: (Int, String, String) -> Unit,
+    onUpdateDramaScriptScene: (Int, String, String, Boolean, String) -> Unit,
     onApproveScript: () -> Unit,
     onRegenerateScript: (String) -> Unit,
     onGenerateDramaEpisode: (Boolean) -> Unit
@@ -594,10 +601,19 @@ private fun ScriptCheckWorkspaceSection(
     val scCount = script.scenes.size.takeIf { it > 0 } ?: if (isDrama) 6 else state.selectedSceneCount
     val perSceneSec = script.scenes.firstOrNull()?.durationSec?.coerceAtLeast(5) ?: if (isDrama) 10 else 5
     val totalSeconds = script.scenes.sumOf { it.durationSec.coerceAtLeast(5) }.takeIf { it > 0 } ?: (scCount * perSceneSec)
+    val activeNiche = if (state.selectedNichePreset == NichePreset.CUSTOM.label) {
+        state.customNicheText.ifBlank { NichePreset.TECH.label }
+    } else {
+        state.selectedNichePreset
+    }
     var revisionNote by remember { mutableStateOf("") }
 
     Text(
-        text = "$scCount Scene × ${perSceneSec}s = ${totalSeconds}s · ${aspectOption.code} · ${state.selectedGenre.label}",
+        text = if (isDrama) {
+            "$scCount Adegan × ${perSceneSec}s = ${totalSeconds}s · ${aspectOption.code} · ${state.selectedGenre.label}"
+        } else {
+            "$scCount Scene × ${perSceneSec}s = ${totalSeconds}s · ${aspectOption.code} · $activeNiche"
+        },
         fontSize = 12.sp,
         fontWeight = FontWeight.Bold,
         color = CyanGlow
@@ -616,7 +632,11 @@ private fun ScriptCheckWorkspaceSection(
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text(
-                    text = "MASTER VISUAL ANCHOR (SCENE 1–$scCount)",
+                    text = if (isDrama) {
+                        "MULTI-CAST & MASTER VISUAL ANCHOR (ADEGAN 1–$scCount)"
+                    } else {
+                        "MASTER VISUAL ANCHOR (SCENE 1–$scCount)"
+                    },
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Bold,
                     letterSpacing = 0.6.sp,
@@ -647,12 +667,12 @@ private fun ScriptCheckWorkspaceSection(
                     "PRODUCT" -> "Foto Produk"
                     "MODEL_AND_PRODUCT" -> "Model + Produk"
                     "CONTINUITY_FRAME" -> "Frame Scene ${scene.sceneIndex - 1}"
-                    else -> if (state.selectedGenre.isAnimated3D) "3D CGI" else state.selectedGenre.label
+                    else -> if (isDrama) {
+                        if (state.selectedGenre.isAnimated3D) "3D CGI" else state.selectedGenre.label
+                    } else {
+                        "Auto Visual"
+                    }
                 }
-                val wordCount = scene.voiceOverLine
-                    .trim()
-                    .split(Regex("\\s+"))
-                    .count { it.isNotBlank() }
 
                 Surface(
                     shape = RoundedCornerShape(14.dp),
@@ -718,62 +738,257 @@ private fun ScriptCheckWorkspaceSection(
                             }
                         }
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
+                        if (isDrama) {
+                            if (scene.castInScene.isNotEmpty() || scene.backgroundExtras.isNotBlank()) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    scene.castInScene.forEach { castName ->
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = ElectricIndigo.copy(alpha = 0.18f),
+                                            border = BorderStroke(1.dp, ElectricIndigo.copy(alpha = 0.45f))
+                                        ) {
+                                            Text(
+                                                text = "Pemeran: $castName",
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = CrispWhite
+                                            )
+                                        }
+                                    }
+                                    if (scene.backgroundExtras.isNotBlank()) {
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = CyanGlow.copy(alpha = 0.12f),
+                                            border = BorderStroke(1.dp, CyanGlow.copy(alpha = 0.35f))
+                                        ) {
+                                            Text(
+                                                text = "Figuran: ${scene.backgroundExtras}",
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                color = CyanGlow
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            val activeDialogText = scene.dialogAktor.ifBlank { scene.voiceOverLine }
+                            val dialogWords = activeDialogText.trim().split(Regex("\\s+")).count { it.isNotBlank() }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Dialog Aktor (Suara Langsung · ${if (state.audienceTarget == AudienceTarget.GLOBAL_ENGLISH) "English" else "Indonesia"})",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = CyanGlow
+                                )
+                                Text(
+                                    text = "$dialogWords kata",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (dialogWords in 6..26) StudioEmerald else StudioAmber
+                                )
+                            }
+
+                            OutlinedTextField(
+                                value = activeDialogText,
+                                onValueChange = { newDialog ->
+                                    onUpdateDramaScriptScene(
+                                        scene.sceneIndex,
+                                        newDialog,
+                                        scene.narasiVo,
+                                        scene.voEnabled,
+                                        scene.visualPrompt
+                                    )
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                minLines = 2,
+                                placeholder = { Text("Tulis dialog lisan aktor yang diucapkan di adegan ini", fontSize = 11.sp) },
+                                colors = studioTextFieldColors(),
+                                shape = RoundedCornerShape(10.dp),
+                                textStyle = androidx.compose.ui.text.TextStyle(
+                                    fontSize = 12.sp,
+                                    color = CrispWhite
+                                )
+                            )
+
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (scene.voEnabled) ElevatedIndigo else SlateNavy,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (scene.voEnabled) ElectricIndigo.copy(alpha = 0.65f) else CardBorder
+                                )
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Narasi Voice-Over (VO Kondisional)",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = CrispWhite
+                                        )
+                                        Text(
+                                            text = if (scene.voEnabled) {
+                                                "VO Aktif · Audio dialog aktor diturunkan (25%)"
+                                            } else {
+                                                "Tanpa VO · Fokus 100% suara dialog aktor Meta AI"
+                                            },
+                                            fontSize = 10.sp,
+                                            color = if (scene.voEnabled) CyanGlow else CoolGray
+                                        )
+                                    }
+                                    Switch(
+                                        checked = scene.voEnabled,
+                                        onCheckedChange = { checked ->
+                                            onUpdateDramaScriptScene(
+                                                scene.sceneIndex,
+                                                activeDialogText,
+                                                scene.narasiVo,
+                                                checked,
+                                                scene.visualPrompt
+                                            )
+                                        },
+                                        colors = SwitchDefaults.colors(
+                                            checkedTrackColor = ElectricIndigo,
+                                            checkedThumbColor = CrispWhite,
+                                            uncheckedTrackColor = StudioInputBg,
+                                            uncheckedThumbColor = CoolGray
+                                        )
+                                    )
+                                }
+                            }
+
+                            AnimatedVisibility(visible = scene.voEnabled) {
+                                OutlinedTextField(
+                                    value = scene.narasiVo,
+                                    onValueChange = { newNarasiVo ->
+                                        onUpdateDramaScriptScene(
+                                            scene.sceneIndex,
+                                            activeDialogText,
+                                            newNarasiVo,
+                                            true,
+                                            scene.visualPrompt
+                                        )
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    minLines = 2,
+                                    label = { Text("Narasi VO Pengantar/Klimaks", fontSize = 11.sp) },
+                                    placeholder = { Text("Misal: Malam itu, rahasia yang ia simpan akhirnya terbongkar.", fontSize = 11.sp) },
+                                    colors = studioTextFieldColors(),
+                                    shape = RoundedCornerShape(10.dp),
+                                    textStyle = androidx.compose.ui.text.TextStyle(
+                                        fontSize = 12.sp,
+                                        color = CrispWhite
+                                    )
+                                )
+                            }
+
                             Text(
-                                text = "Narasi VO (${if (state.audienceTarget == AudienceTarget.GLOBAL_ENGLISH) "English" else "Indonesia"})",
+                                text = "Prompt Visual Meta AI (English · Tanpa Teks Layar)",
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = CoolGray
                             )
-                            val isWordCountGood = if (isDrama) wordCount in 18..32 else wordCount >= 10
+
+                            OutlinedTextField(
+                                value = scene.visualPrompt,
+                                onValueChange = { newPrompt ->
+                                    onUpdateDramaScriptScene(
+                                        scene.sceneIndex,
+                                        activeDialogText,
+                                        scene.narasiVo,
+                                        scene.voEnabled,
+                                        newPrompt
+                                    )
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                minLines = 3,
+                                colors = studioTextFieldColors(),
+                                shape = RoundedCornerShape(10.dp),
+                                textStyle = androidx.compose.ui.text.TextStyle(
+                                    fontSize = 11.sp,
+                                    color = CrispWhite
+                                )
+                            )
+                        } else {
+                            val wordCount = scene.voiceOverLine
+                                .trim()
+                                .split(Regex("\\s+"))
+                                .count { it.isNotBlank() }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Narasi VO (${if (state.audienceTarget == AudienceTarget.GLOBAL_ENGLISH) "English" else "Indonesia"})",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = CoolGray
+                                )
+                                val isWordCountGood = wordCount >= 10
+                                Text(
+                                    text = "$wordCount kata",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isWordCountGood) StudioEmerald else StudioAmber
+                                )
+                            }
+
+                            OutlinedTextField(
+                                value = scene.voiceOverLine,
+                                onValueChange = { newVo ->
+                                    onUpdateScriptScene(scene.sceneIndex, newVo, scene.visualPrompt)
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                minLines = 2,
+                                colors = studioTextFieldColors(),
+                                shape = RoundedCornerShape(10.dp),
+                                textStyle = androidx.compose.ui.text.TextStyle(
+                                    fontSize = 12.sp,
+                                    color = CrispWhite
+                                )
+                            )
+
                             Text(
-                                text = "$wordCount kata${if (isDrama) " · target 22–26" else ""}",
-                                fontSize = 10.sp,
+                                text = "Prompt Visual (English)",
+                                fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = if (isWordCountGood) StudioEmerald else StudioAmber
+                                color = CoolGray
+                            )
+
+                            OutlinedTextField(
+                                value = scene.visualPrompt,
+                                onValueChange = { newPrompt ->
+                                    onUpdateScriptScene(scene.sceneIndex, scene.voiceOverLine, newPrompt)
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                minLines = 3,
+                                colors = studioTextFieldColors(),
+                                shape = RoundedCornerShape(10.dp),
+                                textStyle = androidx.compose.ui.text.TextStyle(
+                                    fontSize = 11.sp,
+                                    color = CrispWhite
+                                )
                             )
                         }
-
-                        OutlinedTextField(
-                            value = scene.voiceOverLine,
-                            onValueChange = { newVo ->
-                                onUpdateScriptScene(scene.sceneIndex, newVo, scene.visualPrompt)
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            minLines = 2,
-                            colors = studioTextFieldColors(),
-                            shape = RoundedCornerShape(10.dp),
-                            textStyle = androidx.compose.ui.text.TextStyle(
-                                fontSize = 12.sp,
-                                color = CrispWhite
-                            )
-                        )
-
-                        Text(
-                            text = "Prompt Visual (English)",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = CoolGray
-                        )
-
-                        OutlinedTextField(
-                            value = scene.visualPrompt,
-                            onValueChange = { newPrompt ->
-                                onUpdateScriptScene(scene.sceneIndex, scene.voiceOverLine, newPrompt)
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            minLines = 3,
-                            colors = studioTextFieldColors(),
-                            shape = RoundedCornerShape(10.dp),
-                            textStyle = androidx.compose.ui.text.TextStyle(
-                                fontSize = 11.sp,
-                                color = CrispWhite
-                            )
-                        )
                     }
                 }
             }
@@ -870,18 +1085,30 @@ private fun ScriptCheckWorkspaceSection(
     ) {
         OutlinedButton(
             onClick = { onRegenerateScript(revisionNote) },
+            enabled = !state.isLoading,
             modifier = Modifier
                 .weight(1f)
                 .defaultMinSize(minHeight = 46.dp),
             shape = RoundedCornerShape(12.dp),
             border = BorderStroke(1.dp, CardBorder)
         ) {
-            Icon(Icons.Rounded.Refresh, contentDescription = null, tint = CoolGray, modifier = Modifier.size(16.dp))
-            Spacer(modifier = Modifier.width(6.dp))
-            Text("Buat Ulang", fontWeight = FontWeight.SemiBold, color = CrispWhite)
+            if (state.isLoading) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp,
+                    color = CyanGlow
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Merombak...", fontWeight = FontWeight.SemiBold, color = CyanGlow)
+            } else {
+                Icon(Icons.Rounded.Refresh, contentDescription = null, tint = CoolGray, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Revisi Baru", fontWeight = FontWeight.SemiBold, color = CrispWhite)
+            }
         }
         Button(
             onClick = onApproveScript,
+            enabled = !state.isLoading,
             modifier = Modifier
                 .weight(1f)
                 .defaultMinSize(minHeight = 46.dp),
@@ -950,6 +1177,7 @@ private fun ProductionWorkspaceSection(
     onOpenManualWebViewFilePicker: (ValueCallback<Array<Uri>>) -> Unit,
     onToggleAutoDriveBackup: (Boolean) -> Unit,
     onPickDriveFolder: () -> Unit,
+    onToggleBurnSubtitleOverlay: (Boolean) -> Unit,
     onMergeFinal30sVideo: () -> Unit,
     onProceedToVideoCheck: () -> Unit
 ) {
@@ -959,6 +1187,11 @@ private fun ProductionWorkspaceSection(
     val scCount = state.scenes.size.takeIf { it > 0 } ?: if (isDrama) 6 else state.selectedSceneCount
     val perSceneSec = state.scenes.firstOrNull()?.durationSec?.coerceAtLeast(5) ?: if (isDrama) 10 else 5
     val totalSeconds = state.scenes.sumOf { it.durationSec.coerceAtLeast(5) }.takeIf { it > 0 } ?: (scCount * perSceneSec)
+    val activeNiche = if (state.selectedNichePreset == NichePreset.CUSTOM.label) {
+        state.customNicheText.ifBlank { NichePreset.TECH.label }
+    } else {
+        state.selectedNichePreset
+    }
 
     if (state.scenes.isEmpty()) {
         Text(
@@ -1002,7 +1235,11 @@ private fun ProductionWorkspaceSection(
                         color = CyanGlow
                     )
                     Text(
-                        text = "${totalSeconds}s · ${aspectOption.code} · ${state.selectedGenre.label}",
+                        text = if (isDrama) {
+                            "${totalSeconds}s · ${aspectOption.code} · ${state.selectedGenre.label}"
+                        } else {
+                            "${totalSeconds}s · ${aspectOption.code} · $activeNiche"
+                        },
                         fontSize = 11.sp,
                         color = CoolGray
                     )
@@ -1177,6 +1414,7 @@ private fun ProductionWorkspaceSection(
     MetaAiWebViewPanel(
         scenes = state.scenes,
         contentGoal = state.contentGoal,
+        audienceTarget = state.audienceTarget,
         selectedAspectRatio = state.selectedAspectRatio,
         selectedGenre = state.selectedGenre,
         isFullScreen = state.isMetaAiFullScreen,
@@ -1205,13 +1443,26 @@ private fun ProductionWorkspaceSection(
         color = CoolGray
     )
 
+    val speakableVoPreview = remember(state.voiceOverText, state.scenes, isDrama) {
+        if (!isDrama) {
+            state.voiceOverText
+        } else {
+            val activeVoLines = state.scenes
+                .filter { it.voEnabled && it.narasiVo.isNotBlank() }
+                .joinToString(". ") { it.narasiVo.trim() }
+            activeVoLines.ifBlank {
+                state.scenes.joinToString(". ") { it.dialogAktor.ifBlank { it.voiceOverLine } }
+            }
+        }
+    }
+
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         OutlinedButton(
             onClick = {
-                if (isSpeakingVo) onStopVo() else onSpeakVo(state.voiceOverText)
+                if (isSpeakingVo) onStopVo() else onSpeakVo(speakableVoPreview)
             },
             modifier = Modifier
                 .weight(1f)
@@ -1227,7 +1478,7 @@ private fun ProductionWorkspaceSection(
             )
             Spacer(modifier = Modifier.width(6.dp))
             Text(
-                text = if (isSpeakingVo) "Stop VO" else "Putar VO",
+                text = if (isSpeakingVo) "Stop VO" else if (isDrama) "Putar VO Selektif" else "Putar VO",
                 fontSize = 12.sp,
                 color = CrispWhite
             )
@@ -1270,7 +1521,13 @@ private fun ProductionWorkspaceSection(
                         String.format("%02d:%02d - %02d:%02d", startSec / 60, startSec % 60, endSec / 60, endSec % 60)
                     }
                     val roleText = if (scene.roleLabel.isNotBlank()) " — ${scene.roleLabel}" else ""
-                    "Scene ${scene.sceneIndex} ($timeLabel)$roleText\n[VO]: ${scene.voiceOverLine}\n[Prompt Meta AI]: ${scene.visualPrompt}"
+                    if (isDrama) {
+                        val dlg = scene.dialogAktor.ifBlank { scene.voiceOverLine }
+                        val voPart = if (scene.voEnabled && scene.narasiVo.isNotBlank()) "\n[Narasi VO]: ${scene.narasiVo}" else "\n[Narasi VO]: (Tanpa VO — Fokus Dialog Aktor)"
+                        "Adegan ${scene.sceneIndex} ($timeLabel)$roleText\n[Dialog Aktor]: $dlg$voPart\n[Prompt Meta AI]: ${scene.visualPrompt}"
+                    } else {
+                        "Scene ${scene.sceneIndex} ($timeLabel)$roleText\n[VO]: ${scene.voiceOverLine}\n[Prompt Meta AI]: ${scene.visualPrompt}"
+                    }
                 }
                 onCopyPromptText("Semua Prompt ($scCount Scene)", allText)
             },
@@ -1310,7 +1567,7 @@ private fun ProductionWorkspaceSection(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Scene ${scene.sceneIndex} · $timeLabel",
+                            text = if (isDrama) "Adegan ${scene.sceneIndex} · $timeLabel" else "Scene ${scene.sceneIndex} · $timeLabel",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                             color = CyanGlow
@@ -1334,12 +1591,32 @@ private fun ProductionWorkspaceSection(
                         }
                     }
 
-                    Text(
-                        text = scene.voiceOverLine,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = CrispWhite
-                    )
+                    if (isDrama) {
+                        val dlg = scene.dialogAktor.ifBlank { scene.voiceOverLine }
+                        Text(
+                            text = "Dialog: \"$dlg\"",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = CrispWhite
+                        )
+                        Text(
+                            text = if (scene.voEnabled && scene.narasiVo.isNotBlank()) {
+                                "VO Aktif: ${scene.narasiVo}"
+                            } else {
+                                "Tanpa VO · Audio Dialog Meta AI 100%"
+                            },
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (scene.voEnabled && scene.narasiVo.isNotBlank()) StudioEmerald else CoolGray
+                        )
+                    } else {
+                        Text(
+                            text = scene.voiceOverLine,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = CrispWhite
+                        )
+                    }
 
                     Text(
                         text = scene.visualPrompt,
@@ -1431,6 +1708,11 @@ private fun ProductionWorkspaceSection(
             )
         }
     }
+
+    SubtitleOverlaySwitchCard(
+        enabled = state.burnSubtitleOverlay,
+        onToggle = onToggleBurnSubtitleOverlay
+    )
 
     Button(
         onClick = onMergeFinal30sVideo,
@@ -1624,9 +1906,58 @@ private fun MetaAiAutoLoginCard(
 }
 
 @Composable
+private fun SubtitleOverlaySwitchCard(
+    enabled: Boolean,
+    onToggle: (Boolean) -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = if (enabled) ElevatedIndigo else StudioInputBg,
+        border = BorderStroke(1.dp, if (enabled) ElectricIndigo else CardBorder)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Tampilkan Subtitle Overlay di Video (Opsional)",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = CrispWhite
+                )
+                Text(
+                    text = if (enabled) {
+                        "Aktif · Subtitle bersih akan dirender ke video final"
+                    } else {
+                        "Mati (Default) · Frame 100% bersih tanpa teks tertutup"
+                    },
+                    fontSize = 11.sp,
+                    color = if (enabled) CyanGlow else CoolGray
+                )
+            }
+            Switch(
+                checked = enabled,
+                onCheckedChange = onToggle,
+                colors = SwitchDefaults.colors(
+                    checkedTrackColor = ElectricIndigo,
+                    checkedThumbColor = CrispWhite,
+                    uncheckedTrackColor = SlateNavy,
+                    uncheckedThumbColor = CoolGray
+                )
+            )
+        }
+    }
+}
+
+@Composable
 private fun VideoCheckWorkspaceSection(
     state: KaryaFlowUiState,
     onRefreshLocalClips: () -> Unit,
+    onToggleBurnSubtitleOverlay: (Boolean) -> Unit,
     onMergeFinal30sVideo: () -> Unit,
     onApproveVideo: () -> Unit,
     onRepeatProduction: () -> Unit
@@ -1758,6 +2089,13 @@ private fun VideoCheckWorkspaceSection(
         videoUriString = activeClip?.localUri.orEmpty(),
         aspectRatio = aspectOption.ratioFloat
     )
+
+    if (sceneClips.size >= scCount) {
+        SubtitleOverlaySwitchCard(
+            enabled = state.burnSubtitleOverlay,
+            onToggle = onToggleBurnSubtitleOverlay
+        )
+    }
 
     if (finalVideoClip == null && sceneClips.size >= scCount) {
         OutlinedButton(

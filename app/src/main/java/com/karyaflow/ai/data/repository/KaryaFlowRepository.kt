@@ -104,7 +104,9 @@ class KaryaFlowRepository(
         )
         val script = scriptResult.getOrElse { return Result.failure(it) }
         val cliffSummary = script.cliffhangerSummary.ifBlank {
-            script.scenes.lastOrNull()?.voiceOverLine.orEmpty()
+            script.scenes.lastOrNull()?.let {
+                it.dialogAktor.ifBlank { it.narasiVo.ifBlank { it.voiceOverLine } }
+            }.orEmpty()
         }
         val finalizedProfile = nextProfile.copy(lastCliffhangerSummary = cliffSummary)
         preferencesStore.dramaSeriesProfile = finalizedProfile
@@ -163,7 +165,8 @@ class KaryaFlowRepository(
         project: ContentProjectEntity,
         idea: VideoIdea,
         trendingTopics: List<TrendingTopic> = emptyList(),
-        revisionNote: String? = null
+        revisionNote: String? = null,
+        previousScriptSummary: String = ""
     ): Result<ContentProjectEntity> {
         val hasModel = !preferencesStore.modelPhotoUri.isNullOrBlank()
         val productCount = preferencesStore.productPhotoUris.size
@@ -184,11 +187,16 @@ class KaryaFlowRepository(
             productPhotoCount = productCount,
             aspectRatio = AspectRatioOption.fromCode(preferencesStore.selectedAspectRatio),
             storyGenre = preferencesStore.selectedGenre,
-            dramaSeriesProfile = preferencesStore.dramaSeriesProfile
+            dramaSeriesProfile = preferencesStore.dramaSeriesProfile,
+            previousScriptSummary = previousScriptSummary
         )
         return scriptResult.map { script ->
             if (goal == ContentGoal.DRAMA_SERIES) {
-                val cliff = script.cliffhangerSummary.ifBlank { script.scenes.lastOrNull()?.voiceOverLine.orEmpty() }
+                val cliff = script.cliffhangerSummary.ifBlank {
+                    script.scenes.lastOrNull()?.let {
+                        it.dialogAktor.ifBlank { it.narasiVo.ifBlank { it.voiceOverLine } }
+                    }.orEmpty()
+                }
                 if (cliff.isNotBlank()) {
                     preferencesStore.dramaSeriesProfile = preferencesStore.dramaSeriesProfile.copy(
                         lastCliffhangerSummary = cliff
@@ -243,14 +251,22 @@ class KaryaFlowRepository(
         )
         return prodResult.map { (scenes, srt) ->
             if (goal == ContentGoal.DRAMA_SERIES) {
-                val cliff = script.cliffhangerSummary.ifBlank { scenes.lastOrNull()?.voiceOverLine.orEmpty() }
+                val cliff = script.cliffhangerSummary.ifBlank {
+                    scenes.lastOrNull()?.let {
+                        it.dialogAktor.ifBlank { it.narasiVo.ifBlank { it.voiceOverLine } }
+                    }.orEmpty()
+                }
                 if (cliff.isNotBlank()) {
                     preferencesStore.dramaSeriesProfile = preferencesStore.dramaSeriesProfile.copy(
                         lastCliffhangerSummary = cliff
                     )
                 }
             }
-            val fullVo = if (scenes.isNotEmpty()) {
+            val fullVo = if (goal == ContentGoal.DRAMA_SERIES) {
+                scenes
+                    .filter { it.voEnabled && it.narasiVo.isNotBlank() }
+                    .joinToString("\n\n") { it.narasiVo.trim() }
+            } else if (scenes.isNotEmpty()) {
                 scenes.joinToString("\n\n") { it.voiceOverLine }
             } else {
                 "${script.hook}\n\n${script.body}\n\n${script.cta}"

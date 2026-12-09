@@ -115,6 +115,8 @@ fun KaryaFlowDashboardScreen(
     onSelectAspectRatio: (String) -> Unit,
     onSelectGenre: (StoryGenre) -> Unit,
     onUpdateDramaSeriesProfile: (String, String, String) -> Unit,
+    onUpdateDramaCastAndLocation: (String, String, String, List<String>, String) -> Unit,
+    onToggleIncludeBackgroundExtras: (Boolean) -> Unit,
     onGenerateDramaEpisode: (Boolean) -> Unit,
     onSelectAudienceTarget: (AudienceTarget) -> Unit,
     onSelectSceneCount: (Int) -> Unit,
@@ -134,6 +136,7 @@ fun KaryaFlowDashboardScreen(
     onSelectWorkflowStep: (WorkflowStep) -> Unit,
     onSelectIdea: (VideoIdea) -> Unit,
     onUpdateScriptScene: (Int, String, String) -> Unit,
+    onUpdateDramaScriptScene: (Int, String, String, Boolean, String) -> Unit,
     onApproveScript: () -> Unit,
     onRegenerateScript: (String) -> Unit,
     onCopyPromptText: (String, String) -> Unit,
@@ -155,6 +158,7 @@ fun KaryaFlowDashboardScreen(
     onOpenManualWebViewFilePicker: (ValueCallback<Array<Uri>>) -> Unit,
     onToggleAutoDriveBackup: (Boolean) -> Unit,
     onPickDriveFolder: () -> Unit,
+    onToggleBurnSubtitleOverlay: (Boolean) -> Unit,
     onMergeFinal30sVideo: () -> Unit,
     onProceedToVideoCheck: () -> Unit,
     onRefreshLocalClips: () -> Unit,
@@ -219,7 +223,8 @@ fun KaryaFlowDashboardScreen(
                 onToggleExpanded = { isStudioConfigExpanded = !isStudioConfigExpanded },
                 onSelectAspectRatio = onSelectAspectRatio,
                 onSelectGenre = onSelectGenre,
-                onUpdateDramaSeriesProfile = onUpdateDramaSeriesProfile,
+                onUpdateDramaCastAndLocation = onUpdateDramaCastAndLocation,
+                onToggleIncludeBackgroundExtras = onToggleIncludeBackgroundExtras,
                 onGenerateDramaEpisode = onGenerateDramaEpisode,
                 onSelectAudienceTarget = onSelectAudienceTarget,
                 onSelectSceneCount = onSelectSceneCount,
@@ -314,6 +319,7 @@ fun KaryaFlowDashboardScreen(
                 onStartCycle = onStartDailyCycle,
                 onSelectIdea = onSelectIdea,
                 onUpdateScriptScene = onUpdateScriptScene,
+                onUpdateDramaScriptScene = onUpdateDramaScriptScene,
                 onApproveScript = onApproveScript,
                 onRegenerateScript = onRegenerateScript,
                 onCopyPromptText = onCopyPromptText,
@@ -330,6 +336,7 @@ fun KaryaFlowDashboardScreen(
                 onOpenManualWebViewFilePicker = onOpenManualWebViewFilePicker,
                 onToggleAutoDriveBackup = onToggleAutoDriveBackup,
                 onPickDriveFolder = onPickDriveFolder,
+                onToggleBurnSubtitleOverlay = onToggleBurnSubtitleOverlay,
                 onMergeFinal30sVideo = onMergeFinal30sVideo,
                 onProceedToVideoCheck = onProceedToVideoCheck,
                 onRefreshLocalClips = onRefreshLocalClips,
@@ -357,7 +364,16 @@ private fun StudioTopAppBar(
     val isDrama = state.contentGoal == ContentGoal.DRAMA_SERIES
     val aspectOption = AspectRatioOption.fromCode(state.selectedAspectRatio)
     val scCount = if (isDrama) 6 else state.selectedSceneCount
-    val statusSummary = "${aspectOption.code} • ${state.selectedGenre.label} • $scCount Scene"
+    val activeNiche = if (state.selectedNichePreset == NichePreset.CUSTOM.label) {
+        state.customNicheText.ifBlank { NichePreset.TECH.label }
+    } else {
+        state.selectedNichePreset
+    }
+    val statusSummary = if (isDrama) {
+        "${aspectOption.code} • ${state.selectedGenre.label} • 6 Adegan"
+    } else {
+        "${aspectOption.code} • $scCount Scene • $activeNiche"
+    }
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -399,11 +415,13 @@ private fun StudioTopAppBar(
                 ) {
                     Text(
                         text = "KARYAFLOW STUDIO",
+                        modifier = Modifier.weight(1f, fill = false),
                         fontSize = 14.sp,
                         fontWeight = FontWeight.ExtraBold,
-                        letterSpacing = 0.6.sp,
+                        letterSpacing = 0.5.sp,
                         color = CrispWhite,
                         maxLines = 1,
+                        softWrap = false,
                         overflow = TextOverflow.Ellipsis
                     )
                     Surface(
@@ -412,11 +430,13 @@ private fun StudioTopAppBar(
                         border = BorderStroke(1.dp, ElectricIndigo.copy(alpha = 0.55f))
                     ) {
                         Text(
-                            text = "v1.0.13",
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
-                            fontSize = 9.sp,
+                            text = "v1.0.15",
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
-                            color = CyanGlow
+                            color = CyanGlow,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }
@@ -591,7 +611,8 @@ private fun StudioSetupCard(
     onToggleExpanded: () -> Unit,
     onSelectAspectRatio: (String) -> Unit,
     onSelectGenre: (StoryGenre) -> Unit,
-    onUpdateDramaSeriesProfile: (String, String, String) -> Unit,
+    onUpdateDramaCastAndLocation: (String, String, String, List<String>, String) -> Unit,
+    onToggleIncludeBackgroundExtras: (Boolean) -> Unit,
     onGenerateDramaEpisode: (Boolean) -> Unit,
     onSelectAudienceTarget: (AudienceTarget) -> Unit,
     onSelectSceneCount: (Int) -> Unit,
@@ -842,62 +863,58 @@ private fun StudioSetupCard(
                         }
                     }
 
-                    // 4. Genre Film / Drama
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SectionMiniLabel("GENRE FILM & GAYA MUSIK")
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            StoryGenre.entries.forEach { genre ->
-                                val isSelected = state.selectedGenre == genre
-                                Surface(
-                                    modifier = Modifier
-                                        .defaultMinSize(minHeight = 44.dp)
-                                        .clickable { onSelectGenre(genre) },
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = if (isSelected) ElevatedIndigo else StudioInputBg,
-                                    border = BorderStroke(
-                                        width = if (isSelected) 1.5.dp else 1.dp,
-                                        color = if (isSelected) ElectricIndigo else CardBorder
-                                    )
-                                ) {
-                                    Box(
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = genre.label,
-                                            fontSize = 12.sp,
-                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
-                                            color = if (isSelected) CrispWhite else CoolGray,
-                                            maxLines = 1
+                    // 4. Genre Film / Drama (HANYA untuk mode Drama Series)
+                    AnimatedVisibility(visible = isDramaMode) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SectionMiniLabel("GENRE FILM & GAYA MUSIK DRAMA")
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                StoryGenre.entries.forEach { genre ->
+                                    val isSelected = state.selectedGenre == genre
+                                    Surface(
+                                        modifier = Modifier
+                                            .defaultMinSize(minHeight = 44.dp)
+                                            .clickable { onSelectGenre(genre) },
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = if (isSelected) ElevatedIndigo else StudioInputBg,
+                                        border = BorderStroke(
+                                            width = if (isSelected) 1.5.dp else 1.dp,
+                                            color = if (isSelected) ElectricIndigo else CardBorder
                                         )
+                                    ) {
+                                        Box(
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = genre.label,
+                                                fontSize = 12.sp,
+                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
+                                                color = if (isSelected) CrispWhite else CoolGray,
+                                                maxLines = 1
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
                     }
 
-                    // 5. Jumlah Scene & Durasi
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SectionMiniLabel(
-                            if (isDramaMode) {
-                                "DURASI SERIAL (TERKUNCI 60 DETIK)"
-                            } else {
-                                "DURASI & JUMLAH SCENE (${state.selectedSceneCount * 5} DETIK)"
-                            }
-                        )
-                        if (isDramaMode) {
+                    // 5. Durasi Serial Drama (Terkunci 60 Detik) vs Durasi & Jumlah Scene Reguler
+                    AnimatedVisibility(visible = isDramaMode) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SectionMiniLabel("DURASI SERIAL (TERKUNCI 60 DETIK)")
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = ElevatedIndigo,
                                 border = BorderStroke(1.dp, ElectricIndigo.copy(alpha = 0.6f))
                             ) {
                                 Text(
-                                    text = "6 Adegan × 10 Detik = 60 Detik · Alur Hook → Klimaks → Cliffhanger",
+                                    text = "6 Adegan × 10 Detik = 60 Detik · Dialog Aktor + VO Kondisional + Cliffhanger",
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(horizontal = 12.dp, vertical = 11.dp),
@@ -906,7 +923,12 @@ private fun StudioSetupCard(
                                     color = CrispWhite
                                 )
                             }
-                        } else {
+                        }
+                    }
+
+                    AnimatedVisibility(visible = !isDramaMode) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SectionMiniLabel("DURASI & JUMLAH SCENE (${state.selectedSceneCount * 5} DETIK)")
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -983,9 +1005,12 @@ private fun StudioSetupCard(
                         }
                     }
 
-                    // 7. Character Bible (Drama Series)
-                    if (isDramaMode) {
+                    // 7. Multi-Cast Character Bible, Latar Lokasi & Background Extras (HANYA Drama Series)
+                    AnimatedVisibility(visible = isDramaMode) {
                         val profile = state.dramaSeriesProfile
+                        val editableCast = List(maxOf(3, profile.castMembers.size.coerceAtMost(5))) { idx ->
+                            profile.castMembers.getOrElse(idx) { "" }
+                        }
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(16.dp),
@@ -1004,7 +1029,7 @@ private fun StudioSetupCard(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        text = "Character Bible & Lokasi Tetap",
+                                        text = "Multi-Cast Character Bible & Latar Lokasi",
                                         modifier = Modifier.weight(1f),
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.Bold,
@@ -1026,10 +1051,18 @@ private fun StudioSetupCard(
 
                                 OutlinedTextField(
                                     value = profile.seriesTitle,
-                                    onValueChange = { onUpdateDramaSeriesProfile(it, profile.synopsis, profile.characterBible) },
+                                    onValueChange = {
+                                        onUpdateDramaCastAndLocation(
+                                            it,
+                                            profile.synopsis,
+                                            profile.mainLocation,
+                                            profile.castMembers,
+                                            profile.characterBible
+                                        )
+                                    },
                                     modifier = Modifier.fillMaxWidth(),
                                     label = { Text("Judul Serial", fontSize = 12.sp) },
-                                    placeholder = { Text("Kosongkan untuk judul otomatis AI", fontSize = 12.sp) },
+                                    placeholder = { Text("Kosongkan agar Gemini merancang judul otomatis", fontSize = 12.sp) },
                                     singleLine = true,
                                     colors = studioTextFieldColors(),
                                     shape = RoundedCornerShape(12.dp)
@@ -1037,7 +1070,15 @@ private fun StudioSetupCard(
 
                                 OutlinedTextField(
                                     value = profile.synopsis,
-                                    onValueChange = { onUpdateDramaSeriesProfile(profile.seriesTitle, it, profile.characterBible) },
+                                    onValueChange = {
+                                        onUpdateDramaCastAndLocation(
+                                            profile.seriesTitle,
+                                            it,
+                                            profile.mainLocation,
+                                            profile.castMembers,
+                                            profile.characterBible
+                                        )
+                                    },
                                     modifier = Modifier.fillMaxWidth(),
                                     label = { Text("Sinopsis Episode Ini", fontSize = 12.sp) },
                                     placeholder = { Text("Ringkasan konflik utama episode...", fontSize = 12.sp) },
@@ -1047,15 +1088,85 @@ private fun StudioSetupCard(
                                 )
 
                                 OutlinedTextField(
-                                    value = profile.characterBible,
-                                    onValueChange = { onUpdateDramaSeriesProfile(profile.seriesTitle, profile.synopsis, it) },
+                                    value = profile.mainLocation,
+                                    onValueChange = {
+                                        onUpdateDramaCastAndLocation(
+                                            profile.seriesTitle,
+                                            profile.synopsis,
+                                            it,
+                                            profile.castMembers,
+                                            profile.characterBible
+                                        )
+                                    },
                                     modifier = Modifier.fillMaxWidth(),
-                                    label = { Text("Character Bible (Inggris · Tokoh, Baju & Lokasi)", fontSize = 11.sp) },
-                                    placeholder = { Text("Otomatis diisi AI saat membuat Episode 1", fontSize = 11.sp) },
-                                    minLines = 2,
+                                    label = { Text("Latar Lokasi Utama (Inggris · Tetap Ep 1–dst)", fontSize = 11.sp) },
+                                    placeholder = { Text("Otomatis diisi AI (atau isi set lokasi utama)", fontSize = 11.sp) },
+                                    singleLine = true,
                                     colors = studioTextFieldColors(),
                                     shape = RoundedCornerShape(12.dp)
                                 )
+
+                                SectionMiniLabel("PEMERAN TETAP (${profile.castMembers.size.coerceAtLeast(3)}–5 TOKOH)")
+
+                                editableCast.forEachIndexed { idx, castValue ->
+                                    val roleHint = when (idx) {
+                                        0 -> "Tokoh Utama 1 (Nama, usia, rambut, pakaian)"
+                                        1 -> "Tokoh Utama 2 (Nama, usia, rambut, pakaian)"
+                                        2 -> "Tokoh Pendukung / Antagonis (Nama, pakaian)"
+                                        else -> "Tokoh Tambahan ${idx + 1} (Opsional)"
+                                    }
+                                    OutlinedTextField(
+                                        value = castValue,
+                                        onValueChange = { nextVal ->
+                                            val updatedList = editableCast.toMutableList().apply {
+                                                set(idx, nextVal)
+                                            }
+                                            onUpdateDramaCastAndLocation(
+                                                profile.seriesTitle,
+                                                profile.synopsis,
+                                                profile.mainLocation,
+                                                updatedList,
+                                                profile.characterBible
+                                            )
+                                        },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        label = { Text(roleHint, fontSize = 11.sp) },
+                                        placeholder = { Text("Otomatis diisi AI saat Buat Episode 1", fontSize = 11.sp) },
+                                        singleLine = true,
+                                        colors = studioTextFieldColors(),
+                                        shape = RoundedCornerShape(10.dp)
+                                    )
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Sertakan Aktor Figuran Realistis",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = CrispWhite
+                                        )
+                                        Text(
+                                            text = "Background extras alami di latar blur tanpa mencuri fokus",
+                                            fontSize = 10.sp,
+                                            color = CoolGray
+                                        )
+                                    }
+                                    Switch(
+                                        checked = profile.includeBackgroundExtras,
+                                        onCheckedChange = onToggleIncludeBackgroundExtras,
+                                        colors = SwitchDefaults.colors(
+                                            checkedTrackColor = ElectricIndigo,
+                                            checkedThumbColor = CrispWhite,
+                                            uncheckedTrackColor = SlateNavy,
+                                            uncheckedThumbColor = CoolGray
+                                        )
+                                    )
+                                }
 
                                 if (profile.lastCliffhangerSummary.isNotBlank()) {
                                     Surface(
@@ -1074,14 +1185,14 @@ private fun StudioSetupCard(
                                     }
                                 }
 
-                                Row(
+                                Column(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     Button(
                                         onClick = { onGenerateDramaEpisode(false) },
                                         modifier = Modifier
-                                            .weight(1f)
+                                            .fillMaxWidth()
                                             .defaultMinSize(minHeight = 46.dp),
                                         enabled = !state.isLoading,
                                         shape = RoundedCornerShape(12.dp),
@@ -1091,25 +1202,29 @@ private fun StudioSetupCard(
                                         )
                                     ) {
                                         Text(
-                                            text = "Buat Episode 1",
+                                            text = "Buat Otomatis Judul & Episode 1",
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.Bold,
                                             maxLines = 1
                                         )
                                     }
 
-                                    if (profile.seriesTitle.isNotBlank() || profile.characterBible.isNotBlank()) {
+                                    if (profile.seriesTitle.isNotBlank() ||
+                                        profile.characterBible.isNotBlank() ||
+                                        profile.mainLocation.isNotBlank() ||
+                                        profile.castMembers.isNotEmpty()
+                                    ) {
                                         OutlinedButton(
                                             onClick = { onGenerateDramaEpisode(true) },
                                             modifier = Modifier
-                                                .weight(1f)
+                                                .fillMaxWidth()
                                                 .defaultMinSize(minHeight = 46.dp),
                                             enabled = !state.isLoading,
                                             shape = RoundedCornerShape(12.dp),
                                             border = BorderStroke(1.dp, CyanGlow)
                                         ) {
                                             Text(
-                                                text = "Lanjut Ep ${profile.episodeNumber + 1}",
+                                                text = "Lanjut Otomatis Episode ${profile.episodeNumber + 1}",
                                                 fontSize = 12.sp,
                                                 fontWeight = FontWeight.Bold,
                                                 color = CyanGlow,
@@ -1122,8 +1237,8 @@ private fun StudioSetupCard(
                         }
                     }
 
-                    // 8. Brief Produk (Affiliate)
-                    if (state.contentGoal == ContentGoal.SALES_AFFILIATE) {
+                    // 8. Brief Produk (HANYA Konten Jualan / Affiliate)
+                    AnimatedVisibility(visible = state.contentGoal == ContentGoal.SALES_AFFILIATE) {
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(16.dp),
@@ -1183,55 +1298,57 @@ private fun StudioSetupCard(
                         onClearAllProductPhotos = onClearAllProductPhotos
                     )
 
-                    // 10. Niche & Otomatisasi
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SectionMiniLabel("NICHE & TOPIK")
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            NichePreset.entries.forEach { preset ->
-                                val selected = state.selectedNichePreset == preset.label
-                                FilterChip(
-                                    selected = selected,
-                                    onClick = { onSelectNichePreset(preset) },
-                                    modifier = Modifier.defaultMinSize(minHeight = 44.dp),
-                                    label = {
-                                        Text(
-                                            text = preset.label,
-                                            fontSize = 12.sp,
-                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                                        )
-                                    },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = ElevatedIndigo,
-                                        selectedLabelColor = CrispWhite,
-                                        containerColor = StudioInputBg,
-                                        labelColor = CoolGray
-                                    ),
-                                    border = FilterChipDefaults.filterChipBorder(
-                                        enabled = true,
+                    // 10. Topik / Niche Konten (HANYA untuk Konten Biasa & Konten Jualan)
+                    AnimatedVisibility(visible = !isDramaMode) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SectionMiniLabel("NICHE & TOPIK KONTEN")
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                NichePreset.entries.forEach { preset ->
+                                    val selected = state.selectedNichePreset == preset.label
+                                    FilterChip(
                                         selected = selected,
-                                        borderColor = CardBorder,
-                                        selectedBorderColor = ElectricIndigo
+                                        onClick = { onSelectNichePreset(preset) },
+                                        modifier = Modifier.defaultMinSize(minHeight = 44.dp),
+                                        label = {
+                                            Text(
+                                                text = preset.label,
+                                                fontSize = 12.sp,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                            )
+                                        },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = ElevatedIndigo,
+                                            selectedLabelColor = CrispWhite,
+                                            containerColor = StudioInputBg,
+                                            labelColor = CoolGray
+                                        ),
+                                        border = FilterChipDefaults.filterChipBorder(
+                                            enabled = true,
+                                            selected = selected,
+                                            borderColor = CardBorder,
+                                            selectedBorderColor = ElectricIndigo
+                                        )
                                     )
+                                }
+                            }
+
+                            if (state.selectedNichePreset == NichePreset.CUSTOM.label) {
+                                OutlinedTextField(
+                                    value = state.customNicheText,
+                                    onValueChange = onUpdateCustomNiche,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    label = { Text("Custom Niche", fontSize = 12.sp) },
+                                    placeholder = { Text("Misal: Review Kopi Lokal & Cafe", fontSize = 12.sp) },
+                                    singleLine = true,
+                                    colors = studioTextFieldColors(),
+                                    shape = RoundedCornerShape(12.dp)
                                 )
                             }
-                        }
-
-                        if (state.selectedNichePreset == NichePreset.CUSTOM.label) {
-                            OutlinedTextField(
-                                value = state.customNicheText,
-                                onValueChange = onUpdateCustomNiche,
-                                modifier = Modifier.fillMaxWidth(),
-                                label = { Text("Custom Niche", fontSize = 12.sp) },
-                                placeholder = { Text("Misal: Review Kopi Lokal & Cafe", fontSize = 12.sp) },
-                                singleLine = true,
-                                colors = studioTextFieldColors(),
-                                shape = RoundedCornerShape(12.dp)
-                            )
                         }
                     }
 

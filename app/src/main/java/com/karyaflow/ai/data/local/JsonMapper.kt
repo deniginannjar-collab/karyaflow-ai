@@ -88,6 +88,9 @@ object JsonMapper {
     fun scenesToJson(scenes: List<ScenePrompt>): String {
         val arr = JSONArray()
         scenes.forEach { scene ->
+            val castArr = JSONArray().apply {
+                scene.castInScene.filter { it.isNotBlank() }.forEach { put(it) }
+            }
             arr.put(
                 JSONObject().apply {
                     put("sceneIndex", scene.sceneIndex)
@@ -97,6 +100,11 @@ object JsonMapper {
                     put("roleLabel", scene.roleLabel)
                     put("referenceType", scene.referenceType)
                     put("timeWindow", scene.timeWindow)
+                    put("dialogAktor", scene.dialogAktor)
+                    put("narasiVo", scene.narasiVo)
+                    put("voEnabled", scene.voEnabled)
+                    put("castInScene", castArr)
+                    put("backgroundExtras", scene.backgroundExtras)
                 }
             )
         }
@@ -113,6 +121,23 @@ object JsonMapper {
                     val sceneNum = obj.optInt("sceneIndex", i + 1)
                     val dur = obj.optInt("durationSec", 5).coerceAtLeast(5)
                     val defaultWindow = defaultTimeWindow(sceneNum, dur)
+                    val castArr = obj.optJSONArray("castInScene")
+                    val castList = if (castArr != null) {
+                        buildList {
+                            for (c in 0 until castArr.length()) {
+                                val name = castArr.optString(c).trim()
+                                if (name.isNotBlank()) add(name)
+                            }
+                        }
+                    } else {
+                        emptyList()
+                    }
+                    val narasi = obj.optString("narasiVo", "")
+                    val hasVoFlag = if (obj.has("voEnabled")) {
+                        obj.optBoolean("voEnabled", false)
+                    } else {
+                        narasi.isNotBlank()
+                    }
                     add(
                         ScenePrompt(
                             sceneIndex = sceneNum,
@@ -121,7 +146,12 @@ object JsonMapper {
                             durationSec = dur,
                             roleLabel = obj.optString("roleLabel", ""),
                             referenceType = obj.optString("referenceType", ""),
-                            timeWindow = obj.optString("timeWindow", "").ifBlank { defaultWindow }
+                            timeWindow = obj.optString("timeWindow", "").ifBlank { defaultWindow },
+                            dialogAktor = obj.optString("dialogAktor", ""),
+                            narasiVo = narasi,
+                            voEnabled = hasVoFlag,
+                            castInScene = castList,
+                            backgroundExtras = obj.optString("backgroundExtras", "")
                         )
                     )
                 }

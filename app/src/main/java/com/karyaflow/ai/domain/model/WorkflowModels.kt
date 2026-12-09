@@ -162,7 +162,10 @@ data class DramaSeriesProfile(
     val episodeNumber: Int = 1,
     val synopsis: String = "",
     val characterBible: String = "",
-    val lastCliffhangerSummary: String = ""
+    val lastCliffhangerSummary: String = "",
+    val mainLocation: String = "",
+    val castMembers: List<String> = emptyList(),
+    val includeBackgroundExtras: Boolean = true
 )
 
 data class TrendingTopic(
@@ -198,7 +201,12 @@ data class ScenePrompt(
     val durationSec: Int = 5,
     val roleLabel: String = "",
     val referenceType: String = "",
-    val timeWindow: String = ""
+    val timeWindow: String = "",
+    val dialogAktor: String = "",
+    val narasiVo: String = "",
+    val voEnabled: Boolean = false,
+    val castInScene: List<String> = emptyList(),
+    val backgroundExtras: String = ""
 )
 
 data class DownloadedClip(
