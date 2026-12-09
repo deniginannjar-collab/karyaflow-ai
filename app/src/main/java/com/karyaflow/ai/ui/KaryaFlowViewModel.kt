@@ -443,7 +443,7 @@ class KaryaFlowViewModel(
                         }
                     },
                     onFailure = { err ->
-                        val msg = err.message ?: "Gagal membuat naskah Drama Series."
+                        val msg = formatUserErrorMessage(err.message, "Gagal membuat naskah Drama Series.")
                         val isKeyMissing = msg.contains("GEMINI_API_KEY", ignoreCase = true)
                         localControlState.update {
                             it.copy(
@@ -457,7 +457,7 @@ class KaryaFlowViewModel(
                 )
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
-                val msg = e.message ?: "Gagal membuat naskah Drama Series."
+                val msg = formatUserErrorMessage(e.message, "Gagal membuat naskah Drama Series.")
                 localControlState.update {
                     it.copy(
                         isLoading = false,
@@ -558,6 +558,11 @@ class KaryaFlowViewModel(
     }
 
     fun selectContentGoal(goal: ContentGoal) {
+        val previousGoal = localControlState.value.contentGoal
+        if (previousGoal != goal) {
+            activeProductionJob?.cancel()
+            activeProductionJob = null
+        }
         prefs.contentGoal = goal
         if (goal == ContentGoal.DRAMA_SERIES) {
             val defaultGenre = if (!prefs.hasStoredGenre() || localControlState.value.selectedGenre.label.isBlank()) {
@@ -578,6 +583,10 @@ class KaryaFlowViewModel(
                     sceneDurationSeconds = 10,
                     isGlobalVoEnabled = false,
                     selectedGenre = defaultGenre,
+                    isLoading = false,
+                    loadingMessage = "",
+                    errorMessage = null,
+                    trendsError = null,
                     statusBanner = "Mode Drama Series aktif: 6 Adegan × 10 Detik (60s), dialog langsung aktif & VO global dimatikan."
                 )
             }
@@ -593,6 +602,10 @@ class KaryaFlowViewModel(
                     selectedSceneCount = safeCount,
                     sceneDurationSeconds = 5,
                     isGlobalVoEnabled = true,
+                    isLoading = false,
+                    loadingMessage = "",
+                    errorMessage = null,
+                    trendsError = null,
                     statusBanner = "${goal.label} aktif: ${safeCount} Scene × 5s (${safeCount * 5}s) & Voice-Over Gemini aktif."
                 )
             }
@@ -725,6 +738,23 @@ class KaryaFlowViewModel(
         localControlState.update { it.copy(errorMessage = null, statusBanner = null) }
     }
 
+    private fun formatUserErrorMessage(raw: String?, fallback: String): String {
+        val text = raw?.trim().orEmpty()
+        if (text.isBlank()) return fallback
+        if (text.contains("429") ||
+            text.contains("RESOURCE_EXHAUSTED", ignoreCase = true) ||
+            text.contains("quota", ignoreCase = true) ||
+            text.contains("rate limit", ignoreCase = true)
+        ) {
+            return if (text.contains("Kuota Gemini API", ignoreCase = true)) {
+                text
+            } else {
+                "Kuota Gemini API penuh (Error 429: terlalu banyak permintaan). Tunggu 30–60 detik lalu coba lagi, atau aktifkan Mode Demo."
+            }
+        }
+        return text
+    }
+
     fun startDailyCycle() {
         if (!localControlState.value.isDemoMode && !repository.hasGeminiApiKey) {
             localControlState.update {
@@ -739,6 +769,7 @@ class KaryaFlowViewModel(
         }
         val niche = prefs.getEffectiveNiche()
         val audience = localControlState.value.audienceTarget
+        val isAutoMode = localControlState.value.autoSelectBestIdea
         activeProductionJob?.cancel()
         activeProductionJob = viewModelScope.launch {
             val thisJob = currentCoroutineContext()[Job]
@@ -749,9 +780,21 @@ class KaryaFlowViewModel(
                     it.copy(
                         lastFrameUri = null,
                         isLoading = true,
-                        loadingMessage = "Meriset Google Trends ${audience.geo} & mencari 5 ide viral ($niche)...",
+                        loadingMessage = "Tahap 1/3 (Konsep): Menyiapkan parameter niche \"$niche\"...",
                         errorMessage = null,
                         manualStepOverride = null
+                    )
+                }
+
+                // Jeda berurutan 3 detik: Konsep -> Tren (anti-limit 429)
+                if (!localControlState.value.isDemoMode) {
+                    delay(3_000L)
+                }
+                if (!isActive) return@launch
+
+                localControlState.update {
+                    it.copy(
+                        loadingMessage = "Tahap 2/3 (Tren): Mengambil Google Trends ${audience.geo} & meriset 5 konsep ($niche)..."
                     )
                 }
 
@@ -769,14 +812,25 @@ class KaryaFlowViewModel(
                 result.fold(
                     onSuccess = { project ->
                         val ideas = JsonMapper.jsonToIdeas(project.ideasJson)
-                        if (localControlState.value.autoSelectBestIdea && ideas.isNotEmpty()) {
+                        if (isAutoMode && ideas.isNotEmpty()) {
                             val bestIdea = ideas.first()
                             localControlState.update {
                                 it.copy(
                                     isLoading = true,
-                                    loadingMessage = "Auto-Pilih Ide: memilih Ide #1 & menyusun naskah ${localControlState.value.selectedSceneCount} Scene...",
+                                    loadingMessage = "Tren & 5 konsep siap! Jeda 3 detik sebelum menyusun naskah...",
                                     manualStepOverride = WorkflowStep.PILIH_IDE,
-                                    statusBanner = "5 ide video berbasis tren siap. Menyusun naskah Ide #1 otomatis..."
+                                    statusBanner = "5 ide video berbasis tren siap. Menunggu jeda 3 detik (anti-limit) sebelum menyusun naskah..."
+                                )
+                            }
+                            if (!localControlState.value.isDemoMode) {
+                                delay(3_000L)
+                            }
+                            if (!isActive) return@launch
+
+                            localControlState.update {
+                                it.copy(
+                                    isLoading = true,
+                                    loadingMessage = "Tahap 3/3 (Naskah): Menyusun naskah ${localControlState.value.selectedSceneCount} Scene dengan gemini-2.5-flash..."
                                 )
                             }
                             val scriptResult = repository.selectIdeaAndDraftScript(
@@ -796,7 +850,10 @@ class KaryaFlowViewModel(
                                     }
                                 },
                                 onFailure = { err ->
-                                    val msg = err.message ?: "Gagal menulis naskah otomatis."
+                                    val msg = formatUserErrorMessage(
+                                        err.message,
+                                        "Gagal menulis naskah otomatis. Silakan coba lagi beberapa saat."
+                                    )
                                     val isKeyMissing = msg.contains("GEMINI_API_KEY", ignoreCase = true)
                                     localControlState.update {
                                         it.copy(
@@ -820,7 +877,10 @@ class KaryaFlowViewModel(
                         }
                     },
                     onFailure = { err ->
-                        val msg = err.message ?: "Gagal membuat ide. Aktifkan Mode Demo untuk uji instan."
+                        val msg = formatUserErrorMessage(
+                            err.message,
+                            "Gagal meriset ide konten. Aktifkan Mode Demo untuk uji instan."
+                        )
                         val isKeyMissing = msg.contains("GEMINI_API_KEY", ignoreCase = true)
                         localControlState.update {
                             it.copy(
@@ -837,7 +897,7 @@ class KaryaFlowViewModel(
                 localControlState.update {
                     it.copy(
                         isLoading = false,
-                        errorMessage = e.message ?: "Gagal membuat ide konten."
+                        errorMessage = formatUserErrorMessage(e.message, "Gagal membuat ide konten.")
                     )
                 }
             } finally {
@@ -870,8 +930,18 @@ class KaryaFlowViewModel(
                 localControlState.update {
                     it.copy(
                         isLoading = true,
-                        loadingMessage = "Menulis naskah ${scCount * 5} detik ($scCount Scene × 5 detik) lalu diperiksa AI...",
+                        loadingMessage = "Menyiapkan antrean Naskah (jeda 3 detik anti-limit 429)...",
                         errorMessage = null
+                    )
+                }
+                if (!localControlState.value.isDemoMode) {
+                    delay(3_000L)
+                }
+                if (!isActive) return@launch
+                localControlState.update {
+                    it.copy(
+                        isLoading = true,
+                        loadingMessage = "Menulis naskah ${scCount * 5} detik ($scCount Scene × 5 detik) dengan gemini-2.5-flash..."
                     )
                 }
                 val result = repository.selectIdeaAndDraftScript(
@@ -891,7 +961,7 @@ class KaryaFlowViewModel(
                         }
                     },
                     onFailure = { err ->
-                        val msg = err.message ?: "Gagal menulis naskah."
+                        val msg = formatUserErrorMessage(err.message, "Gagal menulis naskah.")
                         val isKeyMissing = msg.contains("GEMINI_API_KEY", ignoreCase = true)
                         localControlState.update {
                             it.copy(
@@ -908,7 +978,7 @@ class KaryaFlowViewModel(
                 localControlState.update {
                     it.copy(
                         isLoading = false,
-                        errorMessage = e.message ?: "Gagal menulis naskah."
+                        errorMessage = formatUserErrorMessage(e.message, "Gagal menulis naskah.")
                     )
                 }
             } finally {
@@ -1003,7 +1073,10 @@ class KaryaFlowViewModel(
                     Result.success(Unit)
                 },
                 onFailure = { err ->
-                    val msg = err.message ?: "Gagal menghubungi Gemini API saat merevisi naskah."
+                    val msg = formatUserErrorMessage(
+                        err.message,
+                        "Gagal menghubungi Gemini API saat merevisi naskah."
+                    )
                     val isKeyMissing = msg.contains("GEMINI_API_KEY", ignoreCase = true)
                     localControlState.update {
                         it.copy(
@@ -1019,7 +1092,10 @@ class KaryaFlowViewModel(
             )
         } catch (e: Exception) {
             if (e is CancellationException) throw e
-            val msg = e.message ?: "Gagal menghubungi Gemini API saat merevisi naskah."
+            val msg = formatUserErrorMessage(
+                e.message,
+                "Gagal menghubungi Gemini API saat merevisi naskah."
+            )
             localControlState.update {
                 it.copy(
                     isLoading = false,
@@ -1082,7 +1158,7 @@ class KaryaFlowViewModel(
 
         val updatedScenes = currentScript.scenes.map { sc ->
             if (sc.sceneIndex == sceneIndex) {
-                val nextVp = if (dialogAktor != sc.dialogAktor) {
+                val nextVp = if (dialogAktor != sc.dialogAktor || voEnabled != sc.voEnabled) {
                     repository.geminiService.buildDramaCinematicVisualPrompt(
                         rawActionPrompt = visualPrompt,
                         dramaProfile = dramaProfile,
@@ -1092,7 +1168,8 @@ class KaryaFlowViewModel(
                         sceneIndex = sceneIndex,
                         audienceTarget = audience,
                         aspectRatio = aspectOption,
-                        storyGenre = genre
+                        storyGenre = genre,
+                        voEnabled = voEnabled
                     )
                 } else {
                     visualPrompt
@@ -1140,7 +1217,7 @@ class KaryaFlowViewModel(
         val script = uiState.value.script ?: return
         val isDrama = localControlState.value.contentGoal == ContentGoal.DRAMA_SERIES
         val scCount = if (isDrama) 6 else (script.scenes.size.takeIf { it > 0 } ?: localControlState.value.selectedSceneCount)
-        val perSceneSec = script.scenes.firstOrNull()?.durationSec?.coerceAtLeast(5) ?: if (isDrama) 10 else 5
+        val perSceneSec = if (isDrama) 10 else (script.scenes.firstOrNull()?.durationSec?.coerceAtLeast(5) ?: 5)
         val totalDurationSec = scCount * perSceneSec
         val aspectCode = localControlState.value.selectedAspectRatio
         activeProductionJob?.cancel()
@@ -1303,37 +1380,49 @@ class KaryaFlowViewModel(
     fun handleMetaAiVideoReady(
         sceneIndex: Int,
         videoUrl: String,
-        onFinished: (() -> Unit)? = null
+        onFinished: ((Boolean, String?) -> Unit)? = null
     ) {
         val projectId = uiState.value.currentProject?.id ?: 0L
         val driveUri = if (prefs.autoDriveBackup) prefs.driveFolderUri else null
 
         val onClipSaved: (DownloadedClip) -> Unit = { downloadedClip ->
             viewModelScope.launch {
-                if (projectId > 0L) {
-                    repository.addDownloadedClip(projectId, downloadedClip)
-                }
-                refreshLocalVideos()
-
-                var frameUriStr: String? = null
-                val maxScenes = uiState.value.scenes.size.takeIf { it > 0 } ?: localControlState.value.selectedSceneCount
-                if (sceneIndex in 1 until maxScenes) {
-                    val clipUri = runCatching { Uri.parse(downloadedClip.localUri) }.getOrNull()
-                    val frameFile = videoManager.extractLastFrame(sceneIndex, clipUri)
-                    if (frameFile != null) {
-                        frameUriStr = videoManager.getLastFrameUri()?.toString()
+                try {
+                    if (projectId > 0L) {
+                        repository.addDownloadedClip(projectId, downloadedClip)
                     }
-                }
+                    refreshLocalVideos()
 
-                localControlState.update {
-                    it.copy(
-                        lastFrameUri = frameUriStr ?: it.lastFrameUri,
-                        statusBanner = "Scene ${downloadedClip.sceneIndex} tersimpan: Movies/KARYAFLOW_AI/${downloadedClip.fileName}" +
-                            if (downloadedClip.driveBackedUp) " + Backup Google Drive" else ""
-                    )
-                }
+                    var frameUriStr: String? = null
+                    val maxScenes = uiState.value.scenes.size.takeIf { it > 0 } ?: localControlState.value.selectedSceneCount
+                    if (sceneIndex in 1 until maxScenes) {
+                        val clipUri = runCatching { Uri.parse(downloadedClip.localUri) }.getOrNull()
+                        val frameFile = videoManager.extractLastFrame(sceneIndex, clipUri)
+                        if (frameFile != null) {
+                            frameUriStr = videoManager.getLastFrameUri()?.toString()
+                        }
+                    }
 
-                onFinished?.invoke()
+                    localControlState.update {
+                        it.copy(
+                            lastFrameUri = frameUriStr ?: it.lastFrameUri,
+                            statusBanner = "Scene ${downloadedClip.sceneIndex} tersimpan: Movies/KARYAFLOW_AI/${downloadedClip.fileName}" +
+                                if (downloadedClip.driveBackedUp) " + Backup Google Drive" else ""
+                        )
+                    }
+
+                    onFinished?.invoke(true, null)
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    val errMsg = e.message ?: "Gagal menyimpan klip Scene $sceneIndex ke proyek."
+                    localControlState.update {
+                        it.copy(
+                            errorMessage = errMsg,
+                            autoPromptRunning = false
+                        )
+                    }
+                    onFinished?.invoke(false, errMsg)
+                }
             }
         }
 
@@ -1346,18 +1435,20 @@ class KaryaFlowViewModel(
                     onComplete = onClipSaved
                 )
                 saveRes.onFailure { err ->
+                    val errMsg = err.message ?: "Gagal menyimpan blob video Meta AI."
                     localControlState.update {
-                        it.copy(errorMessage = err.message ?: "Gagal menyimpan blob video Meta AI.")
+                        it.copy(
+                            errorMessage = errMsg,
+                            autoPromptRunning = false
+                        )
                     }
-                    onFinished?.invoke()
+                    onFinished?.invoke(false, errMsg)
                 }
             }
             return
         }
 
-        val sceneDurationSec = uiState.value.scenes.firstOrNull { it.sceneIndex == sceneIndex }?.durationSec?.coerceAtLeast(5)
-            ?: uiState.value.scenes.firstOrNull()?.durationSec?.coerceAtLeast(5)
-            ?: if (localControlState.value.contentGoal == ContentGoal.DRAMA_SERIES) 10 else 5
+        val sceneDurationSec = if (localControlState.value.contentGoal == ContentGoal.DRAMA_SERIES) 10 else 5
         val enqueueResult = videoManager.enqueueMetaAiDownload(
             projectId = projectId,
             sceneIndex = sceneIndex,
@@ -1365,14 +1456,27 @@ class KaryaFlowViewModel(
             driveTreeUri = driveUri,
             aspectRatioCode = localControlState.value.selectedAspectRatio,
             sceneDurationSec = sceneDurationSec,
-            onComplete = onClipSaved
+            onComplete = onClipSaved,
+            onFailure = { errMsg ->
+                localControlState.update {
+                    it.copy(
+                        errorMessage = errMsg,
+                        autoPromptRunning = false
+                    )
+                }
+                onFinished?.invoke(false, errMsg)
+            }
         )
 
         enqueueResult.onFailure { err ->
+            val errMsg = err.message ?: "Gagal mengunduh klip Meta AI."
             localControlState.update {
-                it.copy(errorMessage = err.message ?: "Gagal mengunduh klip Meta AI.")
+                it.copy(
+                    errorMessage = errMsg,
+                    autoPromptRunning = false
+                )
             }
-            onFinished?.invoke()
+            onFinished?.invoke(false, errMsg)
         }
     }
 
@@ -1407,7 +1511,7 @@ class KaryaFlowViewModel(
         val project = uiState.value.currentProject ?: return
         val isDrama = localControlState.value.contentGoal == ContentGoal.DRAMA_SERIES
         val targetSceneCount = if (isDrama) 6 else (uiState.value.scenes.size.takeIf { it > 0 } ?: localControlState.value.selectedSceneCount)
-        val perSceneSec = uiState.value.scenes.firstOrNull()?.durationSec?.coerceAtLeast(5) ?: if (isDrama) 10 else 5
+        val perSceneSec = if (isDrama) 10 else 5
         val totalDurationSec = targetSceneCount * perSceneSec
         val aspectCode = localControlState.value.selectedAspectRatio
         val storyGenre = localControlState.value.selectedGenre

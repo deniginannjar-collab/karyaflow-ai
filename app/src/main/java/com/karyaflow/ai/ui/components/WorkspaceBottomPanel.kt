@@ -83,6 +83,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.documentfile.provider.DocumentFile
+import com.karyaflow.ai.data.remote.GeminiService
 import com.karyaflow.ai.domain.model.AspectRatioOption
 import com.karyaflow.ai.domain.model.AudienceTarget
 import com.karyaflow.ai.domain.model.ContentGoal
@@ -131,7 +132,7 @@ fun WorkspaceBottomPanel(
     onSaveMetaAiLoginCredentials: (String, String) -> Unit,
     onClearMetaAiLoginCredentials: () -> Unit,
     onResetProduction: () -> Unit,
-    onVideoReadyFromWebView: (Int, String, (() -> Unit)?) -> Unit,
+    onVideoReadyFromWebView: (Int, String, ((Boolean, String?) -> Unit)?) -> Unit,
     onOpenManualWebViewFilePicker: (ValueCallback<Array<Uri>>) -> Unit,
     onToggleAutoDriveBackup: (Boolean) -> Unit,
     onPickDriveFolder: () -> Unit,
@@ -671,9 +672,13 @@ private fun ScriptCheckWorkspaceSection(
 
     val isDrama = state.contentGoal == ContentGoal.DRAMA_SERIES
     val aspectOption = AspectRatioOption.fromCode(state.selectedAspectRatio)
-    val scCount = script.scenes.size.takeIf { it > 0 } ?: if (isDrama) 6 else state.selectedSceneCount
-    val perSceneSec = script.scenes.firstOrNull()?.durationSec?.coerceAtLeast(5) ?: if (isDrama) 10 else 5
-    val totalSeconds = script.scenes.sumOf { it.durationSec.coerceAtLeast(5) }.takeIf { it > 0 } ?: (scCount * perSceneSec)
+    val scCount = if (isDrama) {
+        script.scenes.size.takeIf { it > 0 } ?: 6
+    } else {
+        script.scenes.size.takeIf { it > 0 } ?: state.selectedSceneCount
+    }
+    val perSceneSec = if (isDrama) 10 else 5
+    val totalSeconds = scCount * perSceneSec
     val activeNiche = if (state.selectedNichePreset == NichePreset.CUSTOM.label) {
         state.customNicheText.ifBlank { NichePreset.TECH.label }
     } else {
@@ -728,12 +733,11 @@ private fun ScriptCheckWorkspaceSection(
     if (script.scenes.isNotEmpty()) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             script.scenes.forEach { scene ->
-                val durSec = scene.durationSec.coerceAtLeast(perSceneSec)
-                val timeLabel = scene.timeWindow.ifBlank {
-                    val startSec = (scene.sceneIndex - 1) * durSec
-                    val endSec = scene.sceneIndex * durSec
-                    String.format("%02d:%02d - %02d:%02d", startSec / 60, startSec % 60, endSec / 60, endSec % 60)
-                }
+                val durSec = if (isDrama) 10 else perSceneSec
+                val startSec = (scene.sceneIndex - 1) * durSec
+                val endSec = scene.sceneIndex * durSec
+                val calculatedWindow = String.format("%02d:%02d - %02d:%02d", startSec / 60, startSec % 60, endSec / 60, endSec % 60)
+                val timeLabel = if (isDrama) calculatedWindow else calculatedWindow
                 val roleLabel = scene.roleLabel.ifBlank { "Adegan ${scene.sceneIndex}" }
                 val refLabel = when (scene.referenceType) {
                     "MODEL" -> "Foto Model"
@@ -791,7 +795,7 @@ private fun ScriptCheckWorkspaceSection(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = timeLabel,
+                                        text = "$timeLabel · ${durSec}s",
                                         fontSize = 10.sp,
                                         color = CoolGray
                                     )
@@ -851,7 +855,8 @@ private fun ScriptCheckWorkspaceSection(
                             }
 
                             val activeDialogText = scene.dialogAktor.ifBlank { scene.voiceOverLine }
-                            val dialogWords = activeDialogText.trim().split(Regex("\\s+")).count { it.isNotBlank() }
+                            val spokenDialogOnly = GeminiService.sanitizePureDialogForMetaAi(activeDialogText)
+                            val dialogWords = spokenDialogOnly.trim().split(Regex("\\s+")).count { it.isNotBlank() }
 
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -859,7 +864,7 @@ private fun ScriptCheckWorkspaceSection(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "Dialog Aktor (Suara Langsung · ${if (state.audienceTarget == AudienceTarget.GLOBAL_ENGLISH) "English" else "Indonesia"})",
+                                    text = "Dialog Aktor (10s · ${if (state.audienceTarget == AudienceTarget.GLOBAL_ENGLISH) "English" else "Indonesia"})",
                                     modifier = Modifier
                                         .weight(1f)
                                         .padding(end = 8.dp),
@@ -870,10 +875,10 @@ private fun ScriptCheckWorkspaceSection(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "$dialogWords kata",
+                                    text = "$dialogWords/12–16 kata",
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = if (dialogWords in 6..26) StudioEmerald else StudioAmber,
+                                    color = if (dialogWords in 12..16) StudioEmerald else StudioAmber,
                                     maxLines = 1,
                                     softWrap = false
                                 )
@@ -1260,7 +1265,7 @@ private fun ProductionWorkspaceSection(
     onSaveMetaAiLoginCredentials: (String, String) -> Unit,
     onClearMetaAiLoginCredentials: () -> Unit,
     onResetProduction: () -> Unit,
-    onVideoReadyFromWebView: (Int, String, (() -> Unit)?) -> Unit,
+    onVideoReadyFromWebView: (Int, String, ((Boolean, String?) -> Unit)?) -> Unit,
     onOpenManualWebViewFilePicker: (ValueCallback<Array<Uri>>) -> Unit,
     onToggleAutoDriveBackup: (Boolean) -> Unit,
     onPickDriveFolder: () -> Unit,
@@ -1272,8 +1277,8 @@ private fun ProductionWorkspaceSection(
     val isDrama = state.contentGoal == ContentGoal.DRAMA_SERIES
     val aspectOption = AspectRatioOption.fromCode(state.selectedAspectRatio)
     val scCount = state.scenes.size.takeIf { it > 0 } ?: if (isDrama) 6 else state.selectedSceneCount
-    val perSceneSec = state.scenes.firstOrNull()?.durationSec?.coerceAtLeast(5) ?: if (isDrama) 10 else 5
-    val totalSeconds = state.scenes.sumOf { it.durationSec.coerceAtLeast(5) }.takeIf { it > 0 } ?: (scCount * perSceneSec)
+    val perSceneSec = if (isDrama) 10 else 5
+    val totalSeconds = scCount * perSceneSec
     val activeNiche = if (state.selectedNichePreset == NichePreset.CUSTOM.label) {
         state.customNicheText.ifBlank { NichePreset.TECH.label }
     } else {
@@ -1373,9 +1378,9 @@ private fun ProductionWorkspaceSection(
                     )
                     Text(
                         text = if (isDrama) {
-                            "${totalSeconds}s · ${aspectOption.code} · ${state.selectedGenre.label}"
+                            "$scCount Adegan × ${perSceneSec}s = ${totalSeconds}s · ${aspectOption.code} · ${state.selectedGenre.label}"
                         } else {
-                            "${totalSeconds}s · ${aspectOption.code} · $activeNiche"
+                            "$scCount Scene × ${perSceneSec}s = ${totalSeconds}s · ${aspectOption.code} · $activeNiche"
                         },
                         fontSize = 11.sp,
                         color = CoolGray
@@ -1407,12 +1412,10 @@ private fun ProductionWorkspaceSection(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 (1..scCount).forEach { idx ->
                     val clip = readySceneClips.firstOrNull { it.sceneIndex == idx }
-                    val sceneMeta = state.scenes.firstOrNull { it.sceneIndex == idx }
-                    val dur = sceneMeta?.durationSec?.coerceAtLeast(5) ?: perSceneSec
+                    val dur = if (isDrama) 10 else perSceneSec
                     val startSec = (idx - 1) * dur
                     val endSec = idx * dur
-                    val timeWindow = sceneMeta?.timeWindow?.ifBlank { null }
-                        ?: String.format("%02d:%02d - %02d:%02d", startSec / 60, startSec % 60, endSec / 60, endSec % 60)
+                    val timeWindow = String.format("%02d:%02d - %02d:%02d", startSec / 60, startSec % 60, endSec / 60, endSec % 60)
                     val isCurrentActive = clip == null && state.autoPromptRunning && idx == readySceneClips.size + 1
 
                     val statusColor = when {
@@ -1469,7 +1472,7 @@ private fun ProductionWorkspaceSection(
                                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
                                         Text(
-                                            text = "Scene $idx",
+                                            text = if (isDrama) "Adegan $idx (${dur}s)" else "Scene $idx (${dur}s)",
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.Bold,
                                             color = CrispWhite,
@@ -1487,7 +1490,7 @@ private fun ProductionWorkspaceSection(
                                     }
                                     Text(
                                         text = clip?.fileName?.let {
-                                            "Movies/KARYAFLOW_AI/$it" + if (clip.driveBackedUp) " · Drive" else ""
+                                            "Movies/KARYAFLOW_AI/$it · ${dur}s" + if (clip.driveBackedUp) " · Drive" else ""
                                         } ?: "karyaflow_scene_$idx.mp4 (${dur}s)",
                                         fontSize = 10.sp,
                                         color = CoolGray,
@@ -1657,19 +1660,25 @@ private fun ProductionWorkspaceSection(
         OutlinedButton(
             onClick = {
                 val allText = state.scenes.joinToString("\n\n") { scene ->
-                    val durSec = scene.durationSec.coerceAtLeast(perSceneSec)
+                    val durSec = if (isDrama) 10 else perSceneSec
                     val startSec = (scene.sceneIndex - 1) * durSec
                     val endSec = scene.sceneIndex * durSec
-                    val timeLabel = scene.timeWindow.ifBlank {
-                        String.format("%02d:%02d - %02d:%02d", startSec / 60, startSec % 60, endSec / 60, endSec % 60)
-                    }
+                    val timeLabel = String.format("%02d:%02d - %02d:%02d", startSec / 60, startSec % 60, endSec / 60, endSec % 60)
                     val roleText = if (scene.roleLabel.isNotBlank()) " — ${scene.roleLabel}" else ""
+                    val formattedPrompt = buildFinalMetaAiPrompt(
+                        scene = scene,
+                        refPrefix = "",
+                        aspectRatio = aspectOption,
+                        storyGenre = state.selectedGenre,
+                        contentGoal = state.contentGoal,
+                        audienceTarget = state.audienceTarget
+                    )
                     if (isDrama) {
                         val dlg = scene.dialogAktor.ifBlank { scene.voiceOverLine }
                         val voPart = if (scene.voEnabled && scene.narasiVo.isNotBlank()) "\n[Narasi VO]: ${scene.narasiVo}" else "\n[Narasi VO]: (Tanpa VO — Fokus Dialog Aktor)"
-                        "Adegan ${scene.sceneIndex} ($timeLabel)$roleText\n[Dialog Aktor]: $dlg$voPart\n[Prompt Meta AI]: ${scene.visualPrompt}"
+                        "Adegan ${scene.sceneIndex} ($timeLabel · 10s)$roleText\n[Dialog Aktor]: $dlg$voPart\n[Prompt Meta AI]: $formattedPrompt"
                     } else {
-                        "Scene ${scene.sceneIndex} ($timeLabel)$roleText\n[VO]: ${scene.voiceOverLine}\n[Prompt Meta AI]: ${scene.visualPrompt}"
+                        "Scene ${scene.sceneIndex} ($timeLabel · ${durSec}s)$roleText\n[VO]: ${scene.voiceOverLine}\n[Prompt Meta AI]: $formattedPrompt"
                     }
                 }
                 onCopyPromptText("Semua Prompt ($scCount Scene)", allText)
@@ -1687,12 +1696,18 @@ private fun ProductionWorkspaceSection(
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         state.scenes.forEach { scene ->
-            val durSec = scene.durationSec.coerceAtLeast(perSceneSec)
+            val durSec = if (isDrama) 10 else perSceneSec
             val startSec = (scene.sceneIndex - 1) * durSec
             val endSec = scene.sceneIndex * durSec
-            val timeLabel = scene.timeWindow.ifBlank {
-                String.format("%02d:%02d - %02d:%02d", startSec / 60, startSec % 60, endSec / 60, endSec % 60)
-            }
+            val timeLabel = String.format("%02d:%02d - %02d:%02d", startSec / 60, startSec % 60, endSec / 60, endSec % 60)
+            val formattedMetaPrompt = buildFinalMetaAiPrompt(
+                scene = scene,
+                refPrefix = "",
+                aspectRatio = aspectOption,
+                storyGenre = state.selectedGenre,
+                contentGoal = state.contentGoal,
+                audienceTarget = state.audienceTarget
+            )
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = StudioInputBg,
@@ -1710,14 +1725,14 @@ private fun ProductionWorkspaceSection(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = if (isDrama) "Adegan ${scene.sceneIndex} · $timeLabel" else "Scene ${scene.sceneIndex} · $timeLabel",
+                            text = if (isDrama) "Adegan ${scene.sceneIndex} · $timeLabel · 10s" else "Scene ${scene.sceneIndex} · $timeLabel · ${durSec}s",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                             color = CyanGlow
                         )
                         Surface(
                             modifier = Modifier.clickable {
-                                onCopyPromptText("Prompt Scene ${scene.sceneIndex}", scene.visualPrompt)
+                                onCopyPromptText("Prompt Scene ${scene.sceneIndex}", formattedMetaPrompt)
                             },
                             shape = RoundedCornerShape(8.dp),
                             color = ElevatedIndigo,
@@ -2107,9 +2122,9 @@ private fun VideoCheckWorkspaceSection(
 ) {
     val isDrama = state.contentGoal == ContentGoal.DRAMA_SERIES
     val aspectOption = AspectRatioOption.fromCode(state.selectedAspectRatio)
-    val scCount = state.scenes.size.takeIf { it > 0 } ?: if (isDrama) 6 else state.selectedSceneCount
-    val perSceneSec = state.scenes.firstOrNull()?.durationSec?.coerceAtLeast(5) ?: if (isDrama) 10 else 5
-    val totalSeconds = state.scenes.sumOf { it.durationSec.coerceAtLeast(5) }.takeIf { it > 0 } ?: (scCount * perSceneSec)
+    val scCount = if (isDrama) 6 else (state.scenes.size.takeIf { it > 0 } ?: state.selectedSceneCount)
+    val perSceneSec = if (isDrama) 10 else (state.scenes.firstOrNull()?.durationSec?.coerceAtLeast(5) ?: 5)
+    val totalSeconds = if (isDrama) scCount * 10 else (state.scenes.sumOf { it.durationSec.coerceAtLeast(5) }.takeIf { it > 0 } ?: (scCount * perSceneSec))
     val sceneClips = remember(state.downloadedClips, state.scannedLocalClips, scCount) {
         (state.downloadedClips + state.scannedLocalClips)
             .filter { it.sceneIndex in 1..scCount }
@@ -2299,9 +2314,9 @@ private fun PostingWorkspaceSection(
 ) {
     val isDrama = state.contentGoal == ContentGoal.DRAMA_SERIES
     val aspectOption = AspectRatioOption.fromCode(state.selectedAspectRatio)
-    val scCount = state.scenes.size.takeIf { it > 0 } ?: if (isDrama) 6 else state.selectedSceneCount
-    val perSceneSec = state.scenes.firstOrNull()?.durationSec?.coerceAtLeast(5) ?: if (isDrama) 10 else 5
-    val totalSeconds = state.scenes.sumOf { it.durationSec.coerceAtLeast(5) }.takeIf { it > 0 } ?: (scCount * perSceneSec)
+    val scCount = if (isDrama) 6 else (state.scenes.size.takeIf { it > 0 } ?: state.selectedSceneCount)
+    val perSceneSec = if (isDrama) 10 else (state.scenes.firstOrNull()?.durationSec?.coerceAtLeast(5) ?: 5)
+    val totalSeconds = if (isDrama) scCount * 10 else (state.scenes.sumOf { it.durationSec.coerceAtLeast(5) }.takeIf { it > 0 } ?: (scCount * perSceneSec))
     val bestCaption = state.captions.firstOrNull()
     val fullCaptionText = bestCaption?.let { "${it.caption}\n\n${it.hashtags}".trim() }
         ?: state.selectedIdea?.title.orEmpty()

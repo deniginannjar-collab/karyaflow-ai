@@ -10,12 +10,10 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -73,6 +71,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -85,6 +84,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -105,6 +106,7 @@ import com.karyaflow.ai.domain.model.SocialPlatform
 import com.karyaflow.ai.domain.model.StoryGenre
 import com.karyaflow.ai.domain.model.VideoIdea
 import com.karyaflow.ai.domain.model.WorkflowStep
+import com.karyaflow.ai.ui.components.EmployeeWorkflowGrid
 import com.karyaflow.ai.ui.components.WorkspaceBottomPanel
 import com.karyaflow.ai.ui.theme.CardBorder
 import com.karyaflow.ai.ui.theme.CoolGray
@@ -172,7 +174,7 @@ fun KaryaFlowDashboardScreen(
     onSaveMetaAiLoginCredentials: (String, String) -> Unit,
     onClearMetaAiLoginCredentials: () -> Unit,
     onResetProduction: () -> Unit,
-    onVideoReadyFromWebView: (Int, String, (() -> Unit)?) -> Unit,
+    onVideoReadyFromWebView: (Int, String, ((Boolean, String?) -> Unit)?) -> Unit,
     onOpenManualWebViewFilePicker: (ValueCallback<Array<Uri>>) -> Unit,
     onToggleAutoDriveBackup: (Boolean) -> Unit,
     onPickDriveFolder: () -> Unit,
@@ -191,6 +193,11 @@ fun KaryaFlowDashboardScreen(
     onSaveAnalytics: (Long, Long, String) -> Unit
 ) {
     var isStudioConfigExpanded by remember { mutableStateOf(true) }
+    val mainScrollState = rememberScrollState()
+    val dashboardScope = rememberCoroutineScope()
+    var setupSectionTopY by remember { mutableIntStateOf(0) }
+    var workspaceSectionTopY by remember { mutableIntStateOf(0) }
+
     LaunchedEffect(state.activeStep) {
         isStudioConfigExpanded = state.activeStep == WorkflowStep.IDE
     }
@@ -227,16 +234,36 @@ fun KaryaFlowDashboardScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(mainScrollState)
                 .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            HorizontalPipelineStepper(
+            EmployeeWorkflowGrid(
                 state = state,
-                onStepClick = onSelectWorkflowStep
+                onSelectWorkflowStep = onSelectWorkflowStep,
+                onOpenDivisionWorkspace = { targetStep ->
+                    onSelectWorkflowStep(targetStep)
+                    if (targetStep == WorkflowStep.IDE) {
+                        isStudioConfigExpanded = true
+                        dashboardScope.launch {
+                            mainScrollState.animateScrollTo(setupSectionTopY)
+                        }
+                    } else {
+                        dashboardScope.launch {
+                            mainScrollState.animateScrollTo(workspaceSectionTopY)
+                        }
+                    }
+                }
             )
 
-            StudioSetupCard(
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onGloballyPositioned { coords ->
+                        setupSectionTopY = coords.positionInParent().y.toInt()
+                    }
+            ) {
+                StudioSetupCard(
                 state = state,
                 expanded = isStudioConfigExpanded,
                 onToggleExpanded = { isStudioConfigExpanded = !isStudioConfigExpanded },
@@ -263,6 +290,7 @@ fun KaryaFlowDashboardScreen(
                 onRemoveProductPhoto = onRemoveProductPhoto,
                 onClearAllProductPhotos = onClearAllProductPhotos
             )
+            }
 
             state.errorMessage?.let { error ->
                 Surface(
@@ -357,47 +385,55 @@ fun KaryaFlowDashboardScreen(
                 }
             }
 
-            WorkspaceBottomPanel(
-                state = state,
-                isSpeakingVo = isSpeakingVo,
-                onGenerateDramaEpisode = onGenerateDramaEpisode,
-                onToggleTrendsFilterByNiche = onToggleTrendsFilterByNiche,
-                onRefreshTrendingTopics = onRefreshTrendingTopics,
-                onStartCycle = onStartDailyCycle,
-                onSelectIdea = onSelectIdea,
-                onUpdateScriptScene = onUpdateScriptScene,
-                onUpdateDramaScriptScene = onUpdateDramaScriptScene,
-                onApproveScript = onApproveScript,
-                onRegenerateScript = onRegenerateScript,
-                onRegenerateScriptLive = onRegenerateScriptLive,
-                onCopyPromptText = onCopyPromptText,
-                onSpeakVo = onSpeakVo,
-                onStopVo = onStopVo,
-                onShareSrt = onShareSrt,
-                onToggleFullScreenMetaAi = onToggleFullScreenMetaAi,
-                onConsumeAutoStartProduction = onConsumeAutoStartProduction,
-                onToggleAutoPrompt = onToggleAutoPrompt,
-                onSaveMetaAiLoginCredentials = onSaveMetaAiLoginCredentials,
-                onClearMetaAiLoginCredentials = onClearMetaAiLoginCredentials,
-                onResetProduction = onResetProduction,
-                onVideoReadyFromWebView = onVideoReadyFromWebView,
-                onOpenManualWebViewFilePicker = onOpenManualWebViewFilePicker,
-                onToggleAutoDriveBackup = onToggleAutoDriveBackup,
-                onPickDriveFolder = onPickDriveFolder,
-                onToggleBurnSubtitleOverlay = onToggleBurnSubtitleOverlay,
-                onMergeFinal30sVideo = onMergeFinal30sVideo,
-                onProceedToVideoCheck = onProceedToVideoCheck,
-                onRefreshLocalClips = onRefreshLocalClips,
-                onApproveVideo = onApproveVideo,
-                onRepeatProduction = onRepeatProduction,
-                onToggleScheduleAutoUpload = onToggleScheduleAutoUpload,
-                onOpenExactAlarmSettings = onOpenExactAlarmSettings,
-                onCopyBestCaption = onCopyBestCaption,
-                onTriggerSlotNow = onTriggerSlotNow,
-                onShareToPlatform = onShareToPlatform,
-                onProceedToAnalytics = onProceedToAnalytics,
-                onSaveAnalytics = onSaveAnalytics
-            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onGloballyPositioned { coords ->
+                        workspaceSectionTopY = coords.positionInParent().y.toInt()
+                    }
+            ) {
+                WorkspaceBottomPanel(
+                    state = state,
+                    isSpeakingVo = isSpeakingVo,
+                    onGenerateDramaEpisode = onGenerateDramaEpisode,
+                    onToggleTrendsFilterByNiche = onToggleTrendsFilterByNiche,
+                    onRefreshTrendingTopics = onRefreshTrendingTopics,
+                    onStartCycle = onStartDailyCycle,
+                    onSelectIdea = onSelectIdea,
+                    onUpdateScriptScene = onUpdateScriptScene,
+                    onUpdateDramaScriptScene = onUpdateDramaScriptScene,
+                    onApproveScript = onApproveScript,
+                    onRegenerateScript = onRegenerateScript,
+                    onRegenerateScriptLive = onRegenerateScriptLive,
+                    onCopyPromptText = onCopyPromptText,
+                    onSpeakVo = onSpeakVo,
+                    onStopVo = onStopVo,
+                    onShareSrt = onShareSrt,
+                    onToggleFullScreenMetaAi = onToggleFullScreenMetaAi,
+                    onConsumeAutoStartProduction = onConsumeAutoStartProduction,
+                    onToggleAutoPrompt = onToggleAutoPrompt,
+                    onSaveMetaAiLoginCredentials = onSaveMetaAiLoginCredentials,
+                    onClearMetaAiLoginCredentials = onClearMetaAiLoginCredentials,
+                    onResetProduction = onResetProduction,
+                    onVideoReadyFromWebView = onVideoReadyFromWebView,
+                    onOpenManualWebViewFilePicker = onOpenManualWebViewFilePicker,
+                    onToggleAutoDriveBackup = onToggleAutoDriveBackup,
+                    onPickDriveFolder = onPickDriveFolder,
+                    onToggleBurnSubtitleOverlay = onToggleBurnSubtitleOverlay,
+                    onMergeFinal30sVideo = onMergeFinal30sVideo,
+                    onProceedToVideoCheck = onProceedToVideoCheck,
+                    onRefreshLocalClips = onRefreshLocalClips,
+                    onApproveVideo = onApproveVideo,
+                    onRepeatProduction = onRepeatProduction,
+                    onToggleScheduleAutoUpload = onToggleScheduleAutoUpload,
+                    onOpenExactAlarmSettings = onOpenExactAlarmSettings,
+                    onCopyBestCaption = onCopyBestCaption,
+                    onTriggerSlotNow = onTriggerSlotNow,
+                    onShareToPlatform = onShareToPlatform,
+                    onProceedToAnalytics = onProceedToAnalytics,
+                    onSaveAnalytics = onSaveAnalytics
+                )
+            }
 
             Spacer(modifier = Modifier.height(8.dp))
         }
@@ -563,19 +599,7 @@ private fun StudioTopAppBar(
     state: KaryaFlowUiState,
     onBadgeClick: () -> Unit
 ) {
-    val selectedMode = state.selectedMode
-    val isDramaMode = selectedMode.contains("Drama", ignoreCase = true)
     val aspectOption = AspectRatioOption.fromCode(state.selectedAspectRatio)
-    val activeNiche = if (state.selectedNichePreset == NichePreset.CUSTOM.label) {
-        state.customNicheText.ifBlank { NichePreset.TECH.label }
-    } else {
-        state.selectedNichePreset
-    }
-    val statusSummary = if (isDramaMode) {
-        "${aspectOption.code} • ${state.selectedGenre.label} • 6x10s (60s)"
-    } else {
-        "${aspectOption.code} • $activeNiche • ${state.selectedSceneCount}x${state.sceneDurationSeconds}s"
-    }
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -586,16 +610,21 @@ private fun StudioTopAppBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 12.dp),
+                .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Box(
                 modifier = Modifier
-                    .size(34.dp)
+                    .size(38.dp)
                     .background(
                         brush = Brush.linearGradient(listOf(ElectricIndigo, CyanGlow)),
-                        shape = RoundedCornerShape(10.dp)
+                        shape = RoundedCornerShape(11.dp)
+                    )
+                    .border(
+                        width = 1.dp,
+                        color = CyanGlow.copy(alpha = 0.65f),
+                        shape = RoundedCornerShape(11.dp)
                     ),
                 contentAlignment = Alignment.Center
             ) {
@@ -603,53 +632,39 @@ private fun StudioTopAppBar(
                     imageVector = Icons.Rounded.Videocam,
                     contentDescription = null,
                     tint = CrispWhite,
-                    modifier = Modifier.size(18.dp)
+                    modifier = Modifier.size(20.dp)
                 )
             }
 
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = "KARYAFLOW STUDIO",
-                        modifier = Modifier.weight(1f, fill = false),
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        letterSpacing = 0.sp,
-                        color = CrispWhite,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = ElevatedIndigo,
-                        border = BorderStroke(1.dp, ElectricIndigo.copy(alpha = 0.55f))
-                    ) {
-                        Text(
-                            text = "v1.0.22",
-                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = CyanGlow,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
-                }
                 Text(
-                    text = statusSummary,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = CoolGray,
+                    text = "KARYAFLOW STUDIO",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = 0.2.sp,
+                    color = CrispWhite,
                     maxLines = 1,
+                    softWrap = false,
                     overflow = TextOverflow.Ellipsis
                 )
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = ElevatedIndigo,
+                    border = BorderStroke(1.dp, ElectricIndigo.copy(alpha = 0.45f))
+                ) {
+                    Text(
+                        text = "v1.0.22 • ${aspectOption.code}",
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = CoolGray,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
             }
 
             Surface(
@@ -664,9 +679,9 @@ private fun StudioTopAppBar(
                 )
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Box(
                         modifier = Modifier
@@ -682,122 +697,6 @@ private fun StudioTopAppBar(
                         fontWeight = FontWeight.Bold,
                         color = if (state.isDemoMode) StudioAmber else StudioEmerald,
                         maxLines = 1
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun HorizontalPipelineStepper(
-    state: KaryaFlowUiState,
-    onStepClick: (WorkflowStep) -> Unit
-) {
-    val steps = WorkflowStep.entries
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        color = SlateNavy,
-        border = BorderStroke(1.dp, CardBorder)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            steps.forEachIndexed { index, step ->
-                val isCompleted = when (step) {
-                    WorkflowStep.IDE -> state.ideas.isNotEmpty() && state.activeStep.stepNumber > 1
-                    WorkflowStep.PILIH_IDE -> state.selectedIdea != null && state.activeStep.stepNumber > 2
-                    WorkflowStep.NASKAH -> state.script != null && state.activeStep.stepNumber > 3
-                    WorkflowStep.CEK_NASKAH -> (state.currentProject?.isScriptApproved == true) && state.activeStep.stepNumber > 4
-                    WorkflowStep.PRODUKSI -> state.scenes.isNotEmpty() && state.activeStep.stepNumber > 5
-                    WorkflowStep.CEK_VIDEO -> (state.currentProject?.isVideoApproved == true) && state.activeStep.stepNumber > 6
-                    WorkflowStep.POSTING -> (state.currentProject?.isPublished == true) && state.activeStep.stepNumber > 7
-                    WorkflowStep.ANALISA -> false
-                }
-                val isActive = state.activeStep == step
-
-                Surface(
-                    modifier = Modifier
-                        .defaultMinSize(minHeight = 44.dp)
-                        .clickable { onStepClick(step) },
-                    shape = RoundedCornerShape(12.dp),
-                    color = if (isActive) ElevatedIndigo else Color.Transparent,
-                    border = if (isActive) BorderStroke(1.dp, ElectricIndigo) else null
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(7.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(24.dp)
-                                .background(
-                                    color = when {
-                                        isActive -> ElectricIndigo
-                                        isCompleted -> StudioEmerald
-                                        else -> StudioInputBg
-                                    },
-                                    shape = CircleShape
-                                )
-                                .border(
-                                    width = 1.dp,
-                                    color = when {
-                                        isActive -> CyanGlow
-                                        isCompleted -> StudioEmerald
-                                        step.isHumanCheckpoint -> StudioAmber.copy(alpha = 0.7f)
-                                        else -> CardBorder
-                                    },
-                                    shape = CircleShape
-                                ),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (isCompleted && !isActive) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Check,
-                                    contentDescription = null,
-                                    tint = ObsidianBg,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                            } else {
-                                Text(
-                                    text = step.stepNumber.toString(),
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = if (isActive) CrispWhite else CoolGray
-                                )
-                            }
-                        }
-
-                        Text(
-                            text = "${step.stepNumber}. ${step.title}",
-                            fontSize = 12.sp,
-                            fontWeight = if (isActive) FontWeight.Bold else FontWeight.SemiBold,
-                            color = when {
-                                isActive -> CrispWhite
-                                isCompleted -> StudioEmerald
-                                else -> CoolGray
-                            },
-                            maxLines = 1
-                        )
-                    }
-                }
-
-                if (index < steps.lastIndex) {
-                    Box(
-                        modifier = Modifier
-                            .padding(horizontal = 4.dp)
-                            .width(18.dp)
-                            .height(2.dp)
-                            .background(
-                                color = if (isCompleted) StudioEmerald else CardBorder,
-                                shape = RoundedCornerShape(2.dp)
-                            )
                     )
                 }
             }
@@ -843,7 +742,7 @@ private fun StudioSetupCard(
         state.selectedNichePreset
     }
     val cardSummary = if (isDramaMode) {
-        "Drama Series · ${aspectOption.code} · ${state.selectedGenre.label} · 6x10s (60s)"
+        "Drama Series · ${aspectOption.code} · ${state.selectedGenre.label} · 6 Adegan × 10s = 60s"
     } else {
         "${state.contentGoal.label} · ${aspectOption.code} · $activeNiche · ${state.selectedSceneCount}x${state.sceneDurationSeconds}s"
     }
@@ -1689,8 +1588,8 @@ private fun StickyBottomActionBar(
     var isRevising by remember { mutableStateOf(false) }
     val isDrama = state.contentGoal == ContentGoal.DRAMA_SERIES
     val scCount = state.scenes.size.takeIf { it > 0 } ?: if (isDrama) 6 else state.selectedSceneCount
-    val perSceneSec = state.scenes.firstOrNull()?.durationSec?.coerceAtLeast(5) ?: if (isDrama) 10 else 5
-    val totalSeconds = state.scenes.sumOf { it.durationSec.coerceAtLeast(5) }.takeIf { it > 0 } ?: (scCount * perSceneSec)
+    val perSceneSec = if (isDrama) 10 else 5
+    val totalSeconds = scCount * perSceneSec
     val readyClipCount = remember(state.downloadedClips, state.scannedLocalClips, scCount) {
         (state.downloadedClips + state.scannedLocalClips)
             .filter { it.sceneIndex in 1..scCount }

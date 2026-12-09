@@ -91,7 +91,8 @@ class VideoProductionManager(private val context: Context) {
         val sceneIndex: Int,
         val fileName: String,
         val driveTreeUri: String?,
-        val onComplete: (DownloadedClip) -> Unit
+        val onComplete: (DownloadedClip) -> Unit,
+        val onFailure: ((String) -> Unit)? = null
     )
 
     private var receiverRegistered = false
@@ -101,7 +102,31 @@ class VideoProductionManager(private val context: Context) {
             if (intent?.action != DownloadManager.ACTION_DOWNLOAD_COMPLETE) return
             val id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L)
             val pending = pendingDownloads.remove(id) ?: return
-            val fileUri = downloadManager.getUriForDownloadedFile(id) ?: return
+
+            var status = -1
+            var reason = -1
+            runCatching {
+                val query = DownloadManager.Query().setFilterById(id)
+                downloadManager.query(query)?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val statusIdx = cursor.getColumnIndex(DownloadManager.COLUMN_STATUS)
+                        if (statusIdx >= 0) status = cursor.getInt(statusIdx)
+                        val reasonIdx = cursor.getColumnIndex(DownloadManager.COLUMN_REASON)
+                        if (reasonIdx >= 0) reason = cursor.getInt(reasonIdx)
+                    }
+                }
+            }
+
+            if (status != DownloadManager.STATUS_SUCCESSFUL) {
+                pending.onFailure?.invoke("Gagal mengunduh klip Scene ${pending.sceneIndex} dari Meta AI (kode $reason).")
+                return
+            }
+
+            val fileUri = downloadManager.getUriForDownloadedFile(id)
+            if (fileUri == null) {
+                pending.onFailure?.invoke("File video Scene ${pending.sceneIndex} tidak ditemukan setelah unduhan.")
+                return
+            }
 
             var backedUp = false
             if (!pending.driveTreeUri.isNullOrBlank()) {
@@ -161,7 +186,8 @@ class VideoProductionManager(private val context: Context) {
         driveTreeUri: String?,
         aspectRatioCode: String = "9:16",
         sceneDurationSec: Int = 5,
-        onComplete: (DownloadedClip) -> Unit
+        onComplete: (DownloadedClip) -> Unit,
+        onFailure: ((String) -> Unit)? = null
     ): Result<String> {
         val parsed = runCatching { Uri.parse(videoUrl) }.getOrNull()
         val scheme = parsed?.scheme?.lowercase(Locale.ROOT)
@@ -189,7 +215,8 @@ class VideoProductionManager(private val context: Context) {
             sceneIndex = safeIndex,
             fileName = fileName,
             driveTreeUri = driveTreeUri,
-            onComplete = onComplete
+            onComplete = onComplete,
+            onFailure = onFailure
         )
         return Result.success(fileName)
     }
@@ -261,6 +288,11 @@ class VideoProductionManager(private val context: Context) {
     }
 
     fun resetProductionFiles(includeFinalOutputs: Boolean = false): Int {
+        val pendingIds = pendingDownloads.keys.toList()
+        pendingDownloads.clear()
+        pendingIds.forEach { dlId ->
+            runCatching { downloadManager.remove(dlId) }
+        }
         var deletedCount = 0
         runCatching {
             val publicDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)

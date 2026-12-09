@@ -64,10 +64,45 @@ class GeminiService(
             "clean cinematic frame, strictly no on-screen text, no subtitles, no captions, no letters, no watermark"
         const val CLEAN_FRAME_NEGATIVE_DRAMA =
             "realistic ambient room audio and subtle dramatic background score, clean cinematic frame, strictly no on-screen text, no subtitles, no captions, no letters, no watermark, natural lip sync"
+        const val SILENT_VO_ACTING_INSTRUCTION =
+            "cinematic silent acting, natural lip movement without speaking aloud, no background voice, no narrator"
         const val DEFAULT_MASTER_VISUAL_ANCHOR_ID =
             "Indonesian young person in early 20s, short textured black hair, wearing a clean navy blue crewneck t-shirt and dark grey chinos, seated in a warm sunlit modern minimalist Indonesian workspace with light wooden desk and indoor green plant, natural warm daylight from side window, 35mm lens, candid angle"
         const val DEFAULT_MASTER_VISUAL_ANCHOR_GLOBAL =
             "Relatable modern creator in mid-20s, neat contemporary hairstyle, wearing an olive-green casual overshirt over a crisp white crew t-shirt and dark jeans, in a warm sunlit modern minimalist apartment studio with oak desk, indoor plant, and natural window daylight, 35mm lens, candid angle"
+
+        fun sanitizePureDialogForMetaAi(rawDialog: String): String {
+            var cleaned = rawDialog
+                .replace('\r', ' ')
+                .replace('\n', ' ')
+                .trim()
+            if (cleaned.isBlank()) return ""
+
+            // Hapus catatan ekspresi/aksi dalam tanda kurung biasa maupun kurung siku
+            cleaned = cleaned.replace(Regex("\\([^)]*\\)|\\[[^\\]]*\\]"), " ")
+
+            // Hapus label Scene / Adegan bernomor atau ber-titik-dua
+            cleaned = cleaned.replace(
+                Regex("\\b(?:Scene|Adegan)\\s*#?\\d+(?:\\s*[:.\\-–—])?|\\b(?:Scene|Adegan)\\s*[:\\-–—]", RegexOption.IGNORE_CASE),
+                " "
+            )
+
+            // Hapus label nama tokoh pembicara seperti "Raka:", "Tokoh 1:", "Ibu Ratna:", "Ji-hoon:"
+            cleaned = cleaned.replace(
+                Regex("(?:^|(?<=[\\s.!?,;\"'“”\\-–—]))(?:[A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÖØ-öø-ÿ.'-]{0,20}|(?:tokoh|aktor|pemeran|narator|karakter))(?:\\s+(?:[A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÖØ-öø-ÿ.'-]{0,18}|\\d{1,2})){0,2}\\s*:\\s*"),
+                " "
+            )
+
+            // Hapus tanda kutip pembungkus sambil menjaga apostrof di tengah kata (misal don't / Jum'at)
+            cleaned = cleaned.replace(Regex("[\"“”`]+"), " ")
+            cleaned = cleaned.replace(Regex("(^|\\s)['‘’]+|['‘’]+($|\\s|[.!?,;:])"), "$1$2")
+
+            return cleaned
+                .replace(Regex("\\s+([.!?,;:])"), "$1")
+                .replace(Regex("^[:\\-–—.\\s]+"), "")
+                .replace(Regex("\\s{2,}"), " ")
+                .trim()
+        }
     }
 
     private fun photorealisticKeywords(audienceTarget: AudienceTarget): String =
@@ -125,8 +160,13 @@ class GeminiService(
 
     private fun stripPromptBoilerplate(raw: String): String {
         var cleaned = raw.trim()
+        cleaned = cleaned.replace(Regex("\\r?\\n?Character speaks clearly in (?:Indonesian|English):.*$", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)), "")
         cleaned = cleaned.replace(Regex("^Vertical 9:16( portrait)? aspect ratio[^,]*,\\s*", RegexOption.IGNORE_CASE), "")
         cleaned = cleaned.replace(Regex("^Horizontal 16:9( widescreen cinema)? aspect ratio[^,]*,\\s*", RegexOption.IGNORE_CASE), "")
+        cleaned = cleaned.replace(Regex("^10-second continuous cinematic video,\\s*slow realistic pacing,?\\s*", RegexOption.IGNORE_CASE), "")
+        cleaned = cleaned.replace(Regex("^Animate\\s+(?:9:16|16:9)\\s+(?:drama cinema clip|video)\\s*\\([^)]*\\):\\s*", RegexOption.IGNORE_CASE), "")
+        cleaned = cleaned.replace(Regex("\\b5-second\\b|\\b5\\s*seconds\\b", RegexOption.IGNORE_CASE), "10-second")
+        cleaned = cleaned.replace(Regex(",?\\s*cinematic silent acting,.*$", RegexOption.IGNORE_CASE), "").trim()
         cleaned = cleaned.replace(Regex(",?\\s*clean cinematic frame,.*$", RegexOption.IGNORE_CASE), "").trim()
         cleaned = cleaned.replace(Regex(",?\\s*realistic ambient room audio.*$", RegexOption.IGNORE_CASE), "").trim()
         cleaned = cleaned.replace(Regex(",?\\s*Photorealistic raw candid footage.*$", RegexOption.IGNORE_CASE), "").trim()
@@ -144,8 +184,11 @@ class GeminiService(
     ): String {
         val base = stripPromptBoilerplate(prompt)
         val styleTag = visualStyleKeywords(audienceTarget, storyGenre, isDramaSeries)
-        val negTag = if (isDramaSeries) CLEAN_FRAME_NEGATIVE_DRAMA else CLEAN_FRAME_NEGATIVE_REGULAR
-        return "${aspectRatio.promptPrefix}$base, $styleTag, $negTag"
+        return if (isDramaSeries) {
+            "${aspectRatio.promptPrefix}$base, $styleTag, $CLEAN_FRAME_NEGATIVE_REGULAR"
+        } else {
+            "${aspectRatio.promptPrefix}$base, $styleTag, $SILENT_VO_ACTING_INSTRUCTION, $CLEAN_FRAME_NEGATIVE_REGULAR"
+        }
     }
 
     private fun buildConsistentVisualPrompt(
@@ -166,12 +209,12 @@ class GeminiService(
         base = base.replace(Regex("^Episode Scene 1 Opening Hook:\\s*", RegexOption.IGNORE_CASE), "").trim()
 
         val transition = if (sceneIndex > 1) {
-            "Continuing smoothly from Scene ${sceneIndex - 1} end position with exact same character, identical outfit, same room/location, and consistent lighting angle: "
+            "Continuing smoothly from previous shot with exact same character, identical outfit, same room/location, and consistent lighting angle: "
         } else {
-            "Scene 1 Hook setup: "
+            "Opening hook shot: "
         }
 
-        return "${aspectRatio.promptPrefix}Master Visual Anchor: $anchor. $transition$base, $keywords, $CLEAN_FRAME_NEGATIVE_REGULAR"
+        return "${aspectRatio.promptPrefix}Master Visual Anchor: $anchor. $transition$base, $keywords, $SILENT_VO_ACTING_INSTRUCTION, $CLEAN_FRAME_NEGATIVE_REGULAR"
     }
 
     fun buildDramaCinematicVisualPrompt(
@@ -183,19 +226,21 @@ class GeminiService(
         sceneIndex: Int,
         audienceTarget: AudienceTarget,
         aspectRatio: AspectRatioOption,
-        storyGenre: StoryGenre
+        storyGenre: StoryGenre,
+        voEnabled: Boolean = false
     ): String {
         val isEnglish = audienceTarget == AudienceTarget.GLOBAL_ENGLISH
         var cleanAction = stripPromptBoilerplate(rawActionPrompt)
         cleanAction = cleanAction
-            .replace(Regex("^.*?(?:Opening Scene 1 establishing shot|Continuing seamlessly from Scene \\d+ in the exact same world):\\s*", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("^.*?(?:Opening (?:Scene 1 )?establishing shot|opening conflict hook shot[^:]*|Continuing seamlessly(?: from Scene \\d+)? in the exact same world|continuing directly from previous scene[^:]*):\\s*", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("\\b5\\s*(?:-|\\s)?seconds?\\b", RegexOption.IGNORE_CASE), "10-second")
             .replace(Regex(",?\\s*characters acting and speaking naturally.*$", RegexOption.IGNORE_CASE), "")
             .replace(Regex(",?\\s*speaking naturally with emotional expression.*$", RegexOption.IGNORE_CASE), "")
             .replace(Regex(",?\\s*realistic background extras in soft shallow depth-of-field:.*$", RegexOption.IGNORE_CASE), "")
             .trim()
             .trimEnd(',', '.')
         if (cleanAction.isBlank()) {
-            cleanAction = "Dramatic cinema framing and emotional reaction in scene $sceneIndex"
+            cleanAction = "Dramatic cinema framing and expressive emotional acting"
         }
 
         val locationClause = dramaProfile.mainLocation.trim().ifBlank {
@@ -219,15 +264,7 @@ class GeminiService(
         }
 
         val extrasClause = if (dramaProfile.includeBackgroundExtras && backgroundExtras.isNotBlank()) {
-            ", realistic background extras in soft shallow depth-of-field: ${backgroundExtras.trim().trimEnd('.')}"
-        } else {
-            ""
-        }
-
-        val cleanDialog = dialogAktor.replace("\"", "'").replace("\n", " ").trim()
-        val dialogClause = if (cleanDialog.isNotBlank()) {
-            val langLabel = if (isEnglish) "English" else "Indonesian"
-            ", characters acting and speaking naturally with emotional lip-sync in $langLabel: \"$cleanDialog\""
+            ", subtle blurred background extras: ${backgroundExtras.trim().trimEnd('.')}"
         } else {
             ""
         }
@@ -239,12 +276,21 @@ class GeminiService(
         }
 
         val transitionNote = if (sceneIndex > 1) {
-            "Continuing seamlessly from Scene ${sceneIndex - 1} in the exact same world"
+            "10-second continuous video, continuing directly from previous scene, wearing the exact same outfit, keeping the exact last character position, room lighting, and carrying over the final facial expression"
         } else {
-            "Opening Scene 1 establishing shot"
+            "10-second continuous video, opening conflict hook shot establishing exact character outfits, positions, expressions, and room lighting"
         }
 
-        return "${aspectRatio.promptPrefix}$styleClause. Location: $locationClause. Cast in scene: $castDescriptions. $transitionNote: $cleanAction$extrasClause$dialogClause, $CLEAN_FRAME_NEGATIVE_DRAMA"
+        val pureDialog = sanitizePureDialogForMetaAi(dialogAktor)
+        val useSilentActing = voEnabled || pureDialog.isBlank()
+        val visualCore = "${aspectRatio.promptPrefix}10-second continuous cinematic video, slow realistic pacing, $styleClause. Location: $locationClause. Cast: $castDescriptions. $transitionNote: $cleanAction$extrasClause"
+
+        return if (useSilentActing) {
+            "$visualCore, $SILENT_VO_ACTING_INSTRUCTION, $CLEAN_FRAME_NEGATIVE_REGULAR"
+        } else {
+            val langLabel = if (isEnglish) "English" else "Indonesian"
+            "$visualCore, $CLEAN_FRAME_NEGATIVE_REGULAR\nCharacter speaks clearly in $langLabel: \"$pureDialog\""
+        }
     }
 
     suspend fun fetchGoogleTrendsRss(audienceTarget: AudienceTarget): Result<List<TrendingTopic>> =
@@ -731,7 +777,7 @@ class GeminiService(
                 Tugas: Buat tepat 5 ide video (${aspectRatio.label}, durasi $targetDurationSec detik / $effectiveScenes adegan) dalam Bahasa Indonesia natural untuk niche: "$niche".
                 $modeDirective
 
-                DATA TREN NYATA GOOGLE TRENDS INDONESIA HARI INI (gunakan Google Search Grounding untuk riset konteks terbaru & hubungkan secara kreatif dengan niche "$niche"):
+                DATA TREN NYATA GOOGLE TRENDS INDONESIA HARI INI (hubungkan secara kreatif dengan niche "$niche"):
                 $trendsBlock
 
                 DAFTAR ANTI-MONOTON (DILARANG mengulang atau memparafrase 15 judul & pola hook lama berikut):
@@ -757,7 +803,7 @@ class GeminiService(
         runCatching {
             val raw = callGeminiJson(
                 prompt = prompt,
-                useGoogleSearch = !isDrama,
+                useGoogleSearch = false,
                 temperature = if (isDrama) 1.15 else 1.2,
                 topP = 0.95,
                 maxOutputTokens = 4096
@@ -907,12 +953,16 @@ class GeminiService(
                 ${if (lockedLocation.isNotBlank()) "Locked Main Location: \"$lockedLocation\"" else ""}
                 ${if (lockedCast.isNotEmpty()) "Locked Cast: ${lockedCast.joinToString("; ")}" else "Create 3-4 distinct recurring characters (Lead 1, Lead 2, Antagonist/Supporting with age, hair, exact outfit+colors)."}
                 ${if (prevCliff.isNotBlank()) "Continue directly from Episode ${targetEpisode - 1} cliffhanger: \"$prevCliff\"" else ""}
-                6-SCENE ARC: 1. Conflict Hook -> 2. Reaction -> 3. Escalation -> 4. Turning Point -> 5. Climax -> 6. Cliffhanger.
+                6-SCENE STRICT CONTINUITY ARC (each scene EXACTLY 10 seconds, never 5 seconds):
+                - Scene 1 (Conflict Hook): Open immediately with sharp tension or a shocking discovery/confrontation.
+                - Scenes 2-3 (Escalation): Direct emotional reaction to Scene 1's incident, deepening interpersonal conflict and pressure between characters.
+                - Scenes 4-5 (Turning Point / Betrayal): A hidden fact, betrayal, or proof is revealed that completely flips the situation.
+                - Scene 6 (Cliffhanger): Unresolved shocking ending that hooks viewers into the next episode.
                 RULES:
-                - Generate EXACTLY 6 scenes in "scenes" (sceneIndex 1..6, timeWindow: "00:00 - 00:10" .. "00:50 - 01:00").
-                - "dialogAktor": spoken dialogue between actors in English (15-24 words).
+                - Generate EXACTLY 6 scenes in "scenes" (sceneIndex 1..6, timeWindow: "00:00 - 00:10" .. "00:50 - 01:00", each 10s).
+                - "dialogAktor": spoken dialogue in English STRICTLY 12-16 words per scene so it fits naturally within 10 seconds with emotional pauses (never rushed, never cut off).
                 - "narasiVo": inner monologue ONLY if essential; otherwise "".
-                - "visualPrompt": dense English cinema blocking starting with "${aspectRatio.promptPrefix}" (no on-screen text).
+                - "visualPrompt": English cinema blocking starting with "${aspectRatio.promptPrefix}10-second continuous cinematic video, slow realistic pacing" and carrying over the exact position, outfit, and last facial expression from the previous scene (no on-screen text).
                 Reply ONLY with a valid JSON object:
                 {
                   "seriesTitle": "${lockedTitle.ifBlank { "Punchy original series title" }}",
@@ -925,7 +975,7 @@ class GeminiService(
                   "hook": "Scene 1 key dialog",
                   "body": "Scenes 2-5 conflict summary",
                   "cta": "Scene 6 cliffhanger tease",
-                  "selfCritiqueNote": "Pacing & blocking summary",
+                  "selfCritiqueNote": "Pacing & scene-to-scene continuity summary",
                   "estimatedSeconds": 60,
                   "scenes": [
                     {
@@ -936,7 +986,7 @@ class GeminiService(
                       "backgroundExtras": "",
                       "dialogAktor": "Name 1: '...' Name 2: '...'",
                       "narasiVo": "",
-                      "visualPrompt": "${aspectRatio.promptPrefix}35mm cinema blocking..."
+                      "visualPrompt": "${aspectRatio.promptPrefix}10-second continuous cinematic video, slow realistic pacing..."
                     }
                   ]
                 }
@@ -954,12 +1004,16 @@ class GeminiService(
                 ${if (lockedLocation.isNotBlank()) "Lokasi Utama Tetap: \"$lockedLocation\"" else ""}
                 ${if (lockedCast.isNotEmpty()) "Pemeran Tetap: ${lockedCast.joinToString("; ")}" else "Buat 3-4 tokoh tetap dalam Bahasa Inggris (Tokoh Utama 1, Tokoh Utama 2, Antagonis/Pendukung lengkap usia, rambut, pakaian+warna)."}
                 ${if (prevCliff.isNotBlank()) "WAJIB LANJUTKAN CLIFFHANGER EPISODE ${targetEpisode - 1}: \"$prevCliff\"" else ""}
-                ALUR 6 ADEGAN: 1. Hook Konflik -> 2. Reaksi -> 3. Konflik Memanas -> 4. Titik Balik -> 5. Klimaks -> 6. Cliffhanger.
+                ATURAN KESINAMBUNGAN KETAT 6 ADEGAN (WAJIB 10 DETIK PER ADEGAN):
+                - Adegan 1 (Hook Konflik): Langsung buka dengan ketegangan tajam atau kejadian mengejutkan.
+                - Adegan 2–3 (Eskalasi): Reaksi langsung dari kejadian Adegan 1, memperdalam konflik dan tekanan antar karakter.
+                - Adegan 4–5 (Titik Balik / Pengkhianatan): Fakta baru/pengkhianatan terungkap yang membalikkan keadaan sepenuhnya.
+                - Adegan 6 (Cliffhanger): Akhir adegan yang menggantung dan memancing penonton lanjut ke episode berikutnya.
                 ATURAN:
-                - Hasilkan TEPAT 6 adegan di "scenes" (sceneIndex 1..6, timeWindow: "00:00 - 00:10" s.d. "00:50 - 01:00").
-                - "dialogAktor": percakapan langsung antar-tokoh Bahasa Indonesia natural (15–24 kata) untuk diucapkan aktor.
+                - Hasilkan TEPAT 6 adegan di "scenes" (sceneIndex 1..6, timeWindow: "00:00 - 00:10" s.d. "00:50 - 01:00", dilarang keras durasi 5 detik).
+                - "dialogAktor": percakapan langsung Bahasa Indonesia natural WAJIB TEPAT 12–16 kata per adegan agar pas di durasi 10 detik dengan jeda emosi natural (tidak terburu-buru & tidak terpotong di akhir klip).
                 - "narasiVo": suara batin HANYA jika benar-benar perlu; jika dialog sudah kuat wajib "".
-                - "visualPrompt": arahan sinematik Bahasa Inggris padat diawali "${aspectRatio.promptPrefix}" (tanpa teks di layar).
+                - "visualPrompt": arahan sinematik Bahasa Inggris padat diawali "${aspectRatio.promptPrefix}10-second continuous cinematic video, slow realistic pacing" dan wajib menyambung persis posisi, pakaian, dan ekspresi terakhir karakter dari adegan sebelumnya (tanpa teks di layar).
                 Balas HANYA JSON object valid:
                 {
                   "seriesTitle": "${lockedTitle.ifBlank { "Judul serial baru yang kuat" }}",
@@ -972,7 +1026,7 @@ class GeminiService(
                   "hook": "Ringkasan dialog Scene 1",
                   "body": "Ringkasan konflik Scene 2-5",
                   "cta": "Pancingan cliffhanger Scene 6",
-                  "selfCritiqueNote": "Catatan ritme drama & multi-cast",
+                  "selfCritiqueNote": "Catatan kesinambungan adegan & ritme 10 detik",
                   "estimatedSeconds": 60,
                   "scenes": [
                     {
@@ -983,7 +1037,7 @@ class GeminiService(
                       "backgroundExtras": "",
                       "dialogAktor": "Tokoh 1: '...' Tokoh 2: '...'",
                       "narasiVo": "",
-                      "visualPrompt": "${aspectRatio.promptPrefix}35mm cinematic blocking..."
+                      "visualPrompt": "${aspectRatio.promptPrefix}10-second continuous cinematic video, slow realistic pacing..."
                     }
                   ]
                 }
@@ -1079,7 +1133,8 @@ class GeminiService(
                         sceneIndex = idx,
                         audienceTarget = audienceTarget,
                         aspectRatio = aspectRatio,
-                        storyGenre = storyGenre
+                        storyGenre = storyGenre,
+                        voEnabled = hasVo
                     )
                     val combinedDisplayVo = if (hasVo) narasiText else dialogText
                     add(
@@ -1278,14 +1333,17 @@ class GeminiService(
                     - $castBlock
                     $extrasRule
 
-                    6-SCENE DRAMATURGY ARC (10s per scene, $timeSlotsList):
-                    1. Conflict Hook -> 2. Reaction -> 3. Escalating Conflict -> 4. Turning Point -> 5. Climax -> 6. Cliffhanger + "cliffhangerSummary".
+                    6-SCENE STRICT CONTINUITY ARC (EXACTLY 10s per scene, $timeSlotsList — ZERO 5-second beats):
+                    - Scene 1 (Conflict Hook): Open immediately with high tension or a shocking discovery/confrontation.
+                    - Scenes 2-3 (Escalation): Direct reaction to Scene 1's incident, deepening interpersonal conflict and stakes.
+                    - Scenes 4-5 (Turning Point / Betrayal): A hidden truth or betrayal is exposed that flips the situation completely.
+                    - Scene 6 (Cliffhanger): Unresolved ending that leaves the audience desperate for the next episode + fill "cliffhangerSummary".
 
-                    DIRECT ACTOR DIALOG + CONDITIONAL VO RULE:
+                    DIRECT ACTOR DIALOG (10s CALIBRATION) + CONTINUITY RULE:
                     - "castInScene": array of 2 to 4 character names present in that scene.
-                    - "dialogAktor": Natural back-and-forth spoken dialogue between actors in English (18-26 words) to be performed directly by Meta AI actors with lip-sync.
-                    - "narasiVo": Inner monologue, flashback, or time-bridge narration ONLY when truly needed; MUST BE EMPTY "" if direct actor dialogue carries the scene!
-                    - "visualPrompt": Dense 120-155 word English cinematic visual direction (blocking: two-shot, over-the-shoulder, close-up reaction; NO text/subtitles/captions on screen).
+                    - "dialogAktor": Spoken dialogue in English STRICTLY calibrated to 12-16 words per scene so it paces naturally across 10 seconds with emotional pauses (never rushed, never cut off).
+                    - "narasiVo": Inner monologue or flashback narration ONLY when truly needed; MUST BE EMPTY "" if direct actor dialogue carries the scene!
+                    - "visualPrompt": Dense English cinematic direction starting with "${aspectRatio.promptPrefix}10-second continuous cinematic video, slow realistic pacing", continuing directly from the previous scene's last character position, identical outfit, and final facial expression (no text/subtitles/captions).
 
                     Reply ONLY with valid JSON object:
                     {
@@ -1294,7 +1352,7 @@ class GeminiService(
                       "hook": "Scene 1 key dialog/hook",
                       "body": "Scenes 2-5 core drama summary",
                       "cta": "Scene 6 cliffhanger tease",
-                      "selfCritiqueNote": "Showrunner review of pacing, multi-cast blocking & audio balance",
+                      "selfCritiqueNote": "Showrunner review of scene-to-scene continuity, 10s pacing & dialog fit",
                       "estimatedSeconds": 60,
                       "scenes": [
                         {
@@ -1305,7 +1363,7 @@ class GeminiService(
                           "backgroundExtras": "${if (dramaSeriesProfile.includeBackgroundExtras) "nearby cafe patrons glancing discreetly in soft bokeh" else ""}",
                           "dialogAktor": "Character 1: '...' Character 2: '...'",
                           "narasiVo": "",
-                          "visualPrompt": "${aspectRatio.promptPrefix}35mm cinema blocking..."
+                          "visualPrompt": "${aspectRatio.promptPrefix}10-second continuous cinematic video, slow realistic pacing..."
                         }
                       ]
                     }
@@ -1325,14 +1383,17 @@ class GeminiService(
                     - $castBlock
                     $extrasRule
 
-                    STRUKTUR 6 ADEGAN WAJIB (10 detik/adegan, $timeSlotsList):
-                    1. Hook Konflik -> 2. Reaksi -> 3. Konflik Memanas -> 4. Titik Balik -> 5. Klimaks -> 6. Cliffhanger Menggantung + isi "cliffhangerSummary".
+                    ATURAN KESINAMBUNGAN KETAT 6 ADEGAN (WAJIB 10 DETIK/ADEGAN, $timeSlotsList — HAPUS KONSEP 5 DETIK):
+                    - Adegan 1 (Hook Konflik): Langsung buka dengan ketegangan tajam atau kejadian mengejutkan.
+                    - Adegan 2–3 (Eskalasi): Reaksi langsung dari kejadian Adegan 1, memperdalam konflik antar karakter.
+                    - Adegan 4–5 (Titik Balik / Pengkhianatan): Fakta baru/pengkhianatan terungkap yang membalikkan keadaan.
+                    - Adegan 6 (Cliffhanger): Akhir adegan yang menggantung dan memancing penonton lanjut ke episode berikutnya + isi "cliffhangerSummary".
 
-                    ATURAN DIALOG AKTOR & NARASI VO KONDISIONAL:
+                    ATURAN DIALOG 10 DETIK & VISUAL BERKELANJUTAN:
                     - "castInScene": array berisi 2 sampai 4 nama tokoh yang hadir di adegan ini.
-                    - "dialogAktor": WAJIB percakapan langsung sahut-menyahut antar-tokoh dalam Bahasa Indonesia natural (18–26 kata) agar diucapkan langsung oleh aktor Meta AI.
-                    - "narasiVo": Kalimat suara batin (inner monologue) / kilas balik / jembatan waktu — HANYA diisi jika adegan benar-benar membutuhkan VO. Jika adegan cukup kuat dengan dialog langsung, WAJIB kosongkan ""!
-                    - "visualPrompt": Arahan sinematik Bahasa Inggris padat (bloking kamera: two-shot, over-the-shoulder, close-up reaction, tanpa teks/subtitle di layar).
+                    - "dialogAktor": WAJIB percakapan langsung Bahasa Indonesia natural berjumlah TEPAT 12–16 kata per adegan agar pas mengisi video 10 detik dengan jeda emosi natural (tidak terburu-buru & tidak terpotong di akhir klip).
+                    - "narasiVo": Kalimat suara batin (inner monologue) / kilas balik — HANYA diisi jika adegan benar-benar membutuhkan VO. Jika adegan cukup kuat dengan dialog langsung, WAJIB kosongkan ""!
+                    - "visualPrompt": Arahan sinematik Bahasa Inggris padat diawali "${aspectRatio.promptPrefix}10-second continuous cinematic video, slow realistic pacing", wajib menyambung persis posisi, pakaian, dan ekspresi terakhir karakter dari adegan sebelumnya (tanpa teks/subtitle di layar).
 
                     Balas HANYA dalam JSON object valid:
                     {
@@ -1341,7 +1402,7 @@ class GeminiService(
                       "hook": "Ringkasan dialog pembuka Scene 1",
                       "body": "Ringkasan konflik Scene 2-5",
                       "cta": "Pancingan cliffhanger Scene 6",
-                      "selfCritiqueNote": "Catatan kualitas ritme drama, multi-cast & audio dialog/VO",
+                      "selfCritiqueNote": "Catatan kesinambungan antar adegan, ritme 10 detik & pasnya dialog 12-16 kata",
                       "estimatedSeconds": 60,
                       "scenes": [
                         {
@@ -1352,7 +1413,7 @@ class GeminiService(
                           "backgroundExtras": "${if (dramaSeriesProfile.includeBackgroundExtras) "beberapa pengunjung kafe di latar belakang blur alami" else ""}",
                           "dialogAktor": "Tokoh 1: '...' Tokoh 2: '...'",
                           "narasiVo": "",
-                          "visualPrompt": "${aspectRatio.promptPrefix}35mm cinematic blocking..."
+                          "visualPrompt": "${aspectRatio.promptPrefix}10-second continuous cinematic video, slow realistic pacing..."
                         }
                       ]
                     }
@@ -1484,7 +1545,7 @@ class GeminiService(
         runCatching {
             val raw = callGeminiJson(
                 prompt = prompt,
-                useGoogleSearch = !isDrama,
+                useGoogleSearch = false,
                 temperature = if (isDrama && previousScriptSummary.isBlank()) 1.15 else temperature,
                 topP = 0.95,
                 maxOutputTokens = 4096
@@ -1544,7 +1605,8 @@ class GeminiService(
                             sceneIndex = idx,
                             audienceTarget = audienceTarget,
                             aspectRatio = aspectRatio,
-                            storyGenre = storyGenre
+                            storyGenre = storyGenre,
+                            voEnabled = hasVo
                         )
                         val combinedDisplayVo = if (hasVo) narasiText else dialogText
                         add(
@@ -1691,7 +1753,8 @@ class GeminiService(
                         sceneIndex = sceneNum,
                         audienceTarget = audienceTarget,
                         aspectRatio = aspectRatio,
-                        storyGenre = storyGenre
+                        storyGenre = storyGenre,
+                        voEnabled = scene.voEnabled
                     )
                 } else {
                     buildConsistentVisualPrompt(
@@ -2048,7 +2111,7 @@ class GeminiService(
         if (apiKey.isBlank()) {
             throw IllegalStateException("GEMINI_API_KEY belum tersedia. Silakan masukkan API Key Gemini atau aktifkan Mode Demo.")
         }
-        val url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=$apiKey"
+        val url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=$apiKey"
         val bodyJson = JSONObject().apply {
             put(
                 "contents",
@@ -2077,31 +2140,64 @@ class GeminiService(
                 }
             )
         }
+        val payloadBytes = bodyJson.toString().toByteArray(Charsets.UTF_8)
 
-        val connection = (URL(url).openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            connectTimeout = 15000
-            readTimeout = 25000
-            doInput = true
-            doOutput = true
-            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+        fun executeRequestOnce(): Pair<Int, String> {
+            val connection = (URL(url).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 15000
+                readTimeout = 25000
+                doInput = true
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            }
+            return try {
+                connection.outputStream.use { os ->
+                    os.write(payloadBytes)
+                    os.flush()
+                }
+                val code = connection.responseCode
+                val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+                val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                code to body
+            } finally {
+                connection.disconnect()
+            }
         }
 
-        val (finalCode, finalRawBody) = try {
-            connection.outputStream.use { os ->
-                os.write(bodyJson.toString().toByteArray(Charsets.UTF_8))
-                os.flush()
+        fun isQuotaOrRateLimit(code: Int, body: String): Boolean {
+            return code == 429 || (code !in 200..299 && (
+                body.contains("RESOURCE_EXHAUSTED", ignoreCase = true) ||
+                    body.contains("Quota exceeded", ignoreCase = true) ||
+                    body.contains("rate limit", ignoreCase = true)
+                ))
+        }
+
+        var (finalCode, finalRawBody) = executeRequestOnce()
+        if (isQuotaOrRateLimit(finalCode, finalRawBody)) {
+            try {
+                Thread.sleep(5_000L)
+            } catch (ie: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw IllegalStateException("Proses dihentikan saat menunggu jeda ulang kuota Gemini (429).", ie)
             }
-            val code = connection.responseCode
-            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
-            val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-            code to body
-        } finally {
-            connection.disconnect()
+            val retryResult = executeRequestOnce()
+            finalCode = retryResult.first
+            finalRawBody = retryResult.second
         }
 
         if (finalCode !in 200..299) {
-            throw IllegalStateException("Gemini API error ($finalCode): ${finalRawBody.take(180)}")
+            val userError = when {
+                isQuotaOrRateLimit(finalCode, finalRawBody) ->
+                    "Kuota Gemini API penuh (Error 429: batas permintaan tercapai). Sistem sudah mencoba ulang 1x setelah 5 detik. Tunggu 30–60 detik lalu coba lagi, atau aktifkan Mode Demo."
+                finalCode == 401 || finalCode == 403 ->
+                    "API Key Gemini tidak valid atau akses ditolak ($finalCode). Periksa API Key Anda di badge status pojok kanan atas."
+                finalCode == 404 ->
+                    "Model Gemini (gemini-2.5-flash) tidak ditemukan (404): ${finalRawBody.take(140)}"
+                else ->
+                    "Gagal menghubungi Gemini API ($finalCode): ${finalRawBody.take(160)}"
+            }
+            throw IllegalStateException(userError)
         }
         val root = JSONObject(finalRawBody)
         val candidates = root.optJSONArray("candidates")
@@ -2504,8 +2600,8 @@ class GeminiService(
             val isCta = idx == safeSceneCount
 
             val roleLabel = when {
-                isDrama && isEnglish -> listOf("Conflict Hook", "Reaction", "Escalating Conflict", "Turning Point", "Climax", "Suspenseful Cliffhanger")[idx - 1]
-                isDrama -> listOf("Hook Konflik", "Reaksi", "Konflik Memanas", "Titik Balik", "Klimaks", "Cliffhanger Menggantung")[idx - 1]
+                isDrama && isEnglish -> listOf("Conflict Hook", "Escalation 1", "Escalation 2", "Turning Point / Betrayal", "Climax Reveal", "Cliffhanger")[idx - 1]
+                isDrama -> listOf("Hook Konflik", "Eskalasi 1", "Eskalasi 2", "Titik Balik / Pengkhianatan", "Klimaks Pengakuan", "Cliffhanger")[idx - 1]
                 isHook -> "Hook"
                 isCta -> "CTA"
                 isEnglish && contentGoal == ContentGoal.SALES_AFFILIATE -> listOf("Pain & Solution", "Product Demo", "Real Proof", "Daily Outcome", "Comparison", "Value Recap")[(idx - 2) % 6]
@@ -2531,20 +2627,20 @@ class GeminiService(
             val n2 = activeCastNames.getOrElse(1) { "Tokoh 2" }
             val n3 = activeCastNames.getOrElse(2) { "Tokoh 3" }
             val dramaDialogsId = listOf(
-                "$n1: 'Kenapa pesan rahasia ini justru dikirim atas namamu malam tadi?' $n2: 'Aku juga baru melihatnya barusan—ada yang menjebak kita!'",
-                "$n2: 'Jangan langsung menuduh sebelum kita dengar penjelasan saksi di luar.' $n3: 'Kalian pikir masih ada waktu untuk membatalkan semuanya?'",
-                "$n1: 'Kalau bukan kalian berdua, lalu siapa yang menyimpan salinan perjanjian ini?' $n2: 'Lihat cap tanggal di sudut kanan kertas itu!'",
-                "$n3: 'Semua keputusan sudah disahkan dan kalian tak punya bukti apa-apa.' $n1: 'Salah—rekaman suaramu barusan sudah tersimpan rapi di ponselku.'",
-                "$n2: 'Tunggu, lihat notifikasi yang barusan masuk ke layar utama!' $n3: 'Bagaimana caramu menemukan dokumen itu secepat ini?'",
-                "$n1: 'Sekarang semua orang tahu kebenarannya—tunggu, siapa yang mengetuk pintu depan?' $n2: 'Jangan buka sebelum kita lihat dari jendela!'"
+                "$n1: 'Kenapa pesan rahasia ini memakai namamu barusan?' $n2: 'Aku dijebak orang dalam malam tadi!'",
+                "$n2: 'Tenang dulu, kita cek saksi luar.' $n3: 'Terlambat, semua bukti sudah hampir hangus.'",
+                "$n1: 'Lalu siapa yang mengganti tanda tangan perjanjian?' $n2: 'Lihat cap tanggal di sudut kanan!'",
+                "$n3: 'Kalian tak punya bukti sah.' $n1: 'Salah, rekaman pengakuanmu barusan tersimpan di ponselku.'",
+                "$n2: 'Jadi selama ini kamu yang membocorkan data kami?' $n3: 'Aku terpaksa menyelamatkan diriku sendiri!'",
+                "$n1: 'Semua kebenaran terbongkar sekarang—tunggu, siapa mengetuk di luar?' $n2: 'Jangan buka pintu itu sekarang!'"
             )
             val dramaDialogsEn = listOf(
-                "$n1: 'Why does this confidential message carry your personal seal?' $n2: 'Wait—someone cloned my account right before midnight!'",
-                "$n2: 'Hold on and check the visitor log before jumping to conclusions.' $n3: 'Too late, the committee already locked the final vote.'",
-                "$n1: 'If neither of you opened the envelope, who changed the date?' $n2: 'Look closely at the signature line under the lamp.'",
-                "$n3: 'You have zero proof left to challenge tomorrow morning.' $n1: 'Wrong—I backed up the entire voice memo ten minutes ago.'",
-                "$n2: 'Stop talking and look at the monitor screen right now!' $n3: 'Who gave you clearance to view that private folder?'",
-                "$n1: 'Everyone just heard the truth—wait, whose footsteps just stopped outside?' $n2: 'Stay back until we check the hallway window!'"
+                "$n1: 'Why does this confidential note carry your seal?' $n2: 'Wait, someone cloned my account!'",
+                "$n2: 'Calm down and check the visitor log.' $n3: 'Too late, the committee locked everything.'",
+                "$n1: 'Then who forged the signature inside?' $n2: 'Look closely under the warm desk lamp!'",
+                "$n3: 'You hold zero proof against me.' $n1: 'Wrong, I recorded your voice memo earlier.'",
+                "$n2: 'So you betrayed our team from the start?' $n3: 'I had no other choice tonight!'",
+                "$n1: 'Everyone knows the truth—wait, whose footsteps stopped outside?' $n2: 'Stay back, do not open it!'"
             )
             val dramaExtrasPool = if (dramaSeriesProfile.includeBackgroundExtras) {
                 listOf(
@@ -2652,7 +2748,8 @@ class GeminiService(
                     sceneIndex = idx,
                     audienceTarget = audienceTarget,
                     aspectRatio = aspectRatio,
-                    storyGenre = storyGenre
+                    storyGenre = storyGenre,
+                    voEnabled = narasiDrama.isNotBlank()
                 )
             } else {
                 buildConsistentVisualPrompt(
