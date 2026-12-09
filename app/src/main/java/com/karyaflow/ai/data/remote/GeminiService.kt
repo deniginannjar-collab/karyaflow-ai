@@ -1628,7 +1628,11 @@ class GeminiService(
                 "Ucapkan dalam Bahasa Indonesia natural (${storyGenre.ttsMoodId}) yang jernih, penuh penghayatan, dan berkarakter:\n\n$cleanScript"
             }
 
-            val url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-tts:generateContent?key=$apiKey"
+            val ttsModels = listOf(
+                "gemini-3.8-flash-lite-tts",
+                "gemini-2.5-pro-preview-tts",
+                "gemini-3.5-flash-lite"
+            )
             val bodyJson = JSONObject().apply {
                 put(
                     "contents",
@@ -1660,54 +1664,88 @@ class GeminiService(
                 )
             }
 
-            val request = Request.Builder()
-                .url(url)
-                .post(bodyJson.toString().toRequestBody(jsonMediaType))
-                .build()
+            var resolvedBytes: ByteArray? = null
+            var resolvedMimeType = "audio/L16;rate=24000"
+            var lastErrorMsg = "Gemini TTS gagal menghasilkan audio."
 
-            client.newCall(request).execute().use { response ->
-                val rawBody = response.body?.string().orEmpty()
-                if (!response.isSuccessful) {
-                    throw IllegalStateException("Gemini TTS error (${response.code}): ${rawBody.take(180)}")
-                }
-                val root = JSONObject(rawBody)
-                val candidates = root.optJSONArray("candidates")
-                    ?: throw IllegalStateException("Respons Gemini TTS kosong.")
-                val parts = candidates.getJSONObject(0).getJSONObject("content").getJSONArray("parts")
-                var inlineData: JSONObject? = null
-                for (i in 0 until parts.length()) {
-                    val candidatePart = parts.getJSONObject(i)
-                    if (candidatePart.has("inlineData")) {
-                        inlineData = candidatePart.getJSONObject("inlineData")
-                        break
+            for ((idx, ttsModel) in ttsModels.withIndex()) {
+                val url = "https://generativelanguage.googleapis.com/v1beta/models/$ttsModel:generateContent?key=$apiKey"
+                val request = Request.Builder()
+                    .url(url)
+                    .post(bodyJson.toString().toRequestBody(jsonMediaType))
+                    .build()
+
+                var attemptBytes: ByteArray? = null
+                client.newCall(request).execute().use { response ->
+                    val rawBody = response.body?.string().orEmpty()
+                    if (!response.isSuccessful) {
+                        lastErrorMsg = "Gemini TTS error (${response.code}): ${rawBody.take(180)}"
+                        val isModelFallbackable = response.code == 404 || response.code == 400
+                        if (!isModelFallbackable || idx >= ttsModels.lastIndex) {
+                            throw IllegalStateException(lastErrorMsg)
+                        }
+                    } else {
+                        val root = JSONObject(rawBody)
+                        val candidates = root.optJSONArray("candidates")
+                        val parts = candidates?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
+                        var inlineData: JSONObject? = null
+                        if (parts != null) {
+                            for (i in 0 until parts.length()) {
+                                val candidatePart = parts.getJSONObject(i)
+                                if (candidatePart.has("inlineData")) {
+                                    inlineData = candidatePart.getJSONObject("inlineData")
+                                    break
+                                }
+                            }
+                        }
+                        if (inlineData == null) {
+                            lastErrorMsg = "Audio inlineData tidak ditemukan di respons Gemini TTS ($ttsModel)."
+                            if (idx >= ttsModels.lastIndex) {
+                                throw IllegalStateException(lastErrorMsg)
+                            }
+                        } else {
+                            val base64Audio = inlineData.getString("data")
+                            resolvedMimeType = inlineData.optString("mimeType", "audio/L16;rate=24000")
+                            val decoded = Base64.decode(base64Audio, Base64.DEFAULT)
+                            if (decoded.isEmpty()) {
+                                lastErrorMsg = "Data audio Gemini TTS kosong ($ttsModel)."
+                                if (idx >= ttsModels.lastIndex) {
+                                    throw IllegalStateException(lastErrorMsg)
+                                }
+                            } else {
+                                attemptBytes = decoded
+                            }
+                        }
                     }
                 }
-                val dataObj = inlineData ?: throw IllegalStateException("Audio inlineData tidak ditemukan di respons Gemini TTS.")
-                val base64Audio = dataObj.getString("data")
-                val mimeType = dataObj.optString("mimeType", "audio/L16;rate=24000")
-                val decodedBytes = Base64.decode(base64Audio, Base64.DEFAULT)
-                if (decodedBytes.isEmpty()) throw IllegalStateException("Data audio Gemini TTS kosong.")
 
-                val isAlreadyWav = decodedBytes.size >= 4 &&
-                    decodedBytes[0] == 'R'.code.toByte() &&
-                    decodedBytes[1] == 'I'.code.toByte() &&
-                    decodedBytes[2] == 'F'.code.toByte() &&
-                    decodedBytes[3] == 'F'.code.toByte()
-
-                val finalBytes = if (isAlreadyWav || mimeType.contains("wav", ignoreCase = true)) {
-                    decodedBytes
-                } else {
-                    val sampleRate = Regex("rate=(\\d+)").find(mimeType)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 24000
-                    wrapPcm16AsWav(decodedBytes, sampleRate = sampleRate, channels = 1, bitsPerSample = 16)
+                if (attemptBytes != null) {
+                    resolvedBytes = attemptBytes
+                    break
                 }
-
-                outFile.parentFile?.mkdirs()
-                if (outFile.exists()) outFile.delete()
-                FileOutputStream(outFile).use { fos ->
-                    fos.write(finalBytes)
-                }
-                outFile
             }
+
+            val decodedBytes = resolvedBytes ?: throw IllegalStateException(lastErrorMsg)
+
+            val isAlreadyWav = decodedBytes.size >= 4 &&
+                decodedBytes[0] == 'R'.code.toByte() &&
+                decodedBytes[1] == 'I'.code.toByte() &&
+                decodedBytes[2] == 'F'.code.toByte() &&
+                decodedBytes[3] == 'F'.code.toByte()
+
+            val finalBytes = if (isAlreadyWav || resolvedMimeType.contains("wav", ignoreCase = true)) {
+                decodedBytes
+            } else {
+                val sampleRate = Regex("rate=(\\d+)").find(resolvedMimeType)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 24000
+                wrapPcm16AsWav(decodedBytes, sampleRate = sampleRate, channels = 1, bitsPerSample = 16)
+            }
+
+            outFile.parentFile?.mkdirs()
+            if (outFile.exists()) outFile.delete()
+            FileOutputStream(outFile).use { fos ->
+                fos.write(finalBytes)
+            }
+            outFile
         }
     }
 
@@ -1754,9 +1792,13 @@ class GeminiService(
         if (apiKey.isBlank()) {
             throw IllegalStateException("GEMINI_API_KEY belum tersedia. Silakan masukkan API Key Gemini atau aktifkan Mode Demo.")
         }
-        val url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=$apiKey"
+        val candidateModels = listOf(
+            "gemini-3.5-flash-lite",
+            "gemini-2.5-pro"
+        )
 
-        fun executeCall(withSearchTool: Boolean): Pair<Int, String> {
+        fun executeCall(modelName: String, withSearchTool: Boolean): Pair<Int, String> {
+            val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelName:generateContent?key=$apiKey"
             val bodyJson = JSONObject().apply {
                 put(
                     "contents",
@@ -1795,16 +1837,30 @@ class GeminiService(
             }
         }
 
-        var (code, rawBody) = executeCall(useGoogleSearch)
-        if ((code == 400 || code == 403) && useGoogleSearch) {
-            val retry = executeCall(false)
-            code = retry.first
-            rawBody = retry.second
+        var finalCode = 0
+        var finalRawBody = ""
+        for ((index, modelName) in candidateModels.withIndex()) {
+            var (code, rawBody) = executeCall(modelName, useGoogleSearch)
+            if ((code == 400 || code == 403) && useGoogleSearch) {
+                val retry = executeCall(modelName, false)
+                code = retry.first
+                rawBody = retry.second
+            }
+            finalCode = code
+            finalRawBody = rawBody
+            if (code in 200..299) {
+                break
+            }
+            val hasFallback = index < candidateModels.lastIndex
+            if (code != 404 || !hasFallback) {
+                throw IllegalStateException("Gemini API error ($code): ${rawBody.take(180)}")
+            }
         }
-        if (code !in 200..299) {
-            throw IllegalStateException("Gemini API error ($code): ${rawBody.take(180)}")
+
+        if (finalCode !in 200..299) {
+            throw IllegalStateException("Gemini API error ($finalCode): ${finalRawBody.take(180)}")
         }
-        val root = JSONObject(rawBody)
+        val root = JSONObject(finalRawBody)
         val candidates = root.optJSONArray("candidates")
             ?: throw IllegalStateException("Respons Gemini kosong.")
         val first = candidates.getJSONObject(0)
