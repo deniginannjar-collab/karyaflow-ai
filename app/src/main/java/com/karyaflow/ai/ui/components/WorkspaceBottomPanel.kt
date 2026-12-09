@@ -3170,6 +3170,62 @@ fun TrendAnalysisFolderSection(
     }
 }
 
+fun buildFullScriptExportText(
+    script: VideoScript,
+    profile: DramaSeriesProfile,
+    isDrama: Boolean,
+    perSceneSec: Int,
+    aspectRatio: String
+): String {
+    return buildString {
+        if (isDrama && profile.seriesTitle.isNotBlank()) {
+            appendLine("=== ${profile.seriesTitle.uppercase()} (EPISODE ${profile.episodeNumber}) ===")
+            if (profile.mainLocation.isNotBlank()) {
+                appendLine("Lokasi Utama: ${profile.mainLocation}")
+            }
+            if (profile.castMembers.isNotEmpty()) {
+                appendLine("Karakter: ${profile.castMembers.joinToString(", ")}")
+            }
+            if (profile.characterBible.isNotBlank()) {
+                appendLine()
+                appendLine("[CHARACTER BIBLE]")
+                appendLine(profile.characterBible)
+            }
+            appendLine()
+        } else {
+            appendLine("=== SKENARIO KARYAFLOW STUDIO (${script.scenes.size} ADEGAN · ${aspectRatio}) ===")
+            if (script.masterVisualAnchor.isNotBlank()) {
+                appendLine("Master Visual Anchor: ${script.masterVisualAnchor}")
+            }
+            appendLine()
+        }
+
+        script.scenes.forEach { scene ->
+            val startSec = (scene.sceneIndex - 1) * perSceneSec
+            val endSec = scene.sceneIndex * perSceneSec
+            val timeWindow = String.format("%02d:%02d - %02d:%02d", startSec / 60, startSec % 60, endSec / 60, endSec % 60)
+            appendLine("--------------------------------------------------")
+            appendLine("[ADEGAN ${scene.sceneIndex}] (${scene.roleLabel.ifBlank { "Adegan" }} · $timeWindow · ${perSceneSec}s)")
+            if (scene.castInScene.isNotEmpty()) {
+                appendLine("Karakter: ${scene.castInScene.joinToString(", ")}")
+            }
+            val dialogOrVo = if (isDrama) scene.dialogAktor.ifBlank { scene.voiceOverLine } else scene.voiceOverLine
+            appendLine(if (isDrama) "Dialog: $dialogOrVo" else "VO: $dialogOrVo")
+            if (scene.narasiVo.isNotBlank() && scene.voEnabled) {
+                appendLine("Narasi VO: ${scene.narasiVo}")
+            }
+            appendLine()
+            appendLine("Prompt Visual:")
+            appendLine(scene.visualPrompt)
+            appendLine()
+        }
+        appendLine("--------------------------------------------------")
+        if (script.cliffhangerSummary.isNotBlank()) {
+            appendLine("Cliffhanger / CTA: ${script.cliffhangerSummary}")
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ScriptWriterFolderSection(
@@ -3308,12 +3364,37 @@ fun ScriptWriterFolderSection(
                 }
             }
         } else {
-            Text(
-                text = "SKENARIO LENGKAP ($scCount ADEGAN · ${scCount * perSceneSec}s · ${aspectOption.code})",
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                color = CyanGlow
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "SKENARIO LENGKAP ($scCount ADEGAN · ${scCount * perSceneSec}s · ${aspectOption.code})",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = CyanGlow,
+                    modifier = Modifier.weight(1f)
+                )
+                Surface(
+                    modifier = Modifier.clickable {
+                        val fullTxt = buildFullScriptExportText(script, profile, isDrama, perSceneSec, aspectOption.code)
+                        onCopyPromptText("Skenario Lengkap (.txt)", fullTxt)
+                    },
+                    shape = RoundedCornerShape(8.dp),
+                    color = ElevatedIndigo,
+                    border = BorderStroke(1.dp, CyanGlow.copy(alpha = 0.5f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(Icons.Rounded.ContentCopy, contentDescription = null, tint = CyanGlow, modifier = Modifier.size(12.dp))
+                        Text("Salin Skenario (.txt)", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = CrispWhite)
+                    }
+                }
+            }
 
             script.scenes.forEach { scene ->
                 val startSec = (scene.sceneIndex - 1) * perSceneSec

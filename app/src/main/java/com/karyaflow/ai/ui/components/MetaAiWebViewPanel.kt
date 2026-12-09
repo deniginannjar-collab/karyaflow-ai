@@ -1391,6 +1391,22 @@ internal fun buildFinalMetaAiPrompt(
     val isDrama = contentGoal == ContentGoal.DRAMA_SERIES
     val durSec = if (isDrama) 10 else scene.durationSec.coerceAtLeast(5)
 
+    if (isDrama) {
+        val rawVp = scene.visualPrompt.trim()
+        val isMasterDramaBoxPrompt = rawVp.contains("vertical cinematic drama", ignoreCase = true) ||
+            rawVp.contains("says in Indonesian:", ignoreCase = true) ||
+            rawVp.contains("Exactly 3 people in the room", ignoreCase = true)
+
+        if (isMasterDramaBoxPrompt) {
+            val prefix = if (refPrefix.isNotBlank()) refPrefix else ""
+            return if (prefix.isNotBlank() && !rawVp.startsWith(prefix)) {
+                "$prefix$rawVp"
+            } else {
+                rawVp
+            }
+        }
+    }
+
     var body = GeminiService.stripTrailingDialogDirectives(scene.visualPrompt)
     body = body.replace(Regex("^Vertical 9:16( portrait)? aspect ratio[^,]*,\\s*", RegexOption.IGNORE_CASE), "")
     body = body.replace(Regex("^Horizontal 16:9( widescreen cinema)? aspect ratio[^,]*,\\s*", RegexOption.IGNORE_CASE), "")
@@ -1418,12 +1434,17 @@ internal fun buildFinalMetaAiPrompt(
     val usesSeparateGeminiVo = !isDrama || scene.voEnabled || dialogDirectiveBlock.isBlank()
 
     if (isDrama) {
-        val continuityDirective = if (scene.sceneIndex > 1) {
-            "10-second continuous video, continuing directly from previous scene in the exact same room with every character from previous scene still present and visibly reacting, wearing exact same outfit colors, showing physical retrieval action first before holding any new prop"
-        } else {
-            "10-second continuous video, natural two-phase opening with seconds 0-4 silent establishing shot and visual trigger before speaking (no shouting at second 0) and seconds 4-10 gradual emotional dialogue, establishing exact outfit colors, positions, and room lighting"
+        val continuityDirective = when (scene.sceneIndex) {
+            1 -> "10-second continuous video, natural two-phase opening with seconds 0-4 silent establishing shot and visual trigger before speaking (no shouting at second 0) and seconds 4-10 gradual emotional dialogue, establishing exact outfit colors, sleeve cuts, positions, and room lighting"
+            6 -> "10-second continuous video, continuing directly from previous scene in the exact same room with every character from previous scene still present and visibly reacting, wearing exact same outfit colors, showing physical retrieval action first before holding any evidence prop (such as ultrasound photo, will, or ring) matching climax dialogue"
+            else -> "10-second continuous video, continuing directly from previous scene in the exact same room with every character from previous scene still present and visibly reacting, wearing exact same outfit colors, showing physical retrieval action first before holding any new prop"
         }
-        val dramaVisualBase = "${refPrefix}${aspectRatio.promptPrefix}10-second continuous cinematic video, slow realistic pacing, $continuityDirective: $body"
+        val lockedThreePeople = if (body.contains("Exactly 3 people in the room", ignoreCase = true)) {
+            body
+        } else {
+            "Exactly 3 people in the room, no background extras, no duplicate reflections: $body"
+        }
+        val dramaVisualBase = "${refPrefix}${aspectRatio.promptPrefix}10-second continuous cinematic video, slow realistic pacing. $lockedThreePeople, $continuityDirective"
         return if (usesSeparateGeminiVo) {
             "$dramaVisualBase, ${GeminiService.SILENT_VO_ACTING_INSTRUCTION}, ${GeminiService.CLEAN_FRAME_NEGATIVE_REGULAR}"
         } else {

@@ -446,6 +446,10 @@ class KaryaFlowViewModel(
                         errorMessage = null
                     )
                 }
+                withContext(Dispatchers.IO) {
+                    videoManager.resetProductionFiles(includeFinalOutputs = false)
+                }
+                refreshLocalVideos()
                 val result = repository.generateDramaSeriesAndDraftEpisode(
                     niche = niche,
                     isNextEpisode = isNextEpisode,
