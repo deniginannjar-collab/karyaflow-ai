@@ -44,8 +44,8 @@ import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.BitmapOverlay
 import androidx.media3.effect.OverlayEffect
+import androidx.media3.effect.OverlaySettings
 import androidx.media3.effect.Presentation
-import androidx.media3.effect.StaticOverlaySettings
 import androidx.media3.effect.TextureOverlay
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
@@ -556,7 +556,7 @@ class VideoProductionManager(private val context: Context) {
                                         isLandscape = (aspectRatioCode == "16:9")
                                     )
                                     overlayBitmaps.add(subBmp)
-                                    val overlaySettings = StaticOverlaySettings.Builder()
+                                    val overlaySettings = OverlaySettings.Builder()
                                         .setBackgroundFrameAnchor(0f, -0.78f)
                                         .setOverlayFrameAnchor(0f, 0f)
                                         .build()

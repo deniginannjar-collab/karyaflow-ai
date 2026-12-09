@@ -430,7 +430,7 @@ private fun StudioTopAppBar(
                         border = BorderStroke(1.dp, ElectricIndigo.copy(alpha = 0.55f))
                     ) {
                         Text(
-                            text = "v1.0.15",
+                            text = "v1.0.16",
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
