@@ -56,11 +56,12 @@ class GeminiService(
         get() = resolveApiKey().isNotBlank()
 
     companion object {
-        const val PRIMARY_TEXT_MODEL = "gemini-3.5-flash-lite"
+        const val PRIMARY_TEXT_MODEL = "gemini-3.1-flash-lite"
         val TEXT_MODEL_FALLBACK_CHAIN = listOf(
-            "gemini-3.5-flash-lite",
+            "gemini-3.1-flash-lite",
             "gemini-3.8-flash",
-            "gemini-3.6-flash"
+            "gemini-3.6-flash",
+            "gemini-3.5-flash-lite"
         )
         val TTS_MODEL_FALLBACK_CHAIN = listOf(
             "gemini-3.8-flash-lite-tts",
@@ -2294,20 +2295,24 @@ class GeminiService(
             }
         }
 
-        fun isQuotaOrRateLimit(code: Int, body: String): Boolean {
-            return code == 429 || (code !in 200..299 && (
-                body.contains("RESOURCE_EXHAUSTED", ignoreCase = true) ||
-                    body.contains("Quota exceeded", ignoreCase = true) ||
-                    body.contains("rate limit", ignoreCase = true)
-                ))
+        fun isServerBusyOrRateLimit(code: Int, body: String): Boolean {
+            val lower = body.lowercase()
+            return code == 429 || code == 503 || code == 500 || code == 502 || code == 504 ||
+                lower.contains("resource_exhausted") ||
+                lower.contains("quota exceeded") ||
+                lower.contains("rate limit") ||
+                lower.contains("high demand") ||
+                lower.contains("overloaded") ||
+                lower.contains("unavailable") ||
+                lower.contains("server error")
         }
 
         fun isModelNotFound(code: Int, body: String): Boolean {
-            return code == 404 || (code !in 200..299 && (
-                body.contains("NOT_FOUND", ignoreCase = true) ||
-                    body.contains("no longer available", ignoreCase = true) ||
-                    body.contains("is not found for API version", ignoreCase = true)
-                ))
+            val lower = body.lowercase()
+            return code == 404 ||
+                lower.contains("not_found") ||
+                lower.contains("no longer available") ||
+                lower.contains("is not found for api version")
         }
 
         var lastTriedModel = PRIMARY_TEXT_MODEL
@@ -2316,22 +2321,50 @@ class GeminiService(
 
         for ((idx, modelName) in TEXT_MODEL_FALLBACK_CHAIN.withIndex()) {
             lastTriedModel = modelName
-            val (code, body) = executeRequestOnce(modelName)
-            finalCode = code
-            finalRawBody = body
-            if (finalCode in 200..299) {
+            var success = false
+            var attempt = 0
+            val maxAttempts = 2
+
+            while (attempt < maxAttempts && !success) {
+                attempt++
+                val (code, body) = executeRequestOnce(modelName)
+                finalCode = code
+                finalRawBody = body
+
+                if (finalCode in 200..299) {
+                    success = true
+                    break
+                }
+
+                val shouldRetryOrFallback = isModelNotFound(finalCode, finalRawBody) || isServerBusyOrRateLimit(finalCode, finalRawBody)
+                if (!shouldRetryOrFallback) {
+                    break
+                }
+
+                if (attempt < maxAttempts) {
+                    // Exponential backoff retry: 2s on 1st retry, 4s on 2nd retry
+                    val backoffMs = if (attempt == 1) 2_000L else 4_000L
+                    runCatching { Thread.sleep(backoffMs) }
+                }
+            }
+
+            if (success) {
                 break
             }
-            val shouldFallback = isModelNotFound(finalCode, finalRawBody) || isQuotaOrRateLimit(finalCode, finalRawBody)
-            if (!shouldFallback || idx == TEXT_MODEL_FALLBACK_CHAIN.lastIndex) {
+
+            val shouldMoveToNextModel = isModelNotFound(finalCode, finalRawBody) || isServerBusyOrRateLimit(finalCode, finalRawBody)
+            if (!shouldMoveToNextModel || idx == TEXT_MODEL_FALLBACK_CHAIN.lastIndex) {
                 break
             }
+
+            // Jeda antar model cadangan
+            runCatching { Thread.sleep(1_500L) }
         }
 
         if (finalCode !in 200..299) {
             val userError = when {
-                isQuotaOrRateLimit(finalCode, finalRawBody) ->
-                    "Kuota Gemini API pada semua model (${TEXT_MODEL_FALLBACK_CHAIN.joinToString(" → ")}) penuh (Error 429: batas permintaan tercapai). Tunggu 30–60 detik lalu coba lagi, atau aktifkan Mode Demo."
+                isServerBusyOrRateLimit(finalCode, finalRawBody) ->
+                    "Server Gemini sedang mengalami lonjakan trafik tinggi (Error 503 / High Demand). Sistem telah mencoba otomatis dengan backoff dan model cadangan (${TEXT_MODEL_FALLBACK_CHAIN.joinToString(" → ")}). Silakan tunggu 15–30 detik lalu coba lagi, atau aktifkan Mode Demo."
                 finalCode == 401 || finalCode == 403 ->
                     "API Key Gemini tidak valid atau akses ditolak ($finalCode). Periksa API Key Anda di badge status pojok kanan atas."
                 isModelNotFound(finalCode, finalRawBody) ->

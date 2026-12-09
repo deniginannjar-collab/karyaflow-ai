@@ -772,7 +772,7 @@ private fun StudioTopAppBar(
                     border = BorderStroke(1.dp, ElectricIndigo.copy(alpha = 0.45f))
                 ) {
                     Text(
-                        text = "v1.0.22 • ${aspectOption.code}",
+                        text = "v1.0.23 • ${aspectOption.code}",
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
                         fontSize = 10.sp,
                         fontWeight = FontWeight.SemiBold,
