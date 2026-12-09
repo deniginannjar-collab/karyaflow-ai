@@ -296,6 +296,17 @@ class PreferencesStore(context: Context) {
             .apply()
     }
 
+    fun clearActiveEpisodeScriptCache() {
+        prefs.edit()
+            .remove(KEY_DRAMA_SERIES_TITLE)
+            .remove(KEY_DRAMA_SYNOPSIS)
+            .remove(KEY_DRAMA_CHARACTER_BIBLE)
+            .remove(KEY_DRAMA_LAST_CLIFFHANGER)
+            .remove(KEY_DRAMA_MAIN_LOCATION)
+            .remove(KEY_DRAMA_CAST_MEMBERS)
+            .apply()
+    }
+
     companion object {
         private const val KEY_ASPECT_RATIO = "selected_aspect_ratio"
         private const val KEY_STORY_GENRE = "selected_story_genre"

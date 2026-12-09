@@ -3,6 +3,7 @@ package com.karyaflow.ai.ui
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.webkit.ValueCallback
+import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -67,6 +68,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -107,6 +109,7 @@ import com.karyaflow.ai.ui.theme.StudioEmerald
 import com.karyaflow.ai.ui.theme.StudioInputBg
 import com.karyaflow.ai.ui.theme.StudioRed
 import com.karyaflow.ai.ui.theme.studioTextFieldColors
+import kotlinx.coroutines.launch
 
 @Composable
 fun KaryaFlowDashboardScreen(
@@ -139,6 +142,7 @@ fun KaryaFlowDashboardScreen(
     onUpdateDramaScriptScene: (Int, String, String, Boolean, String) -> Unit,
     onApproveScript: () -> Unit,
     onRegenerateScript: (String) -> Unit,
+    onRegenerateScriptLive: suspend (String) -> Result<Unit> = { Result.success(Unit) },
     onCopyPromptText: (String, String) -> Unit,
     onSpeakVo: (String) -> Unit,
     onStopVo: () -> Unit,
@@ -194,6 +198,7 @@ fun KaryaFlowDashboardScreen(
                 onSelectIdea = onSelectIdea,
                 onSelectWorkflowStep = onSelectWorkflowStep,
                 onRegenerateScript = onRegenerateScript,
+                onRegenerateScriptLive = onRegenerateScriptLive,
                 onApproveScript = onApproveScript,
                 onToggleFullScreenMetaAi = onToggleFullScreenMetaAi,
                 onMergeFinal30sVideo = onMergeFinal30sVideo,
@@ -322,6 +327,7 @@ fun KaryaFlowDashboardScreen(
                 onUpdateDramaScriptScene = onUpdateDramaScriptScene,
                 onApproveScript = onApproveScript,
                 onRegenerateScript = onRegenerateScript,
+                onRegenerateScriptLive = onRegenerateScriptLive,
                 onCopyPromptText = onCopyPromptText,
                 onSpeakVo = onSpeakVo,
                 onStopVo = onStopVo,
@@ -430,7 +436,7 @@ private fun StudioTopAppBar(
                         border = BorderStroke(1.dp, ElectricIndigo.copy(alpha = 0.55f))
                     ) {
                         Text(
-                            text = "v1.0.17",
+                            text = "v1.0.18",
                             modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
                             fontSize = 9.sp,
                             fontWeight = FontWeight.Bold,
@@ -1451,6 +1457,7 @@ private fun StickyBottomActionBar(
     onSelectIdea: (VideoIdea) -> Unit,
     onSelectWorkflowStep: (WorkflowStep) -> Unit,
     onRegenerateScript: (String) -> Unit,
+    onRegenerateScriptLive: suspend (String) -> Result<Unit>,
     onApproveScript: () -> Unit,
     onToggleFullScreenMetaAi: (Boolean) -> Unit,
     onMergeFinal30sVideo: () -> Unit,
@@ -1459,6 +1466,9 @@ private fun StickyBottomActionBar(
     onApproveVideo: () -> Unit,
     onProceedToAnalytics: () -> Unit
 ) {
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+    var isRevising by remember { mutableStateOf(false) }
     val isDrama = state.contentGoal == ContentGoal.DRAMA_SERIES
     val scCount = state.scenes.size.takeIf { it > 0 } ?: if (isDrama) 6 else state.selectedSceneCount
     val perSceneSec = state.scenes.firstOrNull()?.durationSec?.coerceAtLeast(5) ?: if (isDrama) 10 else 5
@@ -1554,21 +1564,49 @@ private fun StickyBottomActionBar(
                         }
                     } else {
                         OutlinedButton(
-                            onClick = { onRegenerateScript("") },
-                            enabled = !state.isLoading,
+                            onClick = {
+                                if (!isRevising && !state.isLoading) {
+                                    coroutineScope.launch {
+                                        isRevising = true
+                                        try {
+                                            val res = onRegenerateScriptLive("")
+                                            res.onFailure { err ->
+                                                Toast.makeText(
+                                                    context,
+                                                    err.message ?: "Gagal menghubungi Gemini AI.",
+                                                    Toast.LENGTH_LONG
+                                                ).show()
+                                            }
+                                        } finally {
+                                            isRevising = false
+                                        }
+                                    }
+                                }
+                            },
+                            enabled = !state.isLoading && !isRevising,
                             modifier = Modifier
                                 .weight(1f)
                                 .defaultMinSize(minHeight = 48.dp),
                             shape = RoundedCornerShape(14.dp),
                             border = BorderStroke(1.dp, CardBorder)
                         ) {
-                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp), tint = CoolGray)
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Revisi AI", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = CrispWhite, maxLines = 1)
+                            if (isRevising || state.isLoading) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = CyanGlow
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Revisi...", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = CyanGlow, maxLines = 1)
+                            } else {
+                                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp), tint = CoolGray)
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Revisi AI", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = CrispWhite, maxLines = 1)
+                            }
                         }
                         Button(
                             onClick = onApproveScript,
-                            enabled = !state.isLoading,
+                            enabled = !state.isLoading && !isRevising,
                             modifier = Modifier
                                 .weight(1.4f)
                                 .defaultMinSize(minHeight = 48.dp),

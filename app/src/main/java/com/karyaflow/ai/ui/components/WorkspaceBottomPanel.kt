@@ -68,6 +68,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -104,6 +105,7 @@ import com.karyaflow.ai.ui.theme.StudioAmber
 import com.karyaflow.ai.ui.theme.StudioEmerald
 import com.karyaflow.ai.ui.theme.StudioInputBg
 import com.karyaflow.ai.ui.theme.studioTextFieldColors
+import kotlinx.coroutines.launch
 
 @Composable
 fun WorkspaceBottomPanel(
@@ -118,6 +120,7 @@ fun WorkspaceBottomPanel(
     onUpdateDramaScriptScene: (Int, String, String, Boolean, String) -> Unit,
     onApproveScript: () -> Unit,
     onRegenerateScript: (String) -> Unit,
+    onRegenerateScriptLive: suspend (String) -> Result<Unit> = { Result.success(Unit) },
     onCopyPromptText: (String, String) -> Unit,
     onSpeakVo: (String) -> Unit,
     onStopVo: () -> Unit,
@@ -180,6 +183,7 @@ fun WorkspaceBottomPanel(
                         onUpdateDramaScriptScene = onUpdateDramaScriptScene,
                         onApproveScript = onApproveScript,
                         onRegenerateScript = onRegenerateScript,
+                        onRegenerateScriptLive = onRegenerateScriptLive,
                         onGenerateDramaEpisode = onGenerateDramaEpisode
                     )
                 }
@@ -587,15 +591,79 @@ private fun ScriptCheckWorkspaceSection(
     onUpdateDramaScriptScene: (Int, String, String, Boolean, String) -> Unit,
     onApproveScript: () -> Unit,
     onRegenerateScript: (String) -> Unit,
+    onRegenerateScriptLive: suspend (String) -> Result<Unit>,
     onGenerateDramaEpisode: (Boolean) -> Unit
 ) {
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+    var isRevising by remember { mutableStateOf(false) }
+
+    val triggerLiveRevision: (String) -> Unit = { note ->
+        if (!isRevising && !state.isLoading) {
+            coroutineScope.launch {
+                isRevising = true
+                try {
+                    val result = onRegenerateScriptLive(note)
+                    result.onFailure { err ->
+                        Toast.makeText(
+                            context,
+                            err.message ?: "Gagal menghubungi Gemini API saat merevisi naskah.",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                } finally {
+                    isRevising = false
+                }
+            }
+        }
+    }
+
     val script = state.script
     if (script == null) {
-        Text(
-            text = "Pilih konsep pada langkah sebelumnya untuk menyusun naskah & breakdown adegan.",
-            fontSize = 13.sp,
-            color = CoolGray
-        )
+        if (state.isLoading || isRevising) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    strokeWidth = 2.dp,
+                    color = CyanGlow
+                )
+                Text(
+                    text = "Sedang menyusun cerita, nama tokoh & dialog baru dari Gemini API...",
+                    fontSize = 13.sp,
+                    color = CyanGlow
+                )
+            }
+        } else if (!state.errorMessage.isNullOrBlank() && state.selectedIdea != null) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = state.errorMessage,
+                    fontSize = 12.sp,
+                    color = Color(0xFFFCA5A5)
+                )
+                Button(
+                    onClick = { triggerLiveRevision("") },
+                    enabled = !state.isLoading && !isRevising,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 44.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = ElectricIndigo, contentColor = CrispWhite)
+                ) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Coba Revisi Ulang", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                }
+            }
+        } else {
+            Text(
+                text = "Pilih konsep pada langkah sebelumnya untuk menyusun naskah & breakdown adegan.",
+                fontSize = 13.sp,
+                color = CoolGray
+            )
+        }
         return
     }
 
@@ -790,15 +858,22 @@ private fun ScriptCheckWorkspaceSection(
                             ) {
                                 Text(
                                     text = "Dialog Aktor (Suara Langsung · ${if (state.audienceTarget == AudienceTarget.GLOBAL_ENGLISH) "English" else "Indonesia"})",
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(end = 8.dp),
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = CyanGlow
+                                    color = CyanGlow,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
                                     text = "$dialogWords kata",
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = if (dialogWords in 6..26) StudioEmerald else StudioAmber
+                                    color = if (dialogWords in 6..26) StudioEmerald else StudioAmber,
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
 
@@ -942,16 +1017,23 @@ private fun ScriptCheckWorkspaceSection(
                             ) {
                                 Text(
                                     text = "Narasi VO (${if (state.audienceTarget == AudienceTarget.GLOBAL_ENGLISH) "English" else "Indonesia"})",
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(end = 8.dp),
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = CoolGray
+                                    color = CoolGray,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                                 val isWordCountGood = wordCount >= 10
                                 Text(
                                     text = "$wordCount kata",
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = if (isWordCountGood) StudioEmerald else StudioAmber
+                                    color = if (isWordCountGood) StudioEmerald else StudioAmber,
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
 
@@ -1087,15 +1169,15 @@ private fun ScriptCheckWorkspaceSection(
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         OutlinedButton(
-            onClick = { onRegenerateScript(revisionNote) },
-            enabled = !state.isLoading,
+            onClick = { triggerLiveRevision(revisionNote) },
+            enabled = !state.isLoading && !isRevising,
             modifier = Modifier
                 .weight(1f)
                 .defaultMinSize(minHeight = 46.dp),
             shape = RoundedCornerShape(12.dp),
             border = BorderStroke(1.dp, CardBorder)
         ) {
-            if (state.isLoading) {
+            if (isRevising || state.isLoading) {
                 CircularProgressIndicator(
                     modifier = Modifier.size(16.dp),
                     strokeWidth = 2.dp,
@@ -1111,7 +1193,7 @@ private fun ScriptCheckWorkspaceSection(
         }
         Button(
             onClick = onApproveScript,
-            enabled = !state.isLoading,
+            enabled = !state.isLoading && !isRevising,
             modifier = Modifier
                 .weight(1f)
                 .defaultMinSize(minHeight = 46.dp),
@@ -1127,7 +1209,7 @@ private fun ScriptCheckWorkspaceSection(
     if (isDrama) {
         OutlinedButton(
             onClick = { onGenerateDramaEpisode(true) },
-            enabled = !state.isLoading,
+            enabled = !state.isLoading && !isRevising,
             modifier = Modifier
                 .fillMaxWidth()
                 .defaultMinSize(minHeight = 44.dp),

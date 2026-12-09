@@ -24,6 +24,7 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 
 class KaryaFlowRepository(
     private val projectDao: ContentProjectDao,
@@ -161,17 +162,89 @@ class KaryaFlowRepository(
         }
     }
 
+    suspend fun clearActiveProjectScriptAndScenes(project: ContentProjectEntity): ContentProjectEntity {
+        val cleared = project.copy(
+            scriptJson = null,
+            scenesJson = "[]",
+            voiceOverText = "",
+            srtContent = "",
+            isScriptApproved = false,
+            updatedAt = System.currentTimeMillis()
+        )
+        projectDao.updateProject(cleared)
+        return cleared
+    }
+
     suspend fun selectIdeaAndDraftScript(
         project: ContentProjectEntity,
         idea: VideoIdea,
         trendingTopics: List<TrendingTopic> = emptyList(),
         revisionNote: String? = null,
-        previousScriptSummary: String = ""
+        previousScriptSummary: String = "",
+        isFreshRevision: Boolean = false,
+        requestId: String = UUID.randomUUID().toString(),
+        timestamp: Long = System.currentTimeMillis(),
+        temperature: Double = 1.25
     ): Result<ContentProjectEntity> {
         val hasModel = !preferencesStore.modelPhotoUri.isNullOrBlank()
         val productCount = preferencesStore.productPhotoUris.size
         val goal = preferencesStore.contentGoal
         val effectiveSceneCount = if (goal == ContentGoal.DRAMA_SERIES) 6 else preferencesStore.selectedSceneCount
+
+        if (isFreshRevision && goal == ContentGoal.DRAMA_SERIES) {
+            val currentEp = preferencesStore.dramaSeriesProfile.episodeNumber.coerceAtLeast(1)
+            val currentExtras = preferencesStore.dramaSeriesProfile.includeBackgroundExtras
+            preferencesStore.clearActiveEpisodeScriptCache()
+            val dramaRes = geminiService.generateDramaScript(
+                niche = project.niche,
+                audienceTarget = preferencesStore.audienceTarget,
+                idea = idea,
+                revisionNote = revisionNote,
+                trendingTopics = trendingTopics,
+                recentIdeaHistory = preferencesStore.recentIdeaHistory,
+                useDemoMode = preferencesStore.isDemoMode,
+                hasModelPhoto = hasModel,
+                aspectRatio = AspectRatioOption.fromCode(preferencesStore.selectedAspectRatio),
+                storyGenre = preferencesStore.selectedGenre,
+                dramaSeriesProfile = DramaSeriesProfile(
+                    episodeNumber = currentEp,
+                    includeBackgroundExtras = currentExtras
+                ),
+                previousScriptSummary = previousScriptSummary,
+                requestId = requestId,
+                timestamp = timestamp,
+                temperature = temperature
+            )
+            return dramaRes.map { (freshProfile, script) ->
+                val cliff = script.cliffhangerSummary.ifBlank {
+                    script.scenes.lastOrNull()?.let {
+                        it.dialogAktor.ifBlank { it.narasiVo.ifBlank { it.voiceOverLine } }
+                    }.orEmpty()
+                }
+                val finalizedProfile = freshProfile.copy(lastCliffhangerSummary = cliff)
+                preferencesStore.dramaSeriesProfile = finalizedProfile
+                val refreshedIdea = idea.copy(
+                    title = "${finalizedProfile.seriesTitle} — Episode ${finalizedProfile.episodeNumber}",
+                    hookAngle = finalizedProfile.synopsis
+                )
+                preferencesStore.recordRecentIdeas(listOf(refreshedIdea))
+                val updatedIdeas = JsonMapper.jsonToIdeas(project.ideasJson)
+                    .map { if (it.id == idea.id) refreshedIdea else it }
+                    .ifEmpty { listOf(refreshedIdea) }
+                val updated = project.copy(
+                    ideasJson = JsonMapper.ideasToJson(updatedIdeas),
+                    selectedIdeaId = refreshedIdea.id,
+                    scriptJson = JsonMapper.scriptToJson(script),
+                    scenesJson = "[]",
+                    currentStep = 4,
+                    isScriptApproved = false,
+                    updatedAt = System.currentTimeMillis()
+                )
+                projectDao.updateProject(updated)
+                updated
+            }
+        }
+
         val scriptResult = geminiService.generateAndPolishScript(
             niche = project.niche,
             contentGoal = goal,
@@ -188,7 +261,10 @@ class KaryaFlowRepository(
             aspectRatio = AspectRatioOption.fromCode(preferencesStore.selectedAspectRatio),
             storyGenre = preferencesStore.selectedGenre,
             dramaSeriesProfile = preferencesStore.dramaSeriesProfile,
-            previousScriptSummary = previousScriptSummary
+            previousScriptSummary = previousScriptSummary,
+            requestId = requestId,
+            timestamp = timestamp,
+            temperature = temperature
         )
         return scriptResult.map { script ->
             if (goal == ContentGoal.DRAMA_SERIES) {
@@ -206,6 +282,7 @@ class KaryaFlowRepository(
             val updated = project.copy(
                 selectedIdeaId = idea.id,
                 scriptJson = JsonMapper.scriptToJson(script),
+                scenesJson = "[]",
                 currentStep = 4,
                 isScriptApproved = false,
                 updatedAt = System.currentTimeMillis()

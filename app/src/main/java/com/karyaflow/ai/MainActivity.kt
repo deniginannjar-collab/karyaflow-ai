@@ -176,6 +176,7 @@ class MainActivity : ComponentActivity() {
                     onUpdateDramaScriptScene = viewModel::updateDramaScriptScene,
                     onApproveScript = viewModel::approveScript,
                     onRegenerateScript = viewModel::regenerateScript,
+                    onRegenerateScriptLive = viewModel::regenerateScriptLive,
                     onCopyPromptText = viewModel::copyPromptToClipboard,
                     onSpeakVo = { text ->
                         voiceOverPlayer.speak(

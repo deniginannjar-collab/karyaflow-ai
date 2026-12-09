@@ -80,6 +80,30 @@ class GeminiService {
         }
     }
 
+    private fun genreCharacterNamingRule(
+        storyGenre: StoryGenre,
+        isEnglish: Boolean
+    ): String {
+        return if (isEnglish) {
+            when (storyGenre) {
+                StoryGenre.KDRAMA ->
+                    "Match 100% of all character names to genre [Drama Korea / K-Drama]: MUST use authentic Korean names for every character (e.g., Ji-hoon, Seo-yeon, Tae-oh, Hye-jin, Do-hyun, Eun-bi)."
+                StoryGenre.DRAMA_ID ->
+                    "Match 100% of all character names to genre [Drama Indonesia]: MUST use authentic natural Indonesian names for every character (e.g., Raka, Laras, Bagas, Nadira, Hendra, Sari)."
+                StoryGenre.ACTION ->
+                    "Match 100% of all character names to genre [Film Action / Laga]: use grounded action-thriller names fitting the cast."
+                StoryGenre.HORROR ->
+                    "Match 100% of all character names to genre [Horor / Misteri]: use realistic local atmospheric names fitting suspense horror."
+                StoryGenre.ANIMATION_3D ->
+                    "Match 100% of all character names to genre [Animasi 3D Sinematik]: use memorable expressive animated story names."
+                StoryGenre.COMEDY ->
+                    "Match 100% of all character names to genre [Komedi / Sketsa]: use relatable everyday names fitting comedy."
+            }
+        } else {
+            "Sesuaikan 100% nama seluruh pemeran dengan genre [${storyGenre.label}]: jika Drama Korea wajib memakai nama Korea asli untuk seluruh tokoh; jika Drama Indonesia wajib memakai nama Indonesia."
+        }
+    }
+
     private fun defaultAnchor(
         audienceTarget: AudienceTarget,
         storyGenre: StoryGenre = StoryGenre.DRAMA_ID,
@@ -320,59 +344,83 @@ class GeminiService {
         niche: String,
         isNextEpisode: Boolean,
         trendingTopics: List<TrendingTopic>,
-        useDemoMode: Boolean
+        useDemoMode: Boolean,
+        previousScriptSummary: String = "",
+        requestId: String = UUID.randomUUID().toString(),
+        timestamp: Long = System.currentTimeMillis()
     ): Result<DramaSeriesProfile> = withContext(Dispatchers.IO) {
         val targetEpisode = if (isNextEpisode) (seriesProfile.episodeNumber.coerceAtLeast(1) + 1) else 1
-        val demoResult = demoDramaBible(
-            seriesProfile = seriesProfile,
-            storyGenre = storyGenre,
-            audienceTarget = audienceTarget,
-            isNextEpisode = isNextEpisode,
-            targetEpisode = targetEpisode
-        )
-        if (useDemoMode || !hasApiKey) {
-            return@withContext Result.success(demoResult)
+        if (useDemoMode) {
+            return@withContext Result.success(
+                demoDramaBible(
+                    seriesProfile = seriesProfile,
+                    storyGenre = storyGenre,
+                    audienceTarget = audienceTarget,
+                    isNextEpisode = isNextEpisode,
+                    targetEpisode = targetEpisode
+                )
+            )
+        }
+        if (!hasApiKey) {
+            return@withContext Result.failure(
+                IllegalStateException("GEMINI_API_KEY belum tersedia. Silakan cek konfigurasi API key atau aktifkan Mode Demo.")
+            )
         }
 
         val isEnglish = audienceTarget == AudienceTarget.GLOBAL_ENGLISH
         val trendsHint = trendingTopics.take(5).joinToString("; ") { it.title }.ifBlank { niche }
-        val requestSeed = "${System.currentTimeMillis()}-${UUID.randomUUID().toString().take(8)}"
+        val requestSeed = "$timestamp-${requestId.take(12)}"
+        val genreNamingDirective = genreCharacterNamingRule(storyGenre, isEnglish)
+        val antiRepeatDirective = if (previousScriptSummary.isNotBlank()) {
+            if (isEnglish) {
+                "STRICTLY FORBIDDEN to reuse any character names, locations, or core conflict from the previous script: [$previousScriptSummary]."
+            } else {
+                "DILARANG KERAS memakai ulang nama tokoh, lokasi, atau konflik dari naskah sebelumnya: [$previousScriptSummary]."
+            }
+        } else {
+            ""
+        }
+
         val prompt = if (isEnglish) {
             if (isNextEpisode) {
                 val existingCast = if (seriesProfile.castMembers.isNotEmpty()) {
                     seriesProfile.castMembers.joinToString("; ")
                 } else {
-                    seriesProfile.characterBible.ifBlank { demoResult.characterBible }
+                    seriesProfile.characterBible
                 }
                 val existingLoc = seriesProfile.mainLocation.ifBlank { "same recurring series location" }
                 """
-                    [SEED: $requestSeed]
+                    [REQUEST_ID: $requestId | TIMESTAMP: $timestamp | SEED: $requestSeed]
                     You are an acclaimed Showrunner at KARYAFLOW AI writing Episode $targetEpisode of an ongoing 1-minute micro-drama series.
                     Genre: ${storyGenre.label} | Aspect Ratio: ${aspectRatio.label}.
                     STRICT LANGUAGE RULE: Generate "seriesTitle" and "synopsis" 100% in NATIVE ENGLISH. Keep "mainLocation", "castMembers", and "characterBible" in detailed visual English.
-                    EXISTING SERIES TITLE: "${seriesProfile.seriesTitle.ifBlank { demoResult.seriesTitle }}"
+                    $genreNamingDirective
+                    $antiRepeatDirective
+                    EXISTING SERIES TITLE: "${seriesProfile.seriesTitle}"
                     LOCKED MAIN LOCATION: "$existingLoc"
-                    LOCKED MULTI-CAST (DO NOT CHANGE names, ages, or outfits): "$existingCast"
+                    LOCKED MULTI-CAST: "$existingCast"
                     PREVIOUS EPISODE CLIFFHANGER TO CONTINUE DIRECTLY FROM:
                     "${seriesProfile.lastCliffhangerSummary.ifBlank { seriesProfile.synopsis }}"
 
                     Write a fresh high-tension Episode $targetEpisode synopsis picking up at the exact second Episode ${targetEpisode - 1} ended, escalating stakes for a 60-second episode.
                     Reply ONLY with valid JSON object:
                     {
-                      "seriesTitle": "${seriesProfile.seriesTitle.ifBlank { demoResult.seriesTitle }}",
+                      "seriesTitle": "${seriesProfile.seriesTitle}",
                       "episodeNumber": $targetEpisode,
                       "synopsis": "2-3 gripping English sentences continuing directly from Episode ${targetEpisode - 1} cliffhanger",
                       "mainLocation": "$existingLoc",
-                      "castMembers": ${JSONArray(seriesProfile.castMembers.ifEmpty { demoResult.castMembers })},
-                      "characterBible": "${seriesProfile.characterBible.ifBlank { demoResult.characterBible }}"
+                      "castMembers": ${JSONArray(seriesProfile.castMembers)},
+                      "characterBible": "${seriesProfile.characterBible}"
                     }
                 """.trimIndent()
             } else {
                 """
-                    [UNIQUE GENERATION SEED: $requestSeed]
+                    [REQUEST_ID: $requestId | TIMESTAMP: $timestamp | SEED: $requestSeed]
                     You are an acclaimed Showrunner creating Episode 1 of a COMPLETELY ORIGINAL, BRAND-NEW 1-minute micro-drama series.
                     Genre: ${storyGenre.label} | Style: ${storyGenre.stylePrompt} | Aspect Ratio: ${aspectRatio.label} | Inspiration hint: "$trendsHint".
                     STRICT UNIQUENESS RULE: Invent 100% fresh character names, fresh setting, and original plot conflict (never reuse cliché templates).
+                    $genreNamingDirective
+                    $antiRepeatDirective
                     STRICT LANGUAGE RULE: Generate "seriesTitle" and "synopsis" 100% in NATIVE ENGLISH. Generate "mainLocation", "castMembers" (3 to 5 distinct characters: Lead 1, Lead 2, and 1-3 Supporting/Antagonist characters with age, hair, and exact outfit+colors), and "characterBible" in detailed visual English.
                     Reply ONLY with valid JSON object:
                     {
@@ -394,36 +442,40 @@ class GeminiService {
                 val existingCast = if (seriesProfile.castMembers.isNotEmpty()) {
                     seriesProfile.castMembers.joinToString("; ")
                 } else {
-                    seriesProfile.characterBible.ifBlank { demoResult.characterBible }
+                    seriesProfile.characterBible
                 }
                 val existingLoc = seriesProfile.mainLocation.ifBlank { "lokasi utama serial sebelumnya" }
                 """
-                    [SEED: $requestSeed]
+                    [REQUEST_ID: $requestId | TIMESTAMP: $timestamp | SEED: $requestSeed]
                     Kamu adalah Showrunner Serial Drama Pendek 1 Menit yang menulis kelanjutan Episode $targetEpisode.
                     Genre: ${storyGenre.label} | Orientasi Layar: ${aspectRatio.label}.
-                    JUDUL SERIAL TETAP: "${seriesProfile.seriesTitle.ifBlank { demoResult.seriesTitle }}"
+                    $genreNamingDirective
+                    $antiRepeatDirective
+                    JUDUL SERIAL TETAP: "${seriesProfile.seriesTitle}"
                     LOKASI UTAMA TETAP: "$existingLoc"
-                    MULTI-CAST TETAP (DILARANG MENGUBAH nama, umur, atau pakaian): "$existingCast"
+                    MULTI-CAST TETAP: "$existingCast"
                     CLIFFHANGER EPISODE ${targetEpisode - 1} YANG WAJIB DILANJUTKAN LANGSUNG:
                     "${seriesProfile.lastCliffhangerSummary.ifBlank { seriesProfile.synopsis }}"
 
                     Buat sinopsis Episode $targetEpisode dalam Bahasa Indonesia dramatis yang menyambung tepat 1 detik setelah cliffhanger Episode ${targetEpisode - 1}, dengan eskalasi konflik baru berdurasi 60 detik.
                     Balas HANYA JSON object valid:
                     {
-                      "seriesTitle": "${seriesProfile.seriesTitle.ifBlank { demoResult.seriesTitle }}",
+                      "seriesTitle": "${seriesProfile.seriesTitle}",
                       "episodeNumber": $targetEpisode,
                       "synopsis": "2-3 kalimat Bahasa Indonesia menegangkan melanjutkan langsung cliffhanger episode sebelumnya",
                       "mainLocation": "$existingLoc",
-                      "castMembers": ${JSONArray(seriesProfile.castMembers.ifEmpty { demoResult.castMembers })},
-                      "characterBible": "${seriesProfile.characterBible.ifBlank { demoResult.characterBible }}"
+                      "castMembers": ${JSONArray(seriesProfile.castMembers)},
+                      "characterBible": "${seriesProfile.characterBible}"
                     }
                 """.trimIndent()
             } else {
                 """
-                    [UNIQUE GENERATION SEED: $requestSeed]
+                    [REQUEST_ID: $requestId | TIMESTAMP: $timestamp | SEED: $requestSeed]
                     Kamu adalah Showrunner Serial Drama Pendek 1 Menit yang merancang Episode 1 serial BARU yang 100% orisinal dan bikin ketagihan penonton.
                     Genre: ${storyGenre.label} | Gaya Visual: ${storyGenre.stylePrompt} | Orientasi Layar: ${aspectRatio.label} | Inspirasi Tren: "$trendsHint".
                     WAJIB: Ciptakan nama-nama tokoh yang 100% baru, lokasi latar baru, dan konflik yang benar-benar segar.
+                    $genreNamingDirective
+                    $antiRepeatDirective
                     Buat "seriesTitle" & "synopsis" dalam Bahasa Indonesia yang emosional, serta "mainLocation" dan "castMembers" (3 sampai 5 pemeran tetap: Tokoh Utama 1, Tokoh Utama 2, dan 1-3 Tokoh Pendukung/Antagonis lengkap dengan nama, usia, gaya rambut, dan pakaian tetap dalam BAHASA INGGRIS) plus "characterBible".
                     Balas HANYA JSON object valid:
                     {
@@ -446,14 +498,17 @@ class GeminiService {
             val raw = callGeminiJson(
                 prompt = prompt,
                 useGoogleSearch = true,
-                temperature = 1.2,
+                temperature = 1.25,
                 topP = 0.95
             )
             val obj = JSONObject(extractJsonObject(raw))
             val resolvedTitle = if (isNextEpisode && seriesProfile.seriesTitle.isNotBlank()) {
                 seriesProfile.seriesTitle
             } else {
-                obj.optString("seriesTitle").trim().ifBlank { demoResult.seriesTitle }
+                obj.optString("seriesTitle").trim()
+            }
+            if (resolvedTitle.isBlank()) {
+                throw IllegalStateException("Gemini tidak mengembalikan judul serial. Silakan tekan Revisi lagi.")
             }
             val parsedCastArr = obj.optJSONArray("castMembers")
             val parsedCast = if (parsedCastArr != null) {
@@ -468,38 +523,41 @@ class GeminiService {
             }
             val finalCast = if (isNextEpisode && seriesProfile.castMembers.isNotEmpty()) {
                 seriesProfile.castMembers
-            } else if (parsedCast.isNotEmpty()) {
-                parsedCast
             } else {
-                demoResult.castMembers
+                parsedCast
+            }
+            if (finalCast.isEmpty()) {
+                throw IllegalStateException("Gemini tidak mengembalikan daftar tokoh cerita. Silakan tekan Revisi lagi.")
             }
             val finalLocation = if (isNextEpisode && seriesProfile.mainLocation.isNotBlank()) {
                 seriesProfile.mainLocation
             } else {
-                obj.optString("mainLocation").trim().ifBlank { demoResult.mainLocation }
+                obj.optString("mainLocation").trim()
+            }
+            if (finalLocation.isBlank()) {
+                throw IllegalStateException("Gemini tidak mengembalikan lokasi latar cerita. Silakan tekan Revisi lagi.")
+            }
+            val resolvedSynopsis = obj.optString("synopsis").trim()
+            if (resolvedSynopsis.isBlank()) {
+                throw IllegalStateException("Gemini tidak mengembalikan sinopsis cerita. Silakan tekan Revisi lagi.")
             }
             val resolvedBible = if (isNextEpisode && seriesProfile.characterBible.isNotBlank()) {
                 seriesProfile.characterBible
             } else {
                 obj.optString("characterBible").trim().ifBlank {
-                    buildString {
-                        if (finalCast.isNotEmpty()) append("Cast: ${finalCast.joinToString("; ")}. ")
-                        if (finalLocation.isNotBlank()) append("Location: $finalLocation")
-                    }.trim().ifBlank { demoResult.characterBible }
+                    "Cast: ${finalCast.joinToString("; ")}. Location: $finalLocation"
                 }
             }
             DramaSeriesProfile(
                 seriesTitle = resolvedTitle,
                 episodeNumber = targetEpisode,
-                synopsis = obj.optString("synopsis").trim().ifBlank { demoResult.synopsis },
+                synopsis = resolvedSynopsis,
                 characterBible = resolvedBible,
                 lastCliffhangerSummary = if (isNextEpisode) "" else seriesProfile.lastCliffhangerSummary,
                 mainLocation = finalLocation,
                 castMembers = finalCast,
                 includeBackgroundExtras = seriesProfile.includeBackgroundExtras
             )
-        }.recoverCatching {
-            if (useDemoMode) demoResult else throw it
         }
     }
 
@@ -517,7 +575,7 @@ class GeminiService {
         storyGenre: StoryGenre = StoryGenre.DRAMA_ID,
         dramaSeriesProfile: DramaSeriesProfile = DramaSeriesProfile()
     ): Result<List<VideoIdea>> = withContext(Dispatchers.IO) {
-        if (useDemoMode || !hasApiKey) {
+        if (useDemoMode) {
             return@withContext Result.success(
                 demoIdeas(
                     niche = niche,
@@ -529,6 +587,11 @@ class GeminiService {
                     storyGenre = storyGenre,
                     dramaSeriesProfile = dramaSeriesProfile
                 )
+            )
+        }
+        if (!hasApiKey) {
+            return@withContext Result.failure(
+                IllegalStateException("GEMINI_API_KEY belum tersedia. Silakan lengkapi API key atau aktifkan Mode Demo.")
             )
         }
 
@@ -714,33 +777,76 @@ class GeminiService {
                     )
                 }
             }.ifEmpty {
-                demoIdeas(
-                    niche = niche,
-                    contentGoal = contentGoal,
-                    salesBrief = salesBrief,
-                    audienceTarget = audienceTarget,
-                    trendingTopics = trendingTopics,
-                    insights = recentInsights,
-                    storyGenre = storyGenre,
-                    dramaSeriesProfile = dramaSeriesProfile
-                )
-            }
-        }.recoverCatching {
-            if (useDemoMode) {
-                demoIdeas(
-                    niche = niche,
-                    contentGoal = contentGoal,
-                    salesBrief = salesBrief,
-                    audienceTarget = audienceTarget,
-                    trendingTopics = trendingTopics,
-                    insights = recentInsights,
-                    storyGenre = storyGenre,
-                    dramaSeriesProfile = dramaSeriesProfile
-                )
-            } else {
-                throw it
+                throw IllegalStateException("Gemini API mengembalikan daftar ide kosong. Silakan coba lagi.")
             }
         }
+    }
+
+    suspend fun generateDramaScript(
+        niche: String,
+        audienceTarget: AudienceTarget,
+        idea: VideoIdea,
+        revisionNote: String?,
+        trendingTopics: List<TrendingTopic> = emptyList(),
+        recentIdeaHistory: List<String> = emptyList(),
+        useDemoMode: Boolean,
+        hasModelPhoto: Boolean = false,
+        aspectRatio: AspectRatioOption = AspectRatioOption.VERTICAL_9_16,
+        storyGenre: StoryGenre = StoryGenre.DRAMA_ID,
+        dramaSeriesProfile: DramaSeriesProfile = DramaSeriesProfile(),
+        previousScriptSummary: String = "",
+        requestId: String = UUID.randomUUID().toString(),
+        timestamp: Long = System.currentTimeMillis(),
+        temperature: Double = 1.25
+    ): Result<Pair<DramaSeriesProfile, VideoScript>> = withContext(Dispatchers.IO) {
+        val cleanProfile = if (previousScriptSummary.isNotBlank()) {
+            DramaSeriesProfile(
+                episodeNumber = dramaSeriesProfile.episodeNumber.coerceAtLeast(1),
+                includeBackgroundExtras = dramaSeriesProfile.includeBackgroundExtras
+            )
+        } else {
+            dramaSeriesProfile
+        }
+        val bibleResult = generateDramaSeriesBible(
+            seriesProfile = cleanProfile,
+            storyGenre = storyGenre,
+            audienceTarget = audienceTarget,
+            aspectRatio = aspectRatio,
+            niche = niche,
+            isNextEpisode = false,
+            trendingTopics = trendingTopics,
+            useDemoMode = useDemoMode,
+            previousScriptSummary = previousScriptSummary,
+            requestId = requestId,
+            timestamp = timestamp
+        )
+        val freshProfile = bibleResult.getOrElse { return@withContext Result.failure(it) }
+        val revisedIdea = idea.copy(
+            title = "${freshProfile.seriesTitle} — Episode ${freshProfile.episodeNumber}",
+            hookAngle = freshProfile.synopsis
+        )
+        val scriptResult = generateAndPolishScript(
+            niche = niche,
+            contentGoal = ContentGoal.DRAMA_SERIES,
+            salesBrief = SalesProductBrief(),
+            audienceTarget = audienceTarget,
+            sceneCount = 6,
+            idea = revisedIdea,
+            revisionNote = revisionNote,
+            trendingTopics = trendingTopics,
+            recentIdeaHistory = recentIdeaHistory,
+            useDemoMode = useDemoMode,
+            hasModelPhoto = hasModelPhoto,
+            productPhotoCount = 0,
+            aspectRatio = aspectRatio,
+            storyGenre = storyGenre,
+            dramaSeriesProfile = freshProfile,
+            previousScriptSummary = previousScriptSummary,
+            requestId = requestId,
+            timestamp = timestamp,
+            temperature = temperature
+        )
+        scriptResult.map { freshProfile to it }
     }
 
     suspend fun generateAndPolishScript(
@@ -759,14 +865,17 @@ class GeminiService {
         aspectRatio: AspectRatioOption = AspectRatioOption.VERTICAL_9_16,
         storyGenre: StoryGenre = StoryGenre.DRAMA_ID,
         dramaSeriesProfile: DramaSeriesProfile = DramaSeriesProfile(),
-        previousScriptSummary: String = ""
+        previousScriptSummary: String = "",
+        requestId: String = UUID.randomUUID().toString(),
+        timestamp: Long = System.currentTimeMillis(),
+        temperature: Double = 1.25
     ): Result<VideoScript> = withContext(Dispatchers.IO) {
         val isDrama = contentGoal == ContentGoal.DRAMA_SERIES
         val safeSceneCount = if (isDrama) 6 else sceneCount.coerceIn(3, 12)
         val sceneDurationSec = if (isDrama) 10 else 5
         val totalSeconds = safeSceneCount * sceneDurationSec
 
-        if (useDemoMode || !hasApiKey) {
+        if (useDemoMode) {
             return@withContext Result.success(
                 demoScript(
                     niche = niche,
@@ -785,10 +894,16 @@ class GeminiService {
                 )
             )
         }
+        if (!hasApiKey) {
+            return@withContext Result.failure(
+                IllegalStateException("GEMINI_API_KEY belum tersedia. Silakan lengkapi API key atau aktifkan Mode Demo.")
+            )
+        }
 
         val isEnglish = audienceTarget == AudienceTarget.GLOBAL_ENGLISH
-        val requestSeed = "${System.currentTimeMillis()}-${UUID.randomUUID().toString().take(8)}"
+        val requestSeed = "$timestamp-${requestId.take(12)}"
         val keywords = visualStyleKeywords(audienceTarget, storyGenre, isDrama)
+        val genreNamingDirective = genreCharacterNamingRule(storyGenre, isEnglish)
         val lockedCharacterBible = if (isDrama && dramaSeriesProfile.characterBible.isNotBlank()) {
             dramaSeriesProfile.characterBible.trim()
         } else {
@@ -805,19 +920,24 @@ class GeminiService {
         val freshRewriteDirective = if (previousScriptSummary.isNotBlank()) {
             if (isEnglish) {
                 """
-                    MANDATORY FRESH REWRITE DIRECTIVE (SEED: $requestSeed):
-                    CREATE A 100% DIFFERENT STORY from the previous script below. Completely change character names, locations, and core conflict. Do NOT repeat lines or scenes from the previous script:
-                    $previousScriptSummary
+                    MANDATORY FRESH REWRITE DIRECTIVE (REQUEST_ID: $requestId | TIMESTAMP: $timestamp | SEED: $requestSeed):
+                    STRICTLY FORBIDDEN to reuse any character names, locations, or core conflict from the previous script: [$previousScriptSummary].
+                    $genreNamingDirective
+                    CREATE A 100% DIFFERENT STORY. Never copy or paraphrase lines from the previous script.
                 """.trimIndent()
             } else {
                 """
-                    INSTRUKSI KERAS REVISI TOTAL (SEED: $requestSeed):
-                    WAJIB: BUAT CERITA YANG 100% BERBEDA dari naskah sebelumnya. Ganti nama tokoh, lokasi, dan inti konflik secara total. Dilarang mendaur ulang adegan atau kalimat dari naskah lama berikut:
-                    $previousScriptSummary
+                    INSTRUKSI KERAS REVISI TOTAL (REQUEST_ID: $requestId | TIMESTAMP: $timestamp | SEED: $requestSeed):
+                    DILARANG KERAS memakai ulang nama tokoh, lokasi, atau konflik dari naskah sebelumnya: [$previousScriptSummary].
+                    $genreNamingDirective
+                    WAJIB: BUAT CERITA YANG 100% BERBEDA, tokoh baru, lokasi baru, dan konflik baru. Dilarang mendaur ulang adegan atau kalimat dari naskah lama.
                 """.trimIndent()
             }
         } else {
-            "[UNIQUE REQUEST SEED: $requestSeed]"
+            """
+                [REQUEST_ID: $requestId | TIMESTAMP: $timestamp | SEED: $requestSeed]
+                $genreNamingDirective
+            """.trimIndent()
         }
 
         val modelDirective = if (hasModelPhoto) {
@@ -1086,7 +1206,7 @@ class GeminiService {
             val raw = callGeminiJson(
                 prompt = prompt,
                 useGoogleSearch = true,
-                temperature = 1.2,
+                temperature = temperature,
                 topP = 0.95
             )
             val cleaned = extractJsonObject(raw)
@@ -1097,9 +1217,9 @@ class GeminiService {
                 }
             }
             val arr = obj.optJSONArray("scenes")
-                ?: throw IllegalStateException("Respons Gemini tidak memuat daftar adegan (scenes). Silakan coba ulang.")
+                ?: throw IllegalStateException("Respons Gemini tidak memuat daftar adegan (scenes). Silakan tekan Revisi lagi.")
             if (arr.length() == 0) {
-                throw IllegalStateException("Daftar adegan Gemini kosong. Silakan coba generate ulang.")
+                throw IllegalStateException("Daftar adegan Gemini kosong. Silakan tekan Revisi lagi.")
             }
 
             val parsedScenes = buildList {
@@ -1126,6 +1246,9 @@ class GeminiService {
                         }
                         val dialogText = sObj.optString("dialogAktor").trim()
                             .ifBlank { sObj.optString("voiceOverLine").trim() }
+                        if (dialogText.isBlank()) {
+                            throw IllegalStateException("Respons dialog adegan $idx dari Gemini kosong. Silakan tekan Revisi lagi.")
+                        }
                         val narasiText = sObj.optString("narasiVo").trim()
                         val hasVo = narasiText.isNotBlank()
                         val effectiveProfile = dramaSeriesProfile.copy(
@@ -1317,23 +1440,28 @@ class GeminiService {
             return@withContext Result.success(preserved to buildSrt(preserved))
         }
 
-        val fallback = demoScenes(
-            niche = niche,
-            contentGoal = contentGoal,
-            salesBrief = salesBrief,
-            audienceTarget = audienceTarget,
-            sceneCount = safeSceneCount,
-            sceneDurationSec = sceneDurationSec,
-            idea = idea,
-            script = script,
-            hasModelPhoto = hasModelPhoto,
-            productPhotoCount = productPhotoCount,
-            aspectRatio = aspectRatio,
-            storyGenre = storyGenre,
-            dramaSeriesProfile = dramaSeriesProfile
-        )
-        if (useDemoMode || !hasApiKey) {
-            return@withContext Result.success(fallback to buildSrt(fallback))
+        if (useDemoMode) {
+            val demoResult = demoScenes(
+                niche = niche,
+                contentGoal = contentGoal,
+                salesBrief = salesBrief,
+                audienceTarget = audienceTarget,
+                sceneCount = safeSceneCount,
+                sceneDurationSec = sceneDurationSec,
+                idea = idea,
+                script = script,
+                hasModelPhoto = hasModelPhoto,
+                productPhotoCount = productPhotoCount,
+                aspectRatio = aspectRatio,
+                storyGenre = storyGenre,
+                dramaSeriesProfile = dramaSeriesProfile
+            )
+            return@withContext Result.success(demoResult to buildSrt(demoResult))
+        }
+        if (!hasApiKey) {
+            return@withContext Result.failure(
+                IllegalStateException("GEMINI_API_KEY belum tersedia untuk membuat paket produksi live.")
+            )
         }
 
         val isEnglish = audienceTarget == AudienceTarget.GLOBAL_ENGLISH
@@ -1350,31 +1478,39 @@ class GeminiService {
         """.trimIndent()
 
         runCatching {
-            val raw = callGeminiJson(prompt, useGoogleSearch = false, temperature = 1.2, topP = 0.95)
+            val raw = callGeminiJson(prompt, useGoogleSearch = false, temperature = 1.25, topP = 0.95)
             val cleaned = extractJsonArray(raw)
             val arr = JSONArray(cleaned)
+            if (arr.length() == 0) {
+                throw IllegalStateException("Respons paket adegan Gemini kosong. Silakan coba lagi.")
+            }
             val parsed = buildList {
                 for (i in 0 until minOf(arr.length(), safeSceneCount)) {
                     val obj = arr.getJSONObject(i)
                     val sceneNum = i + 1
-                    val fb = fallback[i]
                     val vo = obj.optString("voiceOverLine").trim()
+                    val vp = obj.optString("visualPrompt").trim()
+                    if (vo.isBlank() || vp.isBlank()) {
+                        throw IllegalStateException("Data adegan $sceneNum dari Gemini tidak lengkap.")
+                    }
                     add(
                         ScenePrompt(
                             sceneIndex = sceneNum,
                             timeWindow = defaultTimeWindow(sceneNum, sceneDurationSec),
-                            visualPrompt = ensureStyledPrompt(obj.optString("visualPrompt").ifBlank { fb.visualPrompt }, audienceTarget, aspectRatio, storyGenre, isDrama),
-                            voiceOverLine = vo.ifBlank { fb.voiceOverLine },
+                            visualPrompt = ensureStyledPrompt(vp, audienceTarget, aspectRatio, storyGenre, isDrama),
+                            voiceOverLine = vo,
                             durationSec = sceneDurationSec,
-                            roleLabel = obj.optString("roleLabel").ifBlank { fb.roleLabel },
+                            roleLabel = obj.optString("roleLabel").ifBlank { if (sceneNum == 1) "Hook" else "Adegan $sceneNum" },
                             referenceType = resolveSceneReferenceType(sceneNum, contentGoal, hasModelPhoto, productPhotoCount),
                             voEnabled = !isDrama
                         )
                     )
                 }
             }
-            val scenes = if (parsed.size == safeSceneCount) parsed else (parsed + fallback.drop(parsed.size)).take(safeSceneCount)
-            scenes to buildSrt(scenes)
+            if (parsed.size < safeSceneCount) {
+                throw IllegalStateException("Gemini hanya mengembalikan ${parsed.size}/$safeSceneCount adegan. Silakan coba lagi.")
+            }
+            parsed to buildSrt(parsed)
         }
     }
 
@@ -1389,9 +1525,14 @@ class GeminiService {
         storyGenre: StoryGenre = StoryGenre.DRAMA_ID,
         dramaSeriesProfile: DramaSeriesProfile = DramaSeriesProfile()
     ): Result<List<CaptionOption>> = withContext(Dispatchers.IO) {
-        if (useDemoMode || !hasApiKey) {
+        if (useDemoMode) {
             return@withContext Result.success(
                 demoCaptions(niche, contentGoal, salesBrief, audienceTarget, idea, storyGenre, dramaSeriesProfile)
+            )
+        }
+        if (!hasApiKey) {
+            return@withContext Result.failure(
+                IllegalStateException("GEMINI_API_KEY belum tersedia untuk membuat caption live.")
             )
         }
 
@@ -1457,7 +1598,7 @@ class GeminiService {
                     )
                 }
             }.ifEmpty {
-                demoCaptions(niche, contentGoal, salesBrief, audienceTarget, idea, storyGenre, dramaSeriesProfile)
+                throw IllegalStateException("Gemini mengembalikan caption kosong. Silakan coba lagi.")
             }
         }
     }
@@ -1723,7 +1864,8 @@ class GeminiService {
         targetEpisode: Int
     ): DramaSeriesProfile {
         val isEnglish = audienceTarget == AudienceTarget.GLOBAL_ENGLISH
-        val seedIdx = ((System.currentTimeMillis() / 1000L) % 3L).toInt()
+        val seedInt = ((System.currentTimeMillis() xor UUID.randomUUID().mostSignificantBits) and 0x7FFFFFFFL).toInt()
+        val seedIdx = seedInt % 3
         val defaultTitle = if (isEnglish) {
             when (storyGenre) {
                 StoryGenre.KDRAMA -> listOf("Rain Over Hangang Bridge", "The Second Contract", "After Last Train")[seedIdx]
@@ -1731,7 +1873,7 @@ class GeminiService {
                 StoryGenre.HORROR -> listOf("Basement Ward 9", "The Unanswered Knock", "Dead Frequency")[seedIdx]
                 StoryGenre.ANIMATION_3D -> listOf("The Brass Compass Guild", "Skyport Lanterns", "Orbit Workshop")[seedIdx]
                 StoryGenre.COMEDY -> listOf("Wrong Desk, Right Boss", "Office Espresso War", "Roommate NDA")[seedIdx]
-                StoryGenre.DRAMA_ID -> listOf("Janji di Ruang Arsip", "Saksi Meja Nomor Tiga", "Surat Kuasa Malam Itu")[seedIdx]
+                StoryGenre.DRAMA_ID -> listOf("Surat dari Ruang Rapat", "Saksi Meja Nomor Tiga", "Tanda Tangan Tengah Malam")[seedIdx]
             }
         } else {
             when (storyGenre) {
@@ -1740,7 +1882,7 @@ class GeminiService {
                 StoryGenre.HORROR -> listOf("Bangsal Bawah Sembilan", "Ketukan Tanpa Nama", "Frekuensi Mati")[seedIdx]
                 StoryGenre.ANIMATION_3D -> listOf("Kompas Kuningan Ajaib", "Lentera Pelabuhan Langit", "Bengkel Bintang")[seedIdx]
                 StoryGenre.COMEDY -> listOf("Salah Meja Bos Baru", "Perang Kopi Kantor", "Kontrakan Dua Aturan")[seedIdx]
-                StoryGenre.DRAMA_ID -> listOf("Janji di Ruang Arsip", "Saksi Meja Nomor Tiga", "Surat Kuasa Malam Itu")[seedIdx]
+                StoryGenre.DRAMA_ID -> listOf("Rahasia di Balik Undangan", "Saksi Meja Nomor Tiga", "Surat Kuasa Malam Itu")[seedIdx]
             }
         }
         val title = if (isNextEpisode && seriesProfile.seriesTitle.isNotBlank()) {
@@ -1750,41 +1892,41 @@ class GeminiService {
         }
         val defaultCast = when (storyGenre) {
             StoryGenre.ANIMATION_3D -> listOf(
-                "Bimo (Lead 1, animated 3D hero, spiky chestnut hair, teal vest over cream knit)",
-                "Lina (Lead 2, expressive big hazel eyes, braided dark hair, amber satchel)",
-                "Captain Jaya (Supporting mentor, silver beard, navy explorer coat)"
-            )
+                listOf("Koko (Lead 1, animated 3D hero, spiky auburn hair, teal vest over cream knit)", "Mira (Lead 2, bright amber eyes, braided chestnut hair, satchel)", "Kapten Aris (Supporting mentor, silver beard, navy explorer coat)"),
+                listOf("Nino (Lead 1, animated 3D inventor, round goggles, indigo jacket)", "Lili (Lead 2, starry hairpins, coral poncho over denim)", "Guru Toba (Supporting, warm smile, olive coat)"),
+                listOf("Dito (Lead 1, cheerful 3D explorer, messy dark curls, mustard hoodie)", "Zizi (Lead 2, neat bob hair, turquoise scarf)", "Kakek Bima (Supporting, brass monocle, brown vest)")
+            )[seedIdx]
             StoryGenre.ACTION -> listOf(
-                "Arga (Lead 1, mid-20s, sharp jawline, tactical charcoal utility jacket over black tee)",
-                "Maya (Lead 2, late 20s, tied-back dark hair, olive field jacket)",
-                "Darius (Antagonist, mid-30s, sleek dark trench coat, stern expression)"
-            )
+                listOf("Kael (Lead 1, mid-20s, sharp jawline, tactical charcoal utility jacket)", "Raya (Lead 2, late 20s, tied-back dark hair, olive field jacket)", "Vance (Antagonist, mid-30s, sleek dark trench coat)"),
+                listOf("Reno (Lead 1, late 20s, cropped dark hair, matte black field vest)", "Kirana (Lead 2, mid-20s, high ponytail, slate grey zip jacket)", "Bram (Antagonist, early 40s, tailored charcoal suit)"),
+                listOf("Zane (Lead 1, mid-20s, short fade, navy tactical bomber)", "Tessa (Lead 2, late 20s, dark jacket over crimson top)", "Viktor (Antagonist, 40s, dark leather coat)")
+            )[seedIdx]
             StoryGenre.HORROR -> listOf(
-                "Nadia (Lead 1, early 20s, dark ponytail, beige trench coat over burgundy knit)",
-                "Rama (Lead 2, mid-20s, dark denim jacket over grey hoodie, flashlight in hand)",
-                "Pak Darma (Supporting, 50s security guard, dark uniform jacket)"
-            )
+                listOf("Tari (Lead 1, early 20s, dark ponytail, beige trench coat over burgundy knit)", "Reza (Lead 2, mid-20s, dark denim jacket over grey hoodie)", "Pak Wira (Supporting guard, 50s, dark uniform jacket)"),
+                listOf("Alin (Lead 1, mid-20s, shoulder-length black hair, sage cardigan)", "Faris (Lead 2, late 20s, charcoal windbreaker, flashlight)", "Bu Ningsih (Supporting caretaker, 50s, dark shawl)"),
+                listOf("Vina (Lead 1, early 20s, tied-back hair, cream wool sweater)", "Ilham (Lead 2, mid-20s, dark flannel shirt)", "Pak Herman (Supporting, late 40s, brown utility jacket)")
+            )[seedIdx]
             StoryGenre.KDRAMA -> listOf(
-                "Sora (Lead 1, mid-20s, layered shoulder-length hair, charcoal blazer over ivory silk shirt)",
-                "Minho (Lead 2, late 20s, neat parted hair, navy wool overcoat)",
-                "Yuna (Antagonist, mid-20s, sleek bob hair, crimson structured coat)"
-            )
+                listOf("Ji-hoon (Lead 1, late 20s, neat parted hair, charcoal blazer over ivory shirt)", "Seo-yeon (Lead 2, mid-20s, layered dark hair, camel trench coat)", "Tae-oh (Antagonist, early 30s, tailored navy suit)"),
+                listOf("Do-hyun (Lead 1, late 20s, soft wavy dark hair, slate wool overcoat)", "Hye-jin (Lead 2, mid-20s, sleek low bun, cream silk blouse)", "Min-seo (Antagonist, late 20s, crimson structured blazer)"),
+                listOf("Jae-min (Lead 1, mid-20s, clean side-parted hair, dark espresso coat)", "Eun-bi (Lead 2, mid-20s, soft bangs, pastel ivory cardigan)", "Seok-jin (Antagonist, mid-30s, black turtleneck and grey blazer)")
+            )[seedIdx]
             StoryGenre.COMEDY -> listOf(
-                "Bagas (Lead 1, mid-20s, round glasses, mint cardigan over striped shirt)",
-                "Tania (Lead 2, mid-20s, messy bun, yellow blazer over white tee)",
-                "Pak Hendra (Supporting boss, 40s, crisp white shirt with loosened tie)"
-            )
+                listOf("Tio (Lead 1, mid-20s, round glasses, mint cardigan over striped shirt)", "Melly (Lead 2, mid-20s, messy bun, yellow blazer over white tee)", "Pak Rudi (Supporting boss, 40s, crisp white shirt with loosened tie)"),
+                listOf("Beni (Lead 1, late 20s, curly hair, sky-blue oxford shirt)", "Cici (Lead 2, mid-20s, short bob, coral knit sweater)", "Bu Dewi (Supporting, late 30s, beige blazer)"),
+                listOf("Ojan (Lead 1, mid-20s, neat hair, olive overshirt)", "Nisa (Lead 2, mid-20s, dark ponytail, denim jacket)", "Mas Dodi (Supporting, 30s, striped polo shirt)")
+            )[seedIdx]
             StoryGenre.DRAMA_ID -> listOf(
-                "Sinta (Lead 1, mid-20s, neat low bun, emerald linen blouse over cream trousers)",
-                "Dimas (Lead 2, late 20s, short textured black hair, slate grey shirt)",
-                "Ibu Ratna (Antagonist, late 40s, maroon batik outer, sharp gaze)"
-            )
+                listOf("Raka (Lead 1, late 20s, short neat hair, dark navy linen shirt)", "Laras (Lead 2, mid-20s, sleek low bun, sage blouse over cream trousers)", "Hendra (Antagonist, late 40s, tailored charcoal batik outer)"),
+                listOf("Bagas (Lead 1, late 20s, clean textured hair, slate grey button-down)", "Nadira (Lead 2, mid-20s, shoulder-length dark hair, ivory blazer)", "Bu Widya (Antagonist, late 40s, maroon kebaya modern outer)"),
+                listOf("Bima (Lead 1, mid-20s, neat side-parted hair, espresso overshirt)", "Ayu (Lead 2, mid-20s, neat dark hair, olive tunic)", "Pak Suryo (Antagonist, 50s, crisp white shirt and dark vest)")
+            )[seedIdx]
         }
         val defaultLocation = when (storyGenre) {
             StoryGenre.ANIMATION_3D -> "glowing skyport clocktower workshop with floating golden dust and brass gears"
             StoryGenre.ACTION -> "rain-slicked underground parking deck lit by flickering cyan and amber fluorescent tubes"
             StoryGenre.HORROR -> "dimly lit heritage hospital corridor with pale green walls and emergency red exit light"
-            StoryGenre.KDRAMA -> "warm glass-walled corner bistro overlooking wet city street lights at dusk"
+            StoryGenre.KDRAMA -> "warm glass-walled corner bistro in Seoul overlooking wet city street lights at dusk"
             StoryGenre.COMEDY -> "bright modern creative office pantry with sunlit windows and coffee counter"
             StoryGenre.DRAMA_ID -> "warm sunlit Indonesian family dining-study room with teak furniture and tall glass doors"
         }
@@ -1814,9 +1956,9 @@ class GeminiService {
             }
         } else {
             if (isEnglish) {
-                "A routine evening turns explosive when leaked company files force three close allies to confront a hidden betrayal."
+                "A quiet evening turns upside down when an unexpected message reveals a secret agreement among three close confidants."
             } else {
-                "Pertemuan malam yang tampak tenang mendadak pecah saat berkas asli terbongkar di hadapan tiga tokoh utama."
+                "Pertemuan malam yang tampak tenang mendadak pecah saat pesan rahasia terbongkar di hadapan tiga tokoh utama."
             }
         }
         return DramaSeriesProfile(
@@ -2064,21 +2206,37 @@ class GeminiService {
                 else -> listOf("Masalah Umum", "Langkah 1", "Langkah 2", "Bukti Nyata", "Hasil Harian", "Tips Tambahan")[(idx - 2) % 6]
             }
 
+            val activeCastNames = dramaSeriesProfile.castMembers
+                .map { it.substringBefore("(").trim() }
+                .filter { it.isNotBlank() }
+                .ifEmpty {
+                    when (storyGenre) {
+                        StoryGenre.KDRAMA -> listOf("Ji-hoon", "Seo-yeon", "Tae-oh")
+                        StoryGenre.ACTION -> listOf("Kael", "Raya", "Vance")
+                        StoryGenre.HORROR -> listOf("Tari", "Reza", "Pak Wira")
+                        StoryGenre.ANIMATION_3D -> listOf("Koko", "Mira", "Kapten Aris")
+                        StoryGenre.COMEDY -> listOf("Tio", "Melly", "Pak Rudi")
+                        StoryGenre.DRAMA_ID -> listOf("Raka", "Laras", "Hendra")
+                    }
+                }
+            val n1 = activeCastNames.getOrElse(0) { "Tokoh 1" }
+            val n2 = activeCastNames.getOrElse(1) { "Tokoh 2" }
+            val n3 = activeCastNames.getOrElse(2) { "Tokoh 3" }
             val dramaDialogsId = listOf(
-                "Sinta: 'Kenapa tanda tangan di berkas ini persis seperti milikmu?' Dimas: 'Itu bukan dariku—ada yang memalsukannya malam tadi!'",
-                "Dimas: 'Jangan percaya dulu sebelum cek rekaman CCTV ruang arsip.' Ibu Ratna: 'Semua salinan sudah dibersihkan pagi tadi.'",
-                "Sinta: 'Kalau bukan kalian berdua, lalu siapa yang pegang akses brankas?' Dimas: 'Lihat daftar tamu di meja resepsionis.'",
-                "Ibu Ratna: 'Kalian terlambat satu langkah—keputusan rapat sudah disahkan.' Sinta: 'Belum, aku masih simpan bukti aslinya di ponsel.'",
-                "Dimas: 'Tunggu! Semua bukti transaksi baru saja masuk ke layar proyektor!' Ibu Ratna: 'Matikan sekarang juga!'",
-                "Sinta: 'Sekarang semua orang tahu kebenarannya—atau justru ini baru awal jebakanmu?' Dimas: 'Lihat pintu belakang itu terbuka!'"
+                "$n1: 'Kenapa pesan rahasia ini justru dikirim atas namamu malam tadi?' $n2: 'Aku juga baru melihatnya barusan—ada yang menjebak kita!'",
+                "$n2: 'Jangan langsung menuduh sebelum kita dengar penjelasan saksi di luar.' $n3: 'Kalian pikir masih ada waktu untuk membatalkan semuanya?'",
+                "$n1: 'Kalau bukan kalian berdua, lalu siapa yang menyimpan salinan perjanjian ini?' $n2: 'Lihat cap tanggal di sudut kanan kertas itu!'",
+                "$n3: 'Semua keputusan sudah disahkan dan kalian tak punya bukti apa-apa.' $n1: 'Salah—rekaman suaramu barusan sudah tersimpan rapi di ponselku.'",
+                "$n2: 'Tunggu, lihat notifikasi yang barusan masuk ke layar utama!' $n3: 'Bagaimana caramu menemukan dokumen itu secepat ini?'",
+                "$n1: 'Sekarang semua orang tahu kebenarannya—tunggu, siapa yang mengetuk pintu depan?' $n2: 'Jangan buka sebelum kita lihat dari jendela!'"
             )
             val dramaDialogsEn = listOf(
-                "Sora: 'Why does this transfer carry your exact seal?' Minho: 'Wait—someone cloned my badge before midnight!'",
-                "Minho: 'Check the lobby log before jumping to conclusions.' Yuna: 'Too late, the board already froze your clearance.'",
-                "Sora: 'If neither of you opened the vault, who used the backup key?' Minho: 'Look at the reflection in the glass behind us.'",
-                "Yuna: 'You have no proof left to stop tomorrow's merger.' Sora: 'Wrong—I backed up every audit file an hour ago.'",
-                "Minho: 'Stop talking and look at the conference monitor right now!' Yuna: 'Who gave you access to that folder?'",
-                "Sora: 'Everyone just heard the recording—Wait, whose car just pulled up outside the gate?'"
+                "$n1: 'Why does this confidential message carry your personal seal?' $n2: 'Wait—someone cloned my account right before midnight!'",
+                "$n2: 'Hold on and check the visitor log before jumping to conclusions.' $n3: 'Too late, the committee already locked the final vote.'",
+                "$n1: 'If neither of you opened the envelope, who changed the date?' $n2: 'Look closely at the signature line under the lamp.'",
+                "$n3: 'You have zero proof left to challenge tomorrow morning.' $n1: 'Wrong—I backed up the entire voice memo ten minutes ago.'",
+                "$n2: 'Stop talking and look at the monitor screen right now!' $n3: 'Who gave you clearance to view that private folder?'",
+                "$n1: 'Everyone just heard the truth—wait, whose footsteps just stopped outside?' $n2: 'Stay back until we check the hallway window!'"
             )
             val dramaExtrasPool = if (dramaSeriesProfile.includeBackgroundExtras) {
                 listOf(

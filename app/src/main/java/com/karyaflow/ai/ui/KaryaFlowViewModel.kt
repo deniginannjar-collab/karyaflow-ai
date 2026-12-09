@@ -38,6 +38,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.util.UUID
 
 data class KaryaFlowUiState(
     val selectedAspectRatio: String = AspectRatioOption.VERTICAL_9_16.code,
@@ -700,60 +701,91 @@ class KaryaFlowViewModel(
         }
     }
 
-    fun regenerateScript(revisionNote: String) {
-        val project = uiState.value.currentProject ?: return
-        val idea = uiState.value.selectedIdea ?: return
+    suspend fun regenerateScriptLive(revisionNote: String): Result<Unit> {
+        val project = uiState.value.currentProject
+            ?: return Result.failure(IllegalStateException("Proyek belum tersedia untuk direvisi."))
+        val idea = uiState.value.selectedIdea
+            ?: uiState.value.ideas.firstOrNull()
+            ?: return Result.failure(IllegalStateException("Konsep cerita belum dipilih."))
         val trends = localControlState.value.trendingTopics
         val prevScript = uiState.value.script
-        val previousScriptSummary = if (prevScript != null) {
-            buildString {
-                append("Title/Idea: ${idea.title}\n")
-                append("Master Anchor: ${prevScript.masterVisualAnchor}\n")
-                append("Hook: ${prevScript.hook}\n")
-                prevScript.scenes.forEach { sc ->
-                    val line = sc.dialogAktor.ifBlank { sc.narasiVo.ifBlank { sc.voiceOverLine } }
-                    append("Scene ${sc.sceneIndex}: $line\n")
-                }
-            }.take(1600)
-        } else {
-            ""
+        val prevScenes = prevScript?.scenes?.ifEmpty { uiState.value.scenes } ?: uiState.value.scenes
+        val prevProfile = localControlState.value.dramaSeriesProfile
+
+        val previousScriptSummary = buildString {
+            if (prevProfile.seriesTitle.isNotBlank()) append("Series Title: ${prevProfile.seriesTitle}\n")
+            if (prevProfile.castMembers.isNotEmpty()) append("Character Names: ${prevProfile.castMembers.joinToString(", ")}\n")
+            if (prevProfile.mainLocation.isNotBlank()) append("Location: ${prevProfile.mainLocation}\n")
+            append("Idea Title: ${idea.title}\n")
+            if (prevScript != null) {
+                if (prevScript.masterVisualAnchor.isNotBlank()) append("Anchor: ${prevScript.masterVisualAnchor}\n")
+                if (prevScript.hook.isNotBlank()) append("Hook: ${prevScript.hook}\n")
+                if (prevScript.cliffhangerSummary.isNotBlank()) append("Cliffhanger: ${prevScript.cliffhangerSummary}\n")
+            }
+            prevScenes.forEach { sc ->
+                val cast = sc.castInScene.joinToString(", ")
+                val line = sc.dialogAktor.ifBlank { sc.narasiVo.ifBlank { sc.voiceOverLine } }
+                append("Scene ${sc.sceneIndex} [$cast]: $line\n")
+            }
+        }.trim().take(1800)
+
+        activeProductionJob?.cancel()
+        val clearedProject = repository.clearActiveProjectScriptAndScenes(project)
+        if (localControlState.value.contentGoal == ContentGoal.DRAMA_SERIES) {
+            prefs.clearActiveEpisodeScriptCache()
         }
+        val requestId = UUID.randomUUID().toString()
+        val timestamp = System.currentTimeMillis()
+        localControlState.update {
+            it.copy(
+                dramaSeriesProfile = prefs.dramaSeriesProfile,
+                isLoading = true,
+                loadingMessage = "Merombak total cerita, tokoh (${it.selectedGenre.label}) & dialog baru via Gemini Live...",
+                errorMessage = null,
+                statusBanner = null
+            )
+        }
+        val result = repository.selectIdeaAndDraftScript(
+            project = clearedProject,
+            idea = idea,
+            trendingTopics = trends,
+            revisionNote = revisionNote,
+            previousScriptSummary = previousScriptSummary,
+            isFreshRevision = true,
+            requestId = requestId,
+            timestamp = timestamp,
+            temperature = 1.25
+        )
+        return result.fold(
+            onSuccess = {
+                localControlState.update {
+                    it.copy(
+                        dramaSeriesProfile = prefs.dramaSeriesProfile,
+                        isLoading = false,
+                        manualStepOverride = WorkflowStep.CEK_NASKAH,
+                        errorMessage = null,
+                        statusBanner = "Naskah 100% baru (${it.selectedGenre.label}) selesai digenerate secara live!"
+                    )
+                }
+                Result.success(Unit)
+            },
+            onFailure = { err ->
+                localControlState.update {
+                    it.copy(
+                        isLoading = false,
+                        manualStepOverride = WorkflowStep.CEK_NASKAH,
+                        errorMessage = err.message ?: "Gagal menghubungi Gemini API saat merevisi naskah."
+                    )
+                }
+                Result.failure(err)
+            }
+        )
+    }
+
+    fun regenerateScript(revisionNote: String) {
         activeProductionJob?.cancel()
         activeProductionJob = viewModelScope.launch {
-            localControlState.update {
-                it.copy(
-                    isLoading = true,
-                    loadingMessage = "Menyusun cerita & naskah 100% baru secara live di Gemini AI...",
-                    errorMessage = null
-                )
-            }
-            val result = repository.selectIdeaAndDraftScript(
-                project = project,
-                idea = idea,
-                trendingTopics = trends,
-                revisionNote = revisionNote,
-                previousScriptSummary = previousScriptSummary
-            )
-            if (!isActive) return@launch
-            result.fold(
-                onSuccess = {
-                    localControlState.update {
-                        it.copy(
-                            isLoading = false,
-                            manualStepOverride = WorkflowStep.CEK_NASKAH,
-                            statusBanner = "Naskah 100% baru versi revisi siap dicek ulang."
-                        )
-                    }
-                },
-                onFailure = { err ->
-                    localControlState.update {
-                        it.copy(
-                            isLoading = false,
-                            errorMessage = err.message ?: "Gagal merevisi naskah."
-                        )
-                    }
-                }
-            )
+            regenerateScriptLive(revisionNote)
         }
     }
 
