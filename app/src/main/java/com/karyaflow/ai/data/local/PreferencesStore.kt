@@ -95,6 +95,10 @@ class PreferencesStore(context: Context) {
         get() = prefs.getBoolean(KEY_BURN_SUBTITLE_OVERLAY, false)
         set(value) = prefs.edit().putBoolean(KEY_BURN_SUBTITLE_OVERLAY, value).apply()
 
+    var autoHybridMode: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_HYBRID_MODE, true)
+        set(value) = prefs.edit().putBoolean(KEY_AUTO_HYBRID_MODE, value).apply()
+
     var audienceTarget: AudienceTarget
         get() = AudienceTarget.fromCode(prefs.getString(KEY_AUDIENCE_TARGET, AudienceTarget.INDONESIA.code))
         set(value) = prefs.edit().putString(KEY_AUDIENCE_TARGET, value.code).apply()
@@ -347,6 +351,18 @@ class PreferencesStore(context: Context) {
             .apply()
     }
 
+    fun resetDramaStoryToEpisode1() {
+        prefs.edit()
+            .putInt(KEY_DRAMA_EPISODE_NUMBER, 1)
+            .remove(KEY_DRAMA_SERIES_TITLE)
+            .remove(KEY_DRAMA_SYNOPSIS)
+            .remove(KEY_DRAMA_CHARACTER_BIBLE)
+            .remove(KEY_DRAMA_LAST_CLIFFHANGER)
+            .remove(KEY_DRAMA_MAIN_LOCATION)
+            .remove(KEY_DRAMA_CAST_MEMBERS)
+            .apply()
+    }
+
     companion object {
         private const val KEY_ASPECT_RATIO = "selected_aspect_ratio"
         private const val KEY_STORY_GENRE = "selected_story_genre"
@@ -389,5 +405,6 @@ class PreferencesStore(context: Context) {
         private const val KEY_SLOT_WEBHOOK_PREFIX = "slot_webhook_"
         private const val KEY_META_LOGIN_EMAIL = "meta_ai_login_email"
         private const val KEY_META_LOGIN_PASSWORD = "meta_ai_login_password"
+        private const val KEY_AUTO_HYBRID_MODE = "auto_hybrid_flow_meta_mode"
     }
 }

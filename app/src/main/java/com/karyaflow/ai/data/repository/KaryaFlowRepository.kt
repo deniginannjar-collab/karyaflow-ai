@@ -70,61 +70,104 @@ class KaryaFlowRepository(
     suspend fun generateDramaSeriesAndDraftEpisode(
         niche: String,
         isNextEpisode: Boolean,
-        trendingTopics: List<TrendingTopic>
+        trendingTopics: List<TrendingTopic>,
+        customIdeaInput: String = "",
+        useProfileEpisodeAsTarget: Boolean = false
     ): Result<Pair<DramaSeriesProfile, ContentProjectEntity>> {
         val currentProfile = preferencesStore.dramaSeriesProfile
         val aspectRatio = AspectRatioOption.fromCode(preferencesStore.selectedAspectRatio)
         val genre = preferencesStore.selectedGenre
         val audience = preferencesStore.audienceTarget
         val isDemo = preferencesStore.isDemoMode
-        val targetEpisode = if (isNextEpisode) {
+        val targetEpisode = if (useProfileEpisodeAsTarget) {
+            currentProfile.episodeNumber.coerceAtLeast(1)
+        } else if (isNextEpisode) {
             currentProfile.episodeNumber.coerceAtLeast(1) + 1
         } else {
             1
         }
+        val effectiveIsNextEpisode = targetEpisode >= 2
+        val trimmedIdea = customIdeaInput.trim()
 
         val placeholderIdea = VideoIdea(
             id = "drama_ep_$targetEpisode",
-            title = currentProfile.seriesTitle.ifBlank { "Drama Series Episode $targetEpisode" },
-            hookAngle = currentProfile.synopsis,
+            title = if (!effectiveIsNextEpisode && trimmedIdea.isNotBlank()) {
+                currentProfile.seriesTitle.ifBlank { trimmedIdea.take(64) }
+            } else {
+                currentProfile.seriesTitle.ifBlank { "Drama Series Episode $targetEpisode" }
+            },
+            hookAngle = trimmedIdea.ifBlank { currentProfile.synopsis },
             angleTag = "${genre.label} · Ep $targetEpisode",
             trendSource = "Drama Series 1 Menit (${aspectRatio.code})"
         )
+
+        val profileForGeneration = if (effectiveIsNextEpisode) {
+            currentProfile.copy(
+                episodeNumber = if (useProfileEpisodeAsTarget) targetEpisode else (targetEpisode - 1).coerceAtLeast(1),
+                synopsis = if (trimmedIdea.isNotBlank()) trimmedIdea else currentProfile.synopsis
+            )
+        } else {
+            currentProfile.copy(
+                episodeNumber = 1,
+                synopsis = if (trimmedIdea.isNotBlank()) trimmedIdea else currentProfile.synopsis,
+                lastCliffhangerSummary = ""
+            )
+        }
 
         val dramaResult = geminiService.generateDramaScript(
             niche = niche,
             audienceTarget = audience,
             idea = placeholderIdea,
-            revisionNote = null,
+            revisionNote = trimmedIdea.takeIf { it.isNotBlank() && effectiveIsNextEpisode },
             trendingTopics = emptyList(),
             recentIdeaHistory = preferencesStore.recentIdeaHistory,
             useDemoMode = isDemo,
             hasModelPhoto = !preferencesStore.modelPhotoUri.isNullOrBlank(),
             aspectRatio = aspectRatio,
             storyGenre = genre,
-            dramaSeriesProfile = currentProfile.copy(
-                episodeNumber = if (isNextEpisode) currentProfile.episodeNumber.coerceAtLeast(1) else 1
-            ),
+            dramaSeriesProfile = profileForGeneration,
             previousScriptSummary = "",
-            isNextEpisode = isNextEpisode,
+            isNextEpisode = if (useProfileEpisodeAsTarget) false else isNextEpisode,
+            targetEpisodeOverride = targetEpisode,
             temperature = 1.15
         )
-        val (finalizedProfile, script) = dramaResult.getOrElse { return Result.failure(it) }
+        val (generatedProfile, script) = dramaResult.getOrElse { return Result.failure(it) }
         if (script.scenes.size < 6) {
             return Result.failure(
                 IllegalStateException("Naskah Drama Series belum lengkap (${script.scenes.size}/6 adegan). Silakan coba generate ulang.")
             )
         }
 
+        val scene6Cliff = script.cliffhangerSummary.trim().ifBlank {
+            script.scenes.lastOrNull()?.let {
+                it.dialogAktor.ifBlank { it.narasiVo.ifBlank { it.voiceOverLine } }.trim()
+            }.orEmpty()
+        }
+        val lockedProfile = if (effectiveIsNextEpisode) {
+            generatedProfile.copy(
+                seriesTitle = currentProfile.seriesTitle.ifBlank { generatedProfile.seriesTitle },
+                episodeNumber = targetEpisode,
+                characterBible = currentProfile.characterBible.ifBlank { generatedProfile.characterBible },
+                mainLocation = currentProfile.mainLocation.ifBlank { generatedProfile.mainLocation },
+                castMembers = currentProfile.castMembers.ifEmpty { generatedProfile.castMembers },
+                lastCliffhangerSummary = scene6Cliff.ifBlank { generatedProfile.lastCliffhangerSummary }
+            )
+        } else {
+            generatedProfile.copy(
+                episodeNumber = 1,
+                lastCliffhangerSummary = scene6Cliff.ifBlank { generatedProfile.lastCliffhangerSummary }
+            )
+        }
+
         preferencesStore.contentGoal = ContentGoal.DRAMA_SERIES
         preferencesStore.selectedSceneCount = 6
-        preferencesStore.dramaSeriesProfile = finalizedProfile
+        preferencesStore.dramaSeriesProfile = lockedProfile
 
         val episodeIdea = VideoIdea(
-            id = "drama_ep_${finalizedProfile.episodeNumber}",
-            title = "${finalizedProfile.seriesTitle} — Episode ${finalizedProfile.episodeNumber}",
-            hookAngle = finalizedProfile.synopsis,
-            angleTag = "${genre.label} · Ep ${finalizedProfile.episodeNumber}",
+            id = "drama_ep_${lockedProfile.episodeNumber}",
+            title = "${lockedProfile.seriesTitle} — Episode ${lockedProfile.episodeNumber}",
+            hookAngle = lockedProfile.synopsis,
+            angleTag = "${genre.label} · Ep ${lockedProfile.episodeNumber}",
             trendSource = "Drama Series 1 Menit (${aspectRatio.code})"
         )
         preferencesStore.recordRecentIdeas(listOf(episodeIdea))
@@ -140,7 +183,29 @@ class KaryaFlowRepository(
             isScriptApproved = false
         )
         val id = projectDao.insertProject(entity)
-        return Result.success(finalizedProfile to entity.copy(id = id))
+        return Result.success(lockedProfile to entity.copy(id = id))
+    }
+
+    suspend fun clearDramaProjectDraftForNewEpisode(project: ContentProjectEntity?): ContentProjectEntity? {
+        if (project == null) return null
+        val cleared = project.copy(
+            ideasJson = "[]",
+            selectedIdeaId = null,
+            scriptJson = null,
+            scenesJson = "[]",
+            voiceOverText = "",
+            srtContent = "",
+            downloadedClipsJson = "[]",
+            finalVideoUri = null,
+            finalVideoFileName = null,
+            captionsJson = "[]",
+            isScriptApproved = false,
+            isVideoApproved = false,
+            currentStep = 3,
+            updatedAt = System.currentTimeMillis()
+        )
+        projectDao.updateProject(cleared)
+        return cleared
     }
 
     suspend fun startDailyCycle(

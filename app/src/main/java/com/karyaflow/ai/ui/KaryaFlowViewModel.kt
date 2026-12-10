@@ -48,6 +48,7 @@ data class KaryaFlowUiState(
     val selectedAspectRatio: String = AspectRatioOption.VERTICAL_9_16.code,
     val selectedGenre: StoryGenre = StoryGenre.DRAMA_ID,
     val dramaSeriesProfile: DramaSeriesProfile = DramaSeriesProfile(),
+    val dramaStoryIdeaInput: String = "",
     val contentGoal: ContentGoal = ContentGoal.EDUCATION_VIRAL,
     val selectedMode: String = ContentGoal.EDUCATION_VIRAL.label,
     val audienceTarget: AudienceTarget = AudienceTarget.INDONESIA,
@@ -106,7 +107,8 @@ data class KaryaFlowUiState(
     val metaAiLoginEmail: String = "",
     val metaAiLoginPassword: String = "",
     val lastFrameUri: String? = null,
-    val burnSubtitleOverlay: Boolean = false
+    val burnSubtitleOverlay: Boolean = false,
+    val autoHybridMode: Boolean = true
 )
 
 class KaryaFlowViewModel(
@@ -154,7 +156,8 @@ class KaryaFlowViewModel(
             scheduleSlots = prefs.getAllSlotStatuses(),
             metaAiLoginEmail = prefs.metaAiLoginEmail,
             metaAiLoginPassword = prefs.metaAiLoginPassword,
-            burnSubtitleOverlay = prefs.burnSubtitleOverlay
+            burnSubtitleOverlay = prefs.burnSubtitleOverlay,
+            autoHybridMode = prefs.autoHybridMode
         )
     )
 
@@ -176,6 +179,7 @@ class KaryaFlowViewModel(
             selectedAspectRatio = local.selectedAspectRatio,
             selectedGenre = local.selectedGenre,
             dramaSeriesProfile = local.dramaSeriesProfile,
+            dramaStoryIdeaInput = local.dramaStoryIdeaInput,
             contentGoal = local.contentGoal,
             selectedMode = local.selectedMode,
             audienceTarget = local.audienceTarget,
@@ -234,7 +238,8 @@ class KaryaFlowViewModel(
             metaAiLoginEmail = local.metaAiLoginEmail,
             metaAiLoginPassword = local.metaAiLoginPassword,
             lastFrameUri = local.lastFrameUri,
-            burnSubtitleOverlay = local.burnSubtitleOverlay
+            burnSubtitleOverlay = local.burnSubtitleOverlay,
+            autoHybridMode = local.autoHybridMode
         )
     }.stateIn(
         scope = viewModelScope,
@@ -272,7 +277,8 @@ class KaryaFlowViewModel(
             scheduleSlots = prefs.getAllSlotStatuses(),
             metaAiLoginEmail = prefs.metaAiLoginEmail,
             metaAiLoginPassword = prefs.metaAiLoginPassword,
-            burnSubtitleOverlay = prefs.burnSubtitleOverlay
+            burnSubtitleOverlay = prefs.burnSubtitleOverlay,
+            autoHybridMode = prefs.autoHybridMode
         )
     )
 
@@ -395,6 +401,257 @@ class KaryaFlowViewModel(
         }
     }
 
+    fun toggleAutoHybridMode(enabled: Boolean) {
+        prefs.autoHybridMode = enabled
+        localControlState.update {
+            it.copy(
+                autoHybridMode = enabled,
+                statusBanner = if (enabled) {
+                    "Auto Hybrid aktif: Adegan 1, 5, 6 → Google Flow · Adegan 2, 3, 4 → Meta AI."
+                } else {
+                    "Auto Hybrid nonaktif: seluruh adegan diarahkan ke Meta AI."
+                }
+            )
+        }
+    }
+
+    fun updateDramaStoryIdeaInput(input: String) {
+        localControlState.update { it.copy(dramaStoryIdeaInput = input) }
+    }
+
+    fun startNewDramaStory() {
+        activeProductionJob?.cancel()
+        activeProductionJob = null
+        prefs.resetDramaStoryToEpisode1()
+        prefs.contentGoal = ContentGoal.DRAMA_SERIES
+        prefs.selectedMode = "Drama Series"
+        prefs.selectedSceneCount = 6
+        prefs.sceneDurationSeconds = 10
+        prefs.isGlobalVoEnabled = false
+        val resetProfile = prefs.dramaSeriesProfile
+        localControlState.update {
+            it.copy(
+                contentGoal = ContentGoal.DRAMA_SERIES,
+                selectedMode = "Drama Series",
+                selectedSceneCount = 6,
+                sceneDurationSeconds = 10,
+                isGlobalVoEnabled = false,
+                dramaSeriesProfile = resetProfile,
+                dramaStoryIdeaInput = "",
+                lastFrameUri = null,
+                isLoading = false,
+                loadingMessage = "",
+                errorMessage = null,
+                manualStepOverride = WorkflowStep.NASKAH,
+                statusBanner = "Mode Episode 1 (Cerita Baru dari Nol) aktif! Masukkan ide cerita baru lalu tekan Generate."
+            )
+        }
+        viewModelScope.launch {
+            repository.clearDramaProjectDraftForNewEpisode(uiState.value.currentProject)
+            withContext(Dispatchers.IO) {
+                videoManager.resetProductionFiles(includeFinalOutputs = false)
+            }
+            refreshLocalVideos()
+        }
+    }
+
+    fun prepareNextDramaEpisode() {
+        val currentProfile = localControlState.value.dramaSeriesProfile
+        val currentScript = uiState.value.script
+        val currentScenes = currentScript?.scenes?.ifEmpty { uiState.value.scenes } ?: uiState.value.scenes
+
+        val hasExistingStory = currentProfile.seriesTitle.isNotBlank() ||
+            currentProfile.characterBible.isNotBlank() ||
+            currentScenes.isNotEmpty()
+        if (!hasExistingStory) {
+            localControlState.update {
+                it.copy(
+                    errorMessage = "Buat atau jalankan Episode 1 terlebih dahulu sebelum melanjutkan ke Episode berikutnya."
+                )
+            }
+            return
+        }
+
+        activeProductionJob?.cancel()
+        activeProductionJob = null
+
+        val scene6 = currentScenes.lastOrNull()
+        val extractedCliffhanger = currentScript?.cliffhangerSummary?.takeIf { it.isNotBlank() }
+            ?: scene6?.let { sc ->
+                val line = sc.dialogAktor.ifBlank { sc.narasiVo.ifBlank { sc.voiceOverLine } }
+                val action = sc.visualPrompt.take(180)
+                if (line.isNotBlank()) "Adegan 6: $line ($action)" else action
+            }?.takeIf { it.isNotBlank() }
+            ?: currentProfile.lastCliffhangerSummary
+
+        val lockedBible = currentProfile.characterBible.ifBlank {
+            currentScript?.masterVisualAnchor.orEmpty()
+        }
+        val lockedTitle = currentProfile.seriesTitle.ifBlank {
+            currentScript?.title?.substringBefore("—")?.trim().orEmpty().ifBlank { "Serial DramaBox" }
+        }
+        val lockedCast = currentProfile.castMembers.ifEmpty {
+            currentScenes.flatMap { it.castInScene }.map { it.trim() }.filter { it.isNotBlank() }.distinct().take(5)
+        }
+        val nextEp = currentProfile.episodeNumber.coerceAtLeast(1) + 1
+        val nextProfile = currentProfile.copy(
+            seriesTitle = lockedTitle,
+            episodeNumber = nextEp,
+            characterBible = lockedBible,
+            castMembers = lockedCast,
+            lastCliffhangerSummary = extractedCliffhanger
+        )
+        prefs.dramaSeriesProfile = nextProfile
+        prefs.contentGoal = ContentGoal.DRAMA_SERIES
+        prefs.selectedMode = "Drama Series"
+        prefs.selectedSceneCount = 6
+        prefs.sceneDurationSeconds = 10
+        prefs.isGlobalVoEnabled = false
+
+        localControlState.update {
+            it.copy(
+                contentGoal = ContentGoal.DRAMA_SERIES,
+                selectedMode = "Drama Series",
+                selectedSceneCount = 6,
+                sceneDurationSeconds = 10,
+                isGlobalVoEnabled = false,
+                dramaSeriesProfile = nextProfile,
+                dramaStoryIdeaInput = "",
+                lastFrameUri = null,
+                isLoading = false,
+                loadingMessage = "",
+                errorMessage = null,
+                manualStepOverride = WorkflowStep.NASKAH,
+                statusBanner = "Mode Episode $nextEp (Lanjutan Episode ${nextEp - 1}) siap! Character Bible & cliffhanger terkunci."
+            )
+        }
+
+        viewModelScope.launch {
+            repository.clearDramaProjectDraftForNewEpisode(uiState.value.currentProject)
+            withContext(Dispatchers.IO) {
+                videoManager.resetProductionFiles(includeFinalOutputs = false)
+            }
+            refreshLocalVideos()
+        }
+    }
+
+    fun generateDramaEpisodeFromFolder03() {
+        if (!localControlState.value.isDemoMode && !repository.hasGeminiApiKey) {
+            localControlState.update {
+                it.copy(
+                    isLoading = false,
+                    showApiKeyDialog = true,
+                    savedCustomApiKey = repository.getUserSavedGeminiApiKey(),
+                    errorMessage = "GEMINI_API_KEY belum tersedia. Tempelkan Gemini API Key Anda untuk membuat episode drama."
+                )
+            }
+            return
+        }
+        val currentProfile = localControlState.value.dramaSeriesProfile
+        val targetEp = currentProfile.episodeNumber.coerceAtLeast(1)
+        val isContinuation = targetEp >= 2
+        if (isContinuation && currentProfile.seriesTitle.isBlank() && currentProfile.characterBible.isBlank()) {
+            localControlState.update {
+                it.copy(errorMessage = "Data Character Bible Episode 1 belum tersedia. Mulai Cerita Baru (Ep 1) terlebih dahulu.")
+            }
+            return
+        }
+
+        val niche = prefs.getEffectiveNiche()
+        val customIdea = localControlState.value.dramaStoryIdeaInput.trim()
+
+        activeProductionJob?.cancel()
+        activeProductionJob = viewModelScope.launch {
+            val thisJob = currentCoroutineContext()[Job]
+            try {
+                withContext(Dispatchers.IO) {
+                    videoManager.resetProductionFiles(includeFinalOutputs = false)
+                }
+                refreshLocalVideos()
+                prefs.contentGoal = ContentGoal.DRAMA_SERIES
+                prefs.selectedMode = "Drama Series"
+                prefs.selectedSceneCount = 6
+                prefs.sceneDurationSeconds = 10
+                prefs.isGlobalVoEnabled = false
+                localControlState.update {
+                    it.copy(
+                        contentGoal = ContentGoal.DRAMA_SERIES,
+                        selectedMode = "Drama Series",
+                        selectedSceneCount = 6,
+                        sceneDurationSeconds = 10,
+                        isGlobalVoEnabled = false,
+                        lastFrameUri = null,
+                        isLoading = true,
+                        loadingMessage = if (isContinuation) {
+                            "Menyusun Episode $targetEp (Lanjutan langsung cliffhanger Ep ${targetEp - 1} + Character Bible terkunci)..."
+                        } else {
+                            "Membuat Episode 1 dari nol (Narrator Hook 0-5s + Character Bible + 6 Adegan)..."
+                        },
+                        errorMessage = null
+                    )
+                }
+                val result = repository.generateDramaSeriesAndDraftEpisode(
+                    niche = niche,
+                    isNextEpisode = false,
+                    trendingTopics = emptyList(),
+                    customIdeaInput = customIdea,
+                    useProfileEpisodeAsTarget = true
+                )
+                if (!isActive) return@launch
+                result.fold(
+                    onSuccess = { (finalProfile, projectEntity) ->
+                        val generatedScript = JsonMapper.jsonToScript(projectEntity.scriptJson)
+                        val sceneCount = generatedScript?.scenes?.size ?: 0
+                        if (sceneCount < 6) {
+                            localControlState.update {
+                                it.copy(
+                                    isLoading = false,
+                                    errorMessage = "Data 6 adegan drama belum diterima lengkap ($sceneCount/6). Silakan generate ulang."
+                                )
+                            }
+                            return@fold
+                        }
+                        localControlState.update {
+                            it.copy(
+                                dramaSeriesProfile = finalProfile,
+                                dramaStoryIdeaInput = "",
+                                isLoading = false,
+                                manualStepOverride = WorkflowStep.NASKAH,
+                                errorMessage = null,
+                                statusBanner = "${finalProfile.seriesTitle} — Episode ${finalProfile.episodeNumber} ($sceneCount Adegan × 10 Detik = 60s) siap dicek!"
+                            )
+                        }
+                    },
+                    onFailure = { err ->
+                        val msg = formatUserErrorMessage(err.message, "Gagal membuat naskah Drama Series.")
+                        val isKeyMissing = msg.contains("GEMINI_API_KEY", ignoreCase = true)
+                        localControlState.update {
+                            it.copy(
+                                isLoading = false,
+                                showApiKeyDialog = isKeyMissing,
+                                savedCustomApiKey = if (isKeyMissing) repository.getUserSavedGeminiApiKey() else it.savedCustomApiKey,
+                                errorMessage = msg
+                            )
+                        }
+                    }
+                )
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                val msg = formatUserErrorMessage(e.message, "Gagal membuat naskah Drama Series.")
+                localControlState.update {
+                    it.copy(
+                        isLoading = false,
+                        errorMessage = msg
+                    )
+                }
+            } finally {
+                if (activeProductionJob == thisJob) {
+                    localControlState.update { it.copy(isLoading = false) }
+                }
+            }
+        }
+    }
+
     fun generateDramaEpisode(isNextEpisode: Boolean) {
         if (!localControlState.value.isDemoMode && !repository.hasGeminiApiKey) {
             localControlState.update {
@@ -408,14 +665,35 @@ class KaryaFlowViewModel(
             return
         }
         val niche = prefs.getEffectiveNiche()
-        val audience = localControlState.value.audienceTarget
         val currentProfile = localControlState.value.dramaSeriesProfile
-        if (isNextEpisode && currentProfile.seriesTitle.isBlank()) {
+        val currentScript = uiState.value.script
+        val currentScenes = currentScript?.scenes?.ifEmpty { uiState.value.scenes } ?: uiState.value.scenes
+        if (isNextEpisode && currentProfile.seriesTitle.isBlank() && currentProfile.characterBible.isBlank()) {
             localControlState.update {
                 it.copy(errorMessage = "Buat atau isi Judul Serial Episode 1 terlebih dahulu sebelum lanjut episode berikutnya.")
             }
             return
         }
+        if (isNextEpisode) {
+            val scene6 = currentScenes.lastOrNull()
+            val cliffhangerFromScript = currentScript?.cliffhangerSummary?.takeIf { it.isNotBlank() }
+                ?: scene6?.let { sc ->
+                    val line = sc.dialogAktor.ifBlank { sc.narasiVo.ifBlank { sc.voiceOverLine } }
+                    val action = sc.visualPrompt.take(180)
+                    if (line.isNotBlank()) "Adegan 6: $line ($action)" else action
+                }?.takeIf { it.isNotBlank() }
+                ?: currentProfile.lastCliffhangerSummary
+            val lockedBible = currentProfile.characterBible.ifBlank {
+                currentScript?.masterVisualAnchor.orEmpty()
+            }
+            val lockedProfile = currentProfile.copy(
+                characterBible = lockedBible,
+                lastCliffhangerSummary = cliffhangerFromScript
+            )
+            prefs.dramaSeriesProfile = lockedProfile
+            localControlState.update { it.copy(dramaSeriesProfile = lockedProfile) }
+        }
+        val customIdea = if (isNextEpisode) "" else localControlState.value.dramaStoryIdeaInput.trim()
         activeProductionJob?.cancel()
         activeProductionJob = viewModelScope.launch {
             val thisJob = currentCoroutineContext()[Job]
@@ -453,7 +731,9 @@ class KaryaFlowViewModel(
                 val result = repository.generateDramaSeriesAndDraftEpisode(
                     niche = niche,
                     isNextEpisode = isNextEpisode,
-                    trendingTopics = emptyList()
+                    trendingTopics = emptyList(),
+                    customIdeaInput = customIdea,
+                    useProfileEpisodeAsTarget = false
                 )
                 if (!isActive) return@launch
                 result.fold(
@@ -472,6 +752,7 @@ class KaryaFlowViewModel(
                         localControlState.update {
                             it.copy(
                                 dramaSeriesProfile = finalProfile,
+                                dramaStoryIdeaInput = "",
                                 isLoading = false,
                                 manualStepOverride = WorkflowStep.NASKAH,
                                 errorMessage = null,
@@ -2035,6 +2316,7 @@ class KaryaFlowViewModel(
         val selectedAspectRatio: String = AspectRatioOption.VERTICAL_9_16.code,
         val selectedGenre: StoryGenre = StoryGenre.DRAMA_ID,
         val dramaSeriesProfile: DramaSeriesProfile = DramaSeriesProfile(),
+        val dramaStoryIdeaInput: String = "",
         val contentGoal: ContentGoal = ContentGoal.EDUCATION_VIRAL,
         val selectedMode: String = ContentGoal.EDUCATION_VIRAL.label,
         val audienceTarget: AudienceTarget = AudienceTarget.INDONESIA,
@@ -2080,7 +2362,8 @@ class KaryaFlowViewModel(
         val metaAiLoginEmail: String = "",
         val metaAiLoginPassword: String = "",
         val lastFrameUri: String? = null,
-        val burnSubtitleOverlay: Boolean = false
+        val burnSubtitleOverlay: Boolean = false,
+        val autoHybridMode: Boolean = true
     )
 
     class Factory(

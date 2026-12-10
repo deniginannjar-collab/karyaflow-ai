@@ -101,8 +101,10 @@ import com.karyaflow.ai.domain.model.ScheduleSlot
 import com.karyaflow.ai.domain.model.ScheduleSlotStatus
 import com.karyaflow.ai.domain.model.SocialPlatform
 import com.karyaflow.ai.domain.model.VideoIdea
+import com.karyaflow.ai.domain.model.VideoRenderEngine
 import com.karyaflow.ai.domain.model.VideoScript
 import com.karyaflow.ai.domain.model.WorkflowStep
+import com.karyaflow.ai.domain.model.resolveRenderEngineForScene
 import com.karyaflow.ai.schedule.DailyScheduleManager
 import com.karyaflow.ai.ui.KaryaFlowUiState
 import com.karyaflow.ai.ui.theme.CardBorder
@@ -608,33 +610,15 @@ fun ScriptCheckWorkspaceSection(
     onRegenerateScriptLive: suspend (String) -> Result<Unit>,
     onGenerateDramaEpisode: (Boolean) -> Unit
 ) {
-    val context = LocalContext.current
-    val coroutineScope = rememberCoroutineScope()
-    var isRevising by remember { mutableStateOf(false) }
-
     val triggerLiveRevision: (String) -> Unit = { note ->
-        if (!isRevising && !state.isLoading) {
-            coroutineScope.launch {
-                isRevising = true
-                try {
-                    val result = onRegenerateScriptLive(note)
-                    result.onFailure { err ->
-                        Toast.makeText(
-                            context,
-                            err.message ?: "Gagal menghubungi Gemini API saat merevisi naskah.",
-                            Toast.LENGTH_LONG
-                        ).show()
-                    }
-                } finally {
-                    isRevising = false
-                }
-            }
+        if (!state.isLoading) {
+            onRegenerateScript(note)
         }
     }
 
     val script = state.script
     if (script == null) {
-        if (state.isLoading || isRevising) {
+        if (state.isLoading) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -659,7 +643,7 @@ fun ScriptCheckWorkspaceSection(
                 )
                 Button(
                     onClick = { triggerLiveRevision("") },
-                    enabled = !state.isLoading && !isRevising,
+                    enabled = !state.isLoading,
                     modifier = Modifier
                         .fillMaxWidth()
                         .defaultMinSize(minHeight = 44.dp),
@@ -1188,14 +1172,14 @@ fun ScriptCheckWorkspaceSection(
     ) {
         OutlinedButton(
             onClick = { triggerLiveRevision(revisionNote) },
-            enabled = !state.isLoading && !isRevising,
+            enabled = !state.isLoading,
             modifier = Modifier
                 .weight(1f)
                 .defaultMinSize(minHeight = 46.dp),
             shape = RoundedCornerShape(12.dp),
             border = BorderStroke(1.dp, CardBorder)
         ) {
-            if (isRevising || state.isLoading) {
+            if (state.isLoading) {
                 CircularProgressIndicator(
                     modifier = Modifier.size(16.dp),
                     strokeWidth = 2.dp,
@@ -1211,7 +1195,7 @@ fun ScriptCheckWorkspaceSection(
         }
         Button(
             onClick = onApproveScript,
-            enabled = !state.isLoading && !isRevising,
+            enabled = !state.isLoading,
             modifier = Modifier
                 .weight(1.2f)
                 .defaultMinSize(minHeight = 46.dp),
@@ -1227,7 +1211,7 @@ fun ScriptCheckWorkspaceSection(
     if (isDrama) {
         OutlinedButton(
             onClick = { onGenerateDramaEpisode(true) },
-            enabled = !state.isLoading && !isRevising,
+            enabled = !state.isLoading,
             modifier = Modifier
                 .fillMaxWidth()
                 .defaultMinSize(minHeight = 44.dp),
@@ -1396,6 +1380,14 @@ fun ProductionWorkspaceSection(
                         fontSize = 11.sp,
                         color = CoolGray
                     )
+                    if (state.autoHybridMode) {
+                        Text(
+                            text = "Auto Hybrid: Adegan 1, 5, 6 → Google Flow · Adegan 2, 3, 4 → Meta AI",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = CyanGlow
+                        )
+                    }
                 }
                 OutlinedButton(
                     onClick = { showResetConfirmDialog = true },
@@ -1439,6 +1431,9 @@ fun ProductionWorkspaceSection(
                         isCurrentActive -> "Proses"
                         else -> "Antrean"
                     }
+                    val sceneEngine = resolveRenderEngineForScene(idx, state.autoHybridMode)
+                    val isFlowEngine = sceneEngine == VideoRenderEngine.GOOGLE_FLOW
+                    val engineBadgeColor = if (isFlowEngine) CyanGlow else Color(0xFFA78BFA)
 
                     Surface(
                         shape = RoundedCornerShape(12.dp),
@@ -1490,19 +1485,26 @@ fun ProductionWorkspaceSection(
                                             maxLines = 1,
                                             softWrap = false
                                         )
-                                        Text(
-                                            text = timeWindow,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = CyanGlow,
-                                            maxLines = 1,
-                                            softWrap = false
-                                        )
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = engineBadgeColor.copy(alpha = 0.14f),
+                                            border = BorderStroke(1.dp, engineBadgeColor.copy(alpha = 0.5f))
+                                        ) {
+                                            Text(
+                                                text = sceneEngine.badgeLabel,
+                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                                                fontSize = 9.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = engineBadgeColor,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
                                     }
                                     Text(
                                         text = clip?.fileName?.let {
-                                            "Movies/KARYAFLOW_AI/$it · ${dur}s" + if (clip.driveBackedUp) " · Drive" else ""
-                                        } ?: "karyaflow_scene_$idx.mp4 (${dur}s)",
+                                            "$timeWindow · Movies/KARYAFLOW_AI/$it" + if (clip.driveBackedUp) " · Drive" else ""
+                                        } ?: "$timeWindow · karyaflow_scene_$idx.mp4 (${dur}s)",
                                         fontSize = 10.sp,
                                         color = CoolGray,
                                         maxLines = 1,
@@ -1571,15 +1573,23 @@ fun ProductionWorkspaceSection(
         )
         Spacer(modifier = Modifier.width(8.dp))
         Text(
-            text = "Buka Studio Meta AI (${readySceneClips.size}/$scCount Klip)",
+            text = if (state.autoHybridMode) {
+                "Buka Studio Hybrid Flow + Meta AI (${readySceneClips.size}/$scCount Klip)"
+            } else {
+                "Buka Studio Meta AI (${readySceneClips.size}/$scCount Klip)"
+            },
             fontSize = 13.sp,
             fontWeight = FontWeight.Bold
         )
     }
 
-    // Studio Meta AI WebView & Auto-Login
+    // Studio Hybrid / Meta AI WebView & Auto-Login
     Text(
-        text = "STUDIO META AI & AUTO-DOWNLOADER",
+        text = if (state.autoHybridMode) {
+            "STUDIO AUTO HYBRID (GOOGLE FLOW + META AI) & AUTO-DOWNLOADER"
+        } else {
+            "STUDIO META AI & AUTO-DOWNLOADER"
+        },
         fontSize = 11.sp,
         fontWeight = FontWeight.Bold,
         letterSpacing = 0.6.sp,
@@ -1599,6 +1609,8 @@ fun ProductionWorkspaceSection(
         audienceTarget = state.audienceTarget,
         selectedAspectRatio = state.selectedAspectRatio,
         selectedGenre = state.selectedGenre,
+        episodeNumber = state.dramaSeriesProfile.episodeNumber,
+        autoHybridMode = state.autoHybridMode,
         isFullScreen = state.isMetaAiFullScreen,
         isAutoPromptRunning = state.autoPromptRunning,
         autoStartProduction = state.autoStartProduction,
@@ -1707,14 +1719,16 @@ fun ProductionWorkspaceSection(
                         aspectRatio = aspectOption,
                         storyGenre = state.selectedGenre,
                         contentGoal = state.contentGoal,
-                        audienceTarget = state.audienceTarget
+                        audienceTarget = state.audienceTarget,
+                        episodeNumber = state.dramaSeriesProfile.episodeNumber
                     )
+                    val engine = resolveRenderEngineForScene(scene.sceneIndex, state.autoHybridMode)
                     if (isDrama) {
                         val dlg = scene.dialogAktor.ifBlank { scene.voiceOverLine }
                         val voPart = if (scene.voEnabled && scene.narasiVo.isNotBlank()) "\n[Narasi VO]: ${scene.narasiVo}" else "\n[Narasi VO]: (Tanpa VO — Fokus Dialog Aktor)"
-                        "Adegan ${scene.sceneIndex} ($timeLabel · 10s)$roleText\n[Dialog Aktor]: $dlg$voPart\n[Prompt Meta AI]: $formattedPrompt"
+                        "Adegan ${scene.sceneIndex} ($timeLabel · 10s) ${engine.badgeLabel}$roleText\n[Dialog Aktor]: $dlg$voPart\n[Prompt ${engine.shortName}]: $formattedPrompt"
                     } else {
-                        "Scene ${scene.sceneIndex} ($timeLabel · ${durSec}s)$roleText\n[VO]: ${scene.voiceOverLine}\n[Prompt Meta AI]: $formattedPrompt"
+                        "Scene ${scene.sceneIndex} ($timeLabel · ${durSec}s) ${engine.badgeLabel}$roleText\n[VO]: ${scene.voiceOverLine}\n[Prompt ${engine.shortName}]: $formattedPrompt"
                     }
                 }
                 onCopyPromptText("Semua Prompt ($scCount Scene)", allText)
@@ -1736,13 +1750,17 @@ fun ProductionWorkspaceSection(
             val startSec = (scene.sceneIndex - 1) * durSec
             val endSec = scene.sceneIndex * durSec
             val timeLabel = String.format("%02d:%02d - %02d:%02d", startSec / 60, startSec % 60, endSec / 60, endSec % 60)
+            val sceneEngine = resolveRenderEngineForScene(scene.sceneIndex, state.autoHybridMode)
+            val isFlowEngine = sceneEngine == VideoRenderEngine.GOOGLE_FLOW
+            val engineBadgeColor = if (isFlowEngine) CyanGlow else Color(0xFFA78BFA)
             val formattedMetaPrompt = buildFinalMetaAiPrompt(
                 scene = scene,
                 refPrefix = "",
                 aspectRatio = aspectOption,
                 storyGenre = state.selectedGenre,
                 contentGoal = state.contentGoal,
-                audienceTarget = state.audienceTarget
+                audienceTarget = state.audienceTarget,
+                episodeNumber = state.dramaSeriesProfile.episodeNumber
             )
             Surface(
                 shape = RoundedCornerShape(12.dp),
@@ -1760,12 +1778,34 @@ fun ProductionWorkspaceSection(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = if (isDrama) "Adegan ${scene.sceneIndex} · $timeLabel · 10s" else "Scene ${scene.sceneIndex} · $timeLabel · ${durSec}s",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = CyanGlow
-                        )
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = if (isDrama) "Adegan ${scene.sceneIndex} · $timeLabel" else "Scene ${scene.sceneIndex} · $timeLabel",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = CyanGlow,
+                                maxLines = 1
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = engineBadgeColor.copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, engineBadgeColor.copy(alpha = 0.55f))
+                            ) {
+                                Text(
+                                    text = sceneEngine.badgeLabel,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = engineBadgeColor,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
                         Surface(
                             modifier = Modifier.clickable {
                                 onCopyPromptText("Prompt Scene ${scene.sceneIndex}", formattedMetaPrompt)
@@ -3237,6 +3277,10 @@ fun ScriptWriterFolderSection(
     state: KaryaFlowUiState,
     onSelectIdea: (VideoIdea) -> Unit,
     onGenerateDramaEpisode: (Boolean) -> Unit,
+    onUpdateDramaStoryIdeaInput: (String) -> Unit = {},
+    onStartNewDramaStory: () -> Unit = {},
+    onPrepareNextDramaEpisode: () -> Unit = {},
+    onGenerateActiveDramaEpisode: () -> Unit = {},
     onCopyPromptText: (String, String) -> Unit,
     onOpenConceptFolder: () -> Unit,
     onOpenReviewFolder: () -> Unit
@@ -3245,13 +3289,150 @@ fun ScriptWriterFolderSection(
     val aspectOption = AspectRatioOption.fromCode(state.selectedAspectRatio)
     val script = state.script
     val profile = state.dramaSeriesProfile
+    val currentEp = profile.episodeNumber.coerceAtLeast(1)
+    val isContinuation = currentEp >= 2
     val scCount = script?.scenes?.size?.takeIf { it > 0 } ?: if (isDrama) 6 else state.selectedSceneCount
     val perSceneSec = if (isDrama) 10 else 5
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        // Episode Mode & Continuity Tracker Banner + Buttons (Folder 03)
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = if (isContinuation) SlateNavy else ElevatedIndigo,
+            border = BorderStroke(
+                width = 1.dp,
+                color = if (isContinuation) StudioAmber.copy(alpha = 0.65f) else CyanGlow.copy(alpha = 0.55f)
+            )
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (isContinuation) StudioAmber.copy(alpha = 0.16f) else CyanGlow.copy(alpha = 0.16f),
+                        border = BorderStroke(
+                            1.dp,
+                            if (isContinuation) StudioAmber.copy(alpha = 0.65f) else CyanGlow.copy(alpha = 0.65f)
+                        )
+                    ) {
+                        Text(
+                            text = if (isContinuation) {
+                                "MODE: EPISODE $currentEp • LANJUTAN EPISODE ${currentEp - 1}"
+                            } else {
+                                "MODE: EPISODE 1 • BARU DARI NOL"
+                            },
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = 0.4.sp,
+                            color = if (isContinuation) StudioAmber else CyanGlow,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (isContinuation) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Lock,
+                                contentDescription = null,
+                                tint = StudioEmerald,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = "Bible Terkunci",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = StudioEmerald
+                            )
+                        }
+                    }
+                }
+
+                Text(
+                    text = if (isContinuation) {
+                        "Adegan 1 (0–5 detik) langsung melanjutkan aksi fisik & cliffhanger Episode ${currentEp - 1} dengan nama tokoh, wajah, baju, dan rambut yang sama persis."
+                    } else {
+                        "Episode 1 wajib dibuka dengan Narrator Hook / pengenalan situasi & hubungan tokoh (0–5 detik) sebelum masuk konflik."
+                    },
+                    fontSize = 11.sp,
+                    lineHeight = 16.sp,
+                    color = CoolGray
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onStartNewDramaStory,
+                        enabled = !state.isLoading,
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 44.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, CyanGlow.copy(alpha = 0.65f)),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = null,
+                            tint = CyanGlow,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = "Mulai Cerita Baru (Ep 1)",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = CyanGlow,
+                            maxLines = 2
+                        )
+                    }
+
+                    Button(
+                        onClick = onPrepareNextDramaEpisode,
+                        enabled = !state.isLoading,
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 44.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = ElectricIndigo,
+                            contentColor = CrispWhite
+                        ),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = "Lanjut Episode Berikutnya (Ep +1)",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 2
+                        )
+                    }
+                }
+            }
+        }
+
         // Character Bible / Master Visual Anchor Card
         val anchorText = script?.masterVisualAnchor?.ifBlank { profile.characterBible } ?: profile.characterBible
-        if (anchorText.isNotBlank() || (isDrama && (profile.seriesTitle.isNotBlank() || profile.castMembers.isNotEmpty()))) {
+        if (anchorText.isNotBlank() || (isDrama && (profile.seriesTitle.isNotBlank() || profile.castMembers.isNotEmpty() || (isContinuation && profile.lastCliffhangerSummary.isNotBlank())))) {
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = ElevatedIndigo,
@@ -3263,16 +3444,38 @@ fun ScriptWriterFolderSection(
                         .padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Text(
-                        text = if (isDrama) "CHARACTER BIBLE & MASTER VISUAL ANCHOR" else "MASTER VISUAL ANCHOR",
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.6.sp,
-                        color = CyanGlow
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (isDrama) "CHARACTER BIBLE & MASTER VISUAL ANCHOR" else "MASTER VISUAL ANCHOR",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.6.sp,
+                            color = CyanGlow,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (isDrama && isContinuation) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = StudioEmerald.copy(alpha = 0.16f),
+                                border = BorderStroke(1.dp, StudioEmerald.copy(alpha = 0.55f))
+                            ) {
+                                Text(
+                                    text = "TERKUNCI",
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = StudioEmerald
+                                )
+                            }
+                        }
+                    }
                     if (isDrama && profile.seriesTitle.isNotBlank()) {
                         Text(
-                            text = "${profile.seriesTitle} — Episode ${profile.episodeNumber}",
+                            text = "${profile.seriesTitle} — Episode $currentEp",
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Bold,
                             color = CrispWhite
@@ -3302,6 +3505,33 @@ fun ScriptWriterFolderSection(
                             color = CrispWhite.copy(alpha = 0.9f)
                         )
                     }
+                    if (isDrama && isContinuation && profile.lastCliffhangerSummary.isNotBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = StudioAmber.copy(alpha = 0.12f),
+                            border = BorderStroke(1.dp, StudioAmber.copy(alpha = 0.45f))
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = "CLIFFHANGER EPISODE ${currentEp - 1} (AWAL ADEGAN 1 EP $currentEp):",
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = StudioAmber
+                                )
+                                Text(
+                                    text = profile.lastCliffhangerSummary,
+                                    fontSize = 11.sp,
+                                    lineHeight = 15.sp,
+                                    color = CrispWhite
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -3319,20 +3549,65 @@ fun ScriptWriterFolderSection(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        text = "Naskah adegan (Scene 1–$scCount) belum disusun.",
+                        text = if (isDrama) {
+                            if (isContinuation) {
+                                "Siap menyusun Episode $currentEp (Lanjutan Episode ${currentEp - 1})"
+                            } else {
+                                "Siap menyusun Cerita Baru (Episode 1)"
+                            }
+                        } else {
+                            "Naskah adegan (Scene 1–$scCount) belum disusun."
+                        },
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
                         color = CrispWhite
                     )
                     Text(
-                        text = "Anda dapat langsung membuat naskah dari ide terpilih atau mengatur parameter di Folder 01 (Konsep).",
+                        text = if (isDrama) {
+                            if (isContinuation) {
+                                "Adegan 1 akan otomatis melanjutkan akhir Episode ${currentEp - 1} tanpa mengulang perkenalan tokoh dari nol."
+                            } else {
+                                "Masukkan premis atau ide cerita baru di bawah, lalu tekan Generate untuk membuat Character Bible & 6 adegan Episode 1."
+                            }
+                        } else {
+                            "Anda dapat langsung membuat naskah dari ide terpilih atau mengatur parameter di Folder 01 (Konsep)."
+                        },
                         fontSize = 12.sp,
                         color = CoolGray
                     )
                     val targetIdea = state.selectedIdea ?: state.ideas.firstOrNull()
                     if (isDrama) {
+                        OutlinedTextField(
+                            value = state.dramaStoryIdeaInput,
+                            onValueChange = onUpdateDramaStoryIdeaInput,
+                            modifier = Modifier.fillMaxWidth(),
+                            label = {
+                                Text(
+                                    text = if (isContinuation) {
+                                        "Arah Konflik Lanjutan Episode $currentEp (Opsional)"
+                                    } else {
+                                        "Ide Cerita Baru (Episode 1)"
+                                    },
+                                    fontSize = 12.sp
+                                )
+                            },
+                            placeholder = {
+                                Text(
+                                    text = if (isContinuation) {
+                                        "Contoh: Dokumen palsu terbongkar di depan keluarga besar..."
+                                    } else {
+                                        "Contoh: Suami menyamar jadi kurir demi menguji kesetiaan istri..."
+                                    },
+                                    fontSize = 11.sp
+                                )
+                            },
+                            minLines = 2,
+                            maxLines = 4,
+                            colors = studioTextFieldColors(),
+                            shape = RoundedCornerShape(10.dp)
+                        )
                         Button(
-                            onClick = { onGenerateDramaEpisode(false) },
+                            onClick = onGenerateActiveDramaEpisode,
                             enabled = !state.isLoading,
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -3340,7 +3615,21 @@ fun ScriptWriterFolderSection(
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = ElectricIndigo, contentColor = CrispWhite)
                         ) {
-                            Text("Generate Naskah Drama (6 Adegan × 10s)", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            Icon(
+                                imageVector = Icons.Rounded.PlayArrow,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (isContinuation) {
+                                    "Generate Naskah Episode $currentEp (Lanjutan)"
+                                } else {
+                                    "Generate Naskah Episode 1 (Cerita Baru)"
+                                },
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp
+                            )
                         }
                     } else if (targetIdea != null) {
                         Button(

@@ -121,6 +121,7 @@ import com.karyaflow.ai.ui.theme.StudioEmerald
 import com.karyaflow.ai.ui.theme.StudioInputBg
 import com.karyaflow.ai.ui.theme.StudioRed
 import com.karyaflow.ai.ui.theme.studioTextFieldColors
+import kotlinx.coroutines.delay
 
 @Composable
 fun KaryaFlowDashboardScreen(
@@ -132,6 +133,10 @@ fun KaryaFlowDashboardScreen(
     onUpdateDramaCastAndLocation: (String, String, String, List<String>, String) -> Unit,
     onToggleIncludeBackgroundExtras: (Boolean) -> Unit,
     onGenerateDramaEpisode: (Boolean) -> Unit,
+    onUpdateDramaStoryIdeaInput: (String) -> Unit = {},
+    onStartNewDramaStory: () -> Unit = {},
+    onPrepareNextDramaEpisode: () -> Unit = {},
+    onGenerateActiveDramaEpisode: () -> Unit = {},
     onSelectAudienceTarget: (AudienceTarget) -> Unit,
     onSelectSceneCount: (Int) -> Unit,
     onSelectVoiceOption: (GeminiVoiceOption) -> Unit,
@@ -178,6 +183,7 @@ fun KaryaFlowDashboardScreen(
     onToggleAutoDriveBackup: (Boolean) -> Unit,
     onPickDriveFolder: () -> Unit,
     onToggleBurnSubtitleOverlay: (Boolean) -> Unit,
+    onToggleAutoHybridMode: (Boolean) -> Unit = {},
     onMergeFinal30sVideo: () -> Unit,
     onProceedToVideoCheck: () -> Unit,
     onRefreshLocalClips: () -> Unit,
@@ -192,13 +198,13 @@ fun KaryaFlowDashboardScreen(
     onSaveAnalytics: (Long, Long, String) -> Unit
 ) {
     var activeFolderIndex by remember { mutableStateOf<Int?>(null) }
+    var processingDivisionOverride by remember { mutableStateOf<Int?>(null) }
     var lastKnownStep by remember { mutableStateOf(state.activeStep) }
     var isStudioConfigExpanded by remember { mutableStateOf(true) }
-    var autoHybridMode by remember { mutableStateOf(true) }
     val gridScrollState = rememberScrollState()
     val folderScrollState = rememberScrollState()
 
-    val activeDivisionNumber = when (state.activeStep) {
+    val stepDivisionNumber = when (state.activeStep) {
         WorkflowStep.IDE -> 1
         WorkflowStep.PILIH_IDE -> 2
         WorkflowStep.NASKAH -> 3
@@ -206,8 +212,10 @@ fun KaryaFlowDashboardScreen(
         WorkflowStep.PRODUKSI -> 5
         WorkflowStep.CEK_VIDEO, WorkflowStep.POSTING, WorkflowStep.ANALISA -> 6
     }
+    val activeDivisionNumber = processingDivisionOverride ?: stepDivisionNumber
 
     val openDivisionFolder: (Int) -> Unit = { folderNumber ->
+        processingDivisionOverride = null
         val safeFolder = folderNumber.coerceIn(1, 6)
         val targetStep = when (safeFolder) {
             1 -> WorkflowStep.IDE
@@ -230,6 +238,11 @@ fun KaryaFlowDashboardScreen(
         activeFolderIndex = safeFolder
     }
 
+    val returnToLiveOfficeOnProcess: (Int) -> Unit = { divisionNumber ->
+        processingDivisionOverride = divisionNumber.coerceIn(1, 6)
+        activeFolderIndex = null
+    }
+
     BackHandler(enabled = activeFolderIndex != null) {
         activeFolderIndex = null
     }
@@ -245,6 +258,34 @@ fun KaryaFlowDashboardScreen(
                     WorkflowStep.CEK_NASKAH -> 4
                     WorkflowStep.PRODUKSI -> 5
                     WorkflowStep.CEK_VIDEO, WorkflowStep.POSTING, WorkflowStep.ANALISA -> 6
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(state.isMetaAiFullScreen) {
+        if (state.isMetaAiFullScreen && activeFolderIndex != 5) {
+            processingDivisionOverride = null
+            activeFolderIndex = 5
+        }
+    }
+
+    LaunchedEffect(
+        processingDivisionOverride,
+        state.activeStep,
+        state.isLoading,
+        state.isMergingVideo,
+        state.isLoadingTrends,
+        state.autoPromptRunning,
+        state.showApiKeyDialog
+    ) {
+        if (processingDivisionOverride != null) {
+            if (state.showApiKeyDialog) {
+                processingDivisionOverride = null
+            } else if (!state.isLoading && !state.isMergingVideo && !state.isLoadingTrends && !state.autoPromptRunning) {
+                delay(650L)
+                if (!state.isLoading && !state.isMergingVideo && !state.isLoadingTrends && !state.autoPromptRunning) {
+                    processingDivisionOverride = null
                 }
             }
         }
@@ -283,9 +324,17 @@ fun KaryaFlowDashboardScreen(
                 .verticalScroll(activeScroll)
                 .navigationBarsPadding()
                 .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             if (activeFolderIndex == null) {
+                LiveOfficeStatusAndPreviewBar(
+                    state = state,
+                    activeDivisionNumber = activeDivisionNumber,
+                    onOpenPreviewOrFinal = { openDivisionFolder(6) },
+                    onOpenActiveDivision = { openDivisionFolder(activeDivisionNumber) },
+                    onOpenApiKeyDialog = onOpenApiKeyDialog
+                )
+
                 OfficeSimulationCanvas(
                     activeStep = activeDivisionNumber,
                     modifier = Modifier.fillMaxWidth(),
@@ -298,8 +347,8 @@ fun KaryaFlowDashboardScreen(
                 )
 
                 AutoHybridModeSwitchCard(
-                    enabled = autoHybridMode,
-                    onToggle = { autoHybridMode = it }
+                    enabled = state.autoHybridMode,
+                    onToggle = onToggleAutoHybridMode
                 )
             } else {
                 state.errorMessage?.let { error ->
@@ -407,7 +456,10 @@ fun KaryaFlowDashboardScreen(
                             onSelectGenre = onSelectGenre,
                             onUpdateDramaCastAndLocation = onUpdateDramaCastAndLocation,
                             onToggleIncludeBackgroundExtras = onToggleIncludeBackgroundExtras,
-                            onGenerateDramaEpisode = onGenerateDramaEpisode,
+                            onGenerateDramaEpisode = { isNext ->
+                                returnToLiveOfficeOnProcess(1)
+                                onGenerateDramaEpisode(isNext)
+                            },
                             onSelectAudienceTarget = onSelectAudienceTarget,
                             onSelectSceneCount = onSelectSceneCount,
                             onSelectVoiceOption = onSelectVoiceOption,
@@ -430,6 +482,7 @@ fun KaryaFlowDashboardScreen(
 
                     Button(
                         onClick = {
+                            returnToLiveOfficeOnProcess(1)
                             if (isDramaMode) onGenerateDramaEpisode(false) else onStartDailyCycle()
                         },
                         enabled = !state.isLoading,
@@ -486,10 +539,22 @@ fun KaryaFlowDashboardScreen(
                         TrendAnalysisFolderSection(
                             state = state,
                             onToggleTrendsFilterByNiche = onToggleTrendsFilterByNiche,
-                            onRefreshTrendingTopics = onRefreshTrendingTopics,
-                            onStartCycle = onStartDailyCycle,
-                            onGenerateDramaEpisode = onGenerateDramaEpisode,
-                            onSelectIdea = onSelectIdea,
+                            onRefreshTrendingTopics = {
+                                returnToLiveOfficeOnProcess(2)
+                                onRefreshTrendingTopics()
+                            },
+                            onStartCycle = {
+                                returnToLiveOfficeOnProcess(2)
+                                onStartDailyCycle()
+                            },
+                            onGenerateDramaEpisode = { isNext ->
+                                returnToLiveOfficeOnProcess(2)
+                                onGenerateDramaEpisode(isNext)
+                            },
+                            onSelectIdea = { idea ->
+                                returnToLiveOfficeOnProcess(3)
+                                onSelectIdea(idea)
+                            },
                             onCopyPromptText = onCopyPromptText
                         )
                     }
@@ -499,8 +564,21 @@ fun KaryaFlowDashboardScreen(
                     DivisionWorkspaceContainer {
                         ScriptWriterFolderSection(
                             state = state,
-                            onSelectIdea = onSelectIdea,
-                            onGenerateDramaEpisode = onGenerateDramaEpisode,
+                            onSelectIdea = { idea ->
+                                returnToLiveOfficeOnProcess(3)
+                                onSelectIdea(idea)
+                            },
+                            onGenerateDramaEpisode = { isNext ->
+                                returnToLiveOfficeOnProcess(3)
+                                onGenerateDramaEpisode(isNext)
+                            },
+                            onUpdateDramaStoryIdeaInput = onUpdateDramaStoryIdeaInput,
+                            onStartNewDramaStory = onStartNewDramaStory,
+                            onPrepareNextDramaEpisode = onPrepareNextDramaEpisode,
+                            onGenerateActiveDramaEpisode = {
+                                returnToLiveOfficeOnProcess(3)
+                                onGenerateActiveDramaEpisode()
+                            },
                             onCopyPromptText = onCopyPromptText,
                             onOpenConceptFolder = {
                                 onSelectWorkflowStep(WorkflowStep.IDE)
@@ -520,10 +598,19 @@ fun KaryaFlowDashboardScreen(
                             state = state,
                             onUpdateScriptScene = onUpdateScriptScene,
                             onUpdateDramaScriptScene = onUpdateDramaScriptScene,
-                            onApproveScript = onApproveScript,
-                            onRegenerateScript = onRegenerateScript,
+                            onApproveScript = {
+                                returnToLiveOfficeOnProcess(4)
+                                onApproveScript()
+                            },
+                            onRegenerateScript = { note ->
+                                returnToLiveOfficeOnProcess(4)
+                                onRegenerateScript(note)
+                            },
                             onRegenerateScriptLive = onRegenerateScriptLive,
-                            onGenerateDramaEpisode = onGenerateDramaEpisode
+                            onGenerateDramaEpisode = { isNext ->
+                                returnToLiveOfficeOnProcess(4)
+                                onGenerateDramaEpisode(isNext)
+                            }
                         )
                     }
                 }
@@ -548,7 +635,10 @@ fun KaryaFlowDashboardScreen(
                             onToggleAutoDriveBackup = onToggleAutoDriveBackup,
                             onPickDriveFolder = onPickDriveFolder,
                             onToggleBurnSubtitleOverlay = onToggleBurnSubtitleOverlay,
-                            onMergeFinal30sVideo = onMergeFinal30sVideo,
+                            onMergeFinal30sVideo = {
+                                returnToLiveOfficeOnProcess(5)
+                                onMergeFinal30sVideo()
+                            },
                             onProceedToVideoCheck = {
                                 onProceedToVideoCheck()
                                 activeFolderIndex = 6
@@ -563,8 +653,14 @@ fun KaryaFlowDashboardScreen(
                                 state = state,
                                 onRefreshLocalClips = onRefreshLocalClips,
                                 onToggleBurnSubtitleOverlay = onToggleBurnSubtitleOverlay,
-                                onMergeFinal30sVideo = onMergeFinal30sVideo,
-                                onApproveVideo = onApproveVideo,
+                                onMergeFinal30sVideo = {
+                                    returnToLiveOfficeOnProcess(5)
+                                    onMergeFinal30sVideo()
+                                },
+                                onApproveVideo = {
+                                    returnToLiveOfficeOnProcess(6)
+                                    onApproveVideo()
+                                },
                                 onRepeatProduction = {
                                     onRepeatProduction()
                                     activeFolderIndex = 5
@@ -577,10 +673,13 @@ fun KaryaFlowDashboardScreen(
                                 onProceedToAnalytics = onProceedToAnalytics,
                                 onSaveAnalytics = onSaveAnalytics,
                                 onStartNextCycle = {
+                                    returnToLiveOfficeOnProcess(1)
                                     onStartDailyCycle()
-                                    activeFolderIndex = 1
                                 },
-                                onGenerateDramaEpisode = onGenerateDramaEpisode,
+                                onGenerateDramaEpisode = { isNext ->
+                                    returnToLiveOfficeOnProcess(6)
+                                    onGenerateDramaEpisode(isNext)
+                                },
                                 onResetProduction = onResetProduction,
                                 onBackToGrid = { activeFolderIndex = null }
                             )
@@ -874,9 +973,9 @@ private fun AutoHybridModeSwitchCard(
                 )
                 Text(
                     text = if (enabled) {
-                        "Aktif · Antrean render otomatis Google Flow & Meta AI"
+                        "Aktif · Adegan 1, 5, 6 → Google Flow · Adegan 2, 3, 4 → Meta AI"
                     } else {
-                        "Nonaktif · Mode pilihan engine render standar"
+                        "Nonaktif · Semua adegan diarahkan ke Meta AI"
                     },
                     fontSize = 11.sp,
                     color = if (enabled) StudioEmerald else CoolGray,
@@ -895,6 +994,224 @@ private fun AutoHybridModeSwitchCard(
                     uncheckedThumbColor = CoolGray
                 )
             )
+        }
+    }
+}
+
+@Composable
+private fun LiveOfficeStatusAndPreviewBar(
+    state: KaryaFlowUiState,
+    activeDivisionNumber: Int,
+    onOpenPreviewOrFinal: () -> Unit,
+    onOpenActiveDivision: () -> Unit,
+    onOpenApiKeyDialog: () -> Unit
+) {
+    val isBusy = state.isLoading || state.isMergingVideo || state.isLoadingTrends || state.autoPromptRunning
+    val hasFinalResult = !state.finalVideoFileName.isNullOrBlank() ||
+        !state.finalVideoUri.isNullOrBlank() ||
+        state.scannedLocalClips.any { it.fileName.startsWith("FINAL_", ignoreCase = true) }
+    val activeEmployeeLabel = when (activeDivisionNumber) {
+        1 -> "01 Raka • Konsep"
+        2 -> "02 Nadia • Tren"
+        3 -> "03 Dimas • Naskah"
+        4 -> "04 Sinta • Review"
+        5 -> "05 Bima • Produksi"
+        else -> "06 Tara • Final"
+    }
+    val hasError = !state.errorMessage.isNullOrBlank()
+    val isFinalReady = !hasError && !isBusy && (hasFinalResult || activeDivisionNumber == 6)
+    val accentColor = when {
+        hasError -> StudioRed
+        isBusy -> CyanGlow
+        isFinalReady -> StudioEmerald
+        else -> ElectricIndigo
+    }
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = when {
+            hasError -> StudioRed.copy(alpha = 0.14f)
+            isFinalReady -> StudioEmerald.copy(alpha = 0.12f)
+            else -> SlateNavy
+        },
+        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.6f))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (isBusy) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = CyanGlow
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(9.dp)
+                            .background(accentColor, CircleShape)
+                    )
+                }
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable { onOpenActiveDivision() },
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    when {
+                        hasError -> {
+                            Text(
+                                text = "PERHATIAN · $activeEmployeeLabel",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFFFCA5A5),
+                                maxLines = 1
+                            )
+                            Text(
+                                text = state.errorMessage.orEmpty(),
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp,
+                                color = Color(0xFFFCA5A5),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        isBusy -> {
+                            Text(
+                                text = "SEDANG BEKERJA · $activeEmployeeLabel",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = CyanGlow,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = when {
+                                    state.isMergingVideo -> state.loadingMessage.ifBlank { "Menggabungkan klip menjadi video final..." }
+                                    state.isLoadingTrends -> "Mengambil Google Trends terbaru..."
+                                    state.autoPromptRunning -> if (state.autoHybridMode) {
+                                        "Antrean Auto Hybrid (Google Flow + Meta AI) sedang berjalan..."
+                                    } else {
+                                        "Antrean render Meta AI sedang berjalan..."
+                                    }
+                                    else -> state.loadingMessage.ifBlank { "Memproses studio..." }
+                                },
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp,
+                                color = CrispWhite,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        !state.statusBanner.isNullOrBlank() -> {
+                            Text(
+                                text = if (isFinalReady) {
+                                    "SELESAI · $activeEmployeeLabel"
+                                } else {
+                                    "STATUS STUDIO · $activeEmployeeLabel"
+                                },
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isFinalReady) StudioEmerald else CyanGlow,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = state.statusBanner,
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp,
+                                color = CrispWhite,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        else -> {
+                            Text(
+                                text = "DENAH KANTOR LIVE · $activeEmployeeLabel",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = CyanGlow,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = "Ketuk meja atau tombol 01–06 untuk membuka ruang divisi.",
+                                fontSize = 11.sp,
+                                color = CoolGray,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+
+                Surface(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { onOpenPreviewOrFinal() },
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (isFinalReady) StudioEmerald else ElevatedIndigo,
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = if (isFinalReady) StudioEmerald else CyanGlow.copy(alpha = 0.6f)
+                    )
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Movie,
+                            contentDescription = "Buka Pratinjau",
+                            tint = if (isFinalReady) ObsidianBg else CyanGlow,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = if (hasFinalResult) "Hasil Final" else "Pratinjau",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (isFinalReady) ObsidianBg else CrispWhite,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            }
+
+            if (hasError && (state.errorMessage.orEmpty().contains("GEMINI_API_KEY", ignoreCase = true) ||
+                    state.errorMessage.orEmpty().contains("API Key", ignoreCase = true))
+            ) {
+                OutlinedButton(
+                    onClick = onOpenApiKeyDialog,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 38.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, CyanGlow)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Key,
+                        contentDescription = null,
+                        tint = CyanGlow,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Masukkan Gemini API Key",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = CyanGlow
+                    )
+                }
+            }
         }
     }
 }

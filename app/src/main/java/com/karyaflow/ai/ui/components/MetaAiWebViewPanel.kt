@@ -88,6 +88,8 @@ import com.karyaflow.ai.domain.model.AudienceTarget
 import com.karyaflow.ai.domain.model.ContentGoal
 import com.karyaflow.ai.domain.model.ScenePrompt
 import com.karyaflow.ai.domain.model.StoryGenre
+import com.karyaflow.ai.domain.model.VideoRenderEngine
+import com.karyaflow.ai.domain.model.resolveRenderEngineForScene
 import com.karyaflow.ai.ui.theme.CardBorder
 import com.karyaflow.ai.ui.theme.CoolGray
 import com.karyaflow.ai.ui.theme.CrispWhite
@@ -158,6 +160,39 @@ internal fun isTrustedMetaAuthHost(url: String?): Boolean {
     return allowedDomains.any { domain -> host == domain || host.endsWith(".$domain") }
 }
 
+internal fun isMetaChatHost(url: String?): Boolean {
+    if (url.isNullOrBlank()) return false
+    val parsed = runCatching { Uri.parse(url) }.getOrNull() ?: return false
+    if (!parsed.scheme.equals("https", ignoreCase = true)) return false
+    val host = parsed.host?.lowercase() ?: return false
+    return host == "meta.ai" || host.endsWith(".meta.ai")
+}
+
+internal fun isGoogleFlowHost(url: String?): Boolean {
+    if (url.isNullOrBlank()) return false
+    val parsed = runCatching { Uri.parse(url) }.getOrNull() ?: return false
+    if (!parsed.scheme.equals("https", ignoreCase = true)) return false
+    val host = parsed.host?.lowercase() ?: return false
+    return host == "labs.google" || host.endsWith(".labs.google")
+}
+
+internal fun isGoogleAuthHost(url: String?): Boolean {
+    if (url.isNullOrBlank()) return false
+    val parsed = runCatching { Uri.parse(url) }.getOrNull() ?: return false
+    if (!parsed.scheme.equals("https", ignoreCase = true)) return false
+    val host = parsed.host?.lowercase() ?: return false
+    return host == "accounts.google.com" || host.endsWith(".accounts.google.com")
+}
+
+internal fun isHostMatchingEngine(url: String?, engine: VideoRenderEngine): Boolean =
+    when (engine) {
+        VideoRenderEngine.GOOGLE_FLOW -> isGoogleFlowHost(url)
+        VideoRenderEngine.META_AI -> isMetaChatHost(url)
+    }
+
+internal fun isSupportedEngineReadyHost(url: String?): Boolean =
+    isTrustedMetaAuthHost(url) || isGoogleFlowHost(url) || isGoogleAuthHost(url)
+
 internal fun isLoginOrCaptchaUrl(url: String?): Boolean {
     if (url.isNullOrBlank()) return false
     val lower = url.lowercase()
@@ -176,16 +211,16 @@ internal fun isLoginOrCaptchaUrl(url: String?): Boolean {
     ).any { lower.contains(it) }
 }
 
-private fun openMetaAiInChrome(context: Context) {
-    val metaUri = Uri.parse("https://www.meta.ai")
+private fun openEngineInChrome(context: Context, targetUrl: String = "https://www.meta.ai") {
+    val safeUri = Uri.parse(targetUrl.ifBlank { "https://www.meta.ai" })
     runCatching {
         CustomTabsIntent.Builder()
             .setShowTitle(true)
             .build()
-            .launchUrl(context, metaUri)
+            .launchUrl(context, safeUri)
     }.onFailure {
         runCatching {
-            val fallbackIntent = Intent(Intent.ACTION_VIEW, metaUri).apply {
+            val fallbackIntent = Intent(Intent.ACTION_VIEW, safeUri).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(fallbackIntent)
@@ -231,6 +266,8 @@ fun MetaAiWebViewPanel(
     audienceTarget: AudienceTarget = AudienceTarget.INDONESIA,
     selectedAspectRatio: String = AspectRatioOption.VERTICAL_9_16.code,
     selectedGenre: StoryGenre = StoryGenre.DRAMA_ID,
+    episodeNumber: Int = 1,
+    autoHybridMode: Boolean = true,
     isFullScreen: Boolean,
     isAutoPromptRunning: Boolean,
     autoStartProduction: Boolean = false,
@@ -250,13 +287,24 @@ fun MetaAiWebViewPanel(
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
-    var currentAutomationStatus by remember { mutableStateOf("Siap dijalankan berurutan di Meta AI (1 Scene per antrean)") }
+    var currentAutomationStatus by remember {
+        mutableStateOf(
+            if (autoHybridMode) {
+                "Auto Hybrid Siap: Adegan 1, 5, 6 → Google Flow · Adegan 2, 3, 4 → Meta AI"
+            } else {
+                "Siap dijalankan berurutan di Meta AI (1 Scene per antrean)"
+            }
+        )
+    }
     var pageProgress by remember { mutableIntStateOf(0) }
     var activeSceneNumber by remember { mutableIntStateOf(1) }
     var currentQueueIndex by remember { mutableIntStateOf(1) }
     var isWaitingForVideo by remember { mutableStateOf(false) }
     var queueGenerationId by remember { mutableIntStateOf(0) }
-    var currentWebUrl by remember { mutableStateOf("https://www.meta.ai") }
+    val initialEngineUrl = remember(autoHybridMode) {
+        resolveRenderEngineForScene(1, autoHybridMode).targetUrl
+    }
+    var currentWebUrl by remember { mutableStateOf(initialEngineUrl) }
     var isControlsExpanded by remember { mutableStateOf(true) }
     var userToggledControls by remember { mutableStateOf(false) }
     var isZoomed70 by remember { mutableStateOf(false) }
@@ -265,11 +313,15 @@ fun MetaAiWebViewPanel(
 
     val queueGenAtomic = remember { AtomicInteger(0) }
     val lockedSlotAtomic = remember { AtomicInteger(0) }
+    val pendingDispatchSceneRef = remember { AtomicInteger(0) }
+    val pendingDispatchGenRef = remember { AtomicInteger(0) }
     val isSceneBusyAtomic = remember { AtomicBoolean(false) }
     val isDownloadClaimedAtomic = remember { AtomicBoolean(false) }
     val activeDispatchTokenRef = remember { AtomicReference("") }
 
     val latestAutoPromptRunning by rememberUpdatedState(isAutoPromptRunning)
+    val latestAutoHybridMode by rememberUpdatedState(autoHybridMode)
+    val latestCurrentWebUrl by rememberUpdatedState(currentWebUrl)
     val latestLastFrameUri by rememberUpdatedState(lastFrameUri)
     val latestScenes by rememberUpdatedState(scenes)
 
@@ -277,6 +329,7 @@ fun MetaAiWebViewPanel(
     val hasModel = !modelPhotoUri.isNullOrBlank()
     val productCount = if (contentGoal == ContentGoal.SALES_AFFILIATE) productPhotoUris.size else 0
     val activeScene = scenes.firstOrNull { it.sceneIndex == activeSceneNumber } ?: scenes.firstOrNull()
+    val activeSceneEngine = resolveRenderEngineForScene(activeSceneNumber, autoHybridMode)
 
     fun resolvePrefixAndUploadForScene(sceneIndex: Int): Pair<Boolean, String> {
         val uris = resolveReferenceUrisForScene(
@@ -319,6 +372,8 @@ fun MetaAiWebViewPanel(
         val targetWebView = webViewRef
         val targetScene = sceneList.firstOrNull { it.sceneIndex == sceneIdx }
         if (targetWebView == null || targetScene == null || sceneIdx > sceneList.size) {
+            pendingDispatchSceneRef.set(0)
+            pendingDispatchGenRef.set(0)
             isSceneBusyAtomic.set(false)
             isDownloadClaimedAtomic.set(false)
             lockedSlotAtomic.set(0)
@@ -328,10 +383,34 @@ fun MetaAiWebViewPanel(
             currentAutomationStatus = "Selesai! Semua ${sceneList.size} Scene diproduksi & diunduh berurutan."
             return
         }
+
+        val targetEngine = resolveRenderEngineForScene(sceneIdx, latestAutoHybridMode)
+        val activeUrl = targetWebView.url ?: latestCurrentWebUrl
+        if (!isHostMatchingEngine(activeUrl, targetEngine)) {
+            isSceneBusyAtomic.set(false)
+            isDownloadClaimedAtomic.set(false)
+            pendingDispatchSceneRef.set(sceneIdx)
+            pendingDispatchGenRef.set(generationId)
+            lockedSlotAtomic.set(sceneIdx)
+            activeDispatchTokenRef.set("")
+            activeSceneNumber = sceneIdx
+            currentQueueIndex = sceneIdx
+            isWaitingForVideo = true
+            currentAutomationStatus = "Mengalihkan WebView ke ${targetEngine.badgeLabel} untuk Scene $sceneIdx/${sceneList.size}..."
+            targetWebView.evaluateJavascript(
+                "window.__karyaflowStop = true; window.__karyaflowAutoCheckPending = false; if (window.__karyaflowPollTimer) { clearInterval(window.__karyaflowPollTimer); window.__karyaflowPollTimer = null; }",
+                null
+            )
+            targetWebView.loadUrl(targetEngine.targetUrl)
+            return
+        }
+
         if (!isSceneBusyAtomic.compareAndSet(false, true)) {
             return
         }
 
+        pendingDispatchSceneRef.set(0)
+        pendingDispatchGenRef.set(0)
         val dispatchToken = "${generationId}_${sceneIdx}_${System.currentTimeMillis()}"
         lockedSlotAtomic.set(sceneIdx)
         isDownloadClaimedAtomic.set(false)
@@ -343,13 +422,13 @@ fun MetaAiWebViewPanel(
 
         val (needsUpload, refPrefix) = resolvePrefixAndUploadForScene(sceneIdx)
         currentAutomationStatus = buildString {
-            append("Antrean Terkunci Scene $sceneIdx/${sceneList.size}: mengirim prompt")
+            append("${targetEngine.badgeLabel} Scene $sceneIdx/${sceneList.size}: mengirim prompt")
             if (contentGoal != ContentGoal.SALES_AFFILIATE && sceneIdx > 1 && !latestLastFrameUri.isNullOrBlank()) {
                 append(" + Frame Akhir Scene ${sceneIdx - 1}")
             } else if (needsUpload) {
                 append(" + Foto Referensi")
             }
-            append(" • Menunggu video selesai & tersimpan ke slot Scene $sceneIdx...")
+            append(" • Menunggu video selesai ke slot Scene $sceneIdx...")
         }
 
         targetWebView.evaluateJavascript(
@@ -361,7 +440,9 @@ fun MetaAiWebViewPanel(
                 storyGenre = selectedGenre,
                 contentGoal = contentGoal,
                 audienceTarget = audienceTarget,
-                dispatchToken = dispatchToken
+                episodeNumber = episodeNumber,
+                dispatchToken = dispatchToken,
+                engine = targetEngine
             ),
             null
         )
@@ -373,6 +454,8 @@ fun MetaAiWebViewPanel(
             if (!latestAutoPromptRunning && !isSceneBusyAtomic.get()) {
                 val gen = queueGenAtomic.incrementAndGet()
                 queueGenerationId = gen
+                pendingDispatchSceneRef.set(0)
+                pendingDispatchGenRef.set(0)
                 isSceneBusyAtomic.set(false)
                 isDownloadClaimedAtomic.set(false)
                 lockedSlotAtomic.set(1)
@@ -385,6 +468,8 @@ fun MetaAiWebViewPanel(
 
     val stopAutoPromptSequence: () -> Unit = {
         queueGenerationId = queueGenAtomic.incrementAndGet()
+        pendingDispatchSceneRef.set(0)
+        pendingDispatchGenRef.set(0)
         isSceneBusyAtomic.set(false)
         isDownloadClaimedAtomic.set(false)
         lockedSlotAtomic.set(0)
@@ -401,6 +486,8 @@ fun MetaAiWebViewPanel(
 
     val resetAndReloadMetaAi: () -> Unit = {
         queueGenerationId = queueGenAtomic.incrementAndGet()
+        pendingDispatchSceneRef.set(0)
+        pendingDispatchGenRef.set(0)
         isSceneBusyAtomic.set(false)
         isDownloadClaimedAtomic.set(false)
         lockedSlotAtomic.set(0)
@@ -411,10 +498,11 @@ fun MetaAiWebViewPanel(
         onToggleAutoPrompt(false)
         webViewRef?.stopLoading()
         webViewRef?.evaluateJavascript(
-            "window.__karyaflowStop = true; window.__karyaflowActiveSlot = 0; window.__karyaflowToken = ''; if (window.__karyaflowPollTimer) { clearInterval(window.__karyaflowPollTimer); window.__karyaflowPollTimer = null; } window.__karyaflowReportedUrls = new Set();",
+            "window.__karyaflowStop = true; window.__karyaflowActiveSlot = 0; window.__karyaflowToken = ''; window.__karyaflowAutoCheckPending = false; if (window.__karyaflowPollTimer) { clearInterval(window.__karyaflowPollTimer); window.__karyaflowPollTimer = null; } window.__karyaflowReportedUrls = new Set();",
             null
         )
-        webViewRef?.loadUrl("https://www.meta.ai")
+        val reloadEngine = resolveRenderEngineForScene(1, latestAutoHybridMode)
+        webViewRef?.loadUrl(reloadEngine.targetUrl)
         onResetProduction()
         val totalScenes = latestScenes.size.coerceAtLeast(1)
         currentAutomationStatus = "Produksi direset dari nol (0/$totalScenes Scene) & proyek dihapus bersih."
@@ -492,6 +580,8 @@ fun MetaAiWebViewPanel(
             val tokenMatches = errToken.isBlank() || expectedToken.isBlank() || errToken == expectedToken
             if (errIdx == expectedSlot && tokenMatches) {
                 queueGenerationId = queueGenAtomic.incrementAndGet()
+                pendingDispatchSceneRef.set(0)
+                pendingDispatchGenRef.set(0)
                 isSceneBusyAtomic.set(false)
                 isDownloadClaimedAtomic.set(false)
                 lockedSlotAtomic.set(0)
@@ -503,10 +593,29 @@ fun MetaAiWebViewPanel(
         }
     }
 
+    LaunchedEffect(autoHybridMode) {
+        if (!latestAutoPromptRunning && !isSceneBusyAtomic.get() && !isLoginOrCaptchaUrl(latestCurrentWebUrl)) {
+            val expectedEngine = resolveRenderEngineForScene(activeSceneNumber, autoHybridMode)
+            currentAutomationStatus = if (autoHybridMode) {
+                "Auto Hybrid Aktif: Adegan 1, 5, 6 → Google Flow · Adegan 2, 3, 4 → Meta AI"
+            } else {
+                "Auto Hybrid Nonaktif: seluruh adegan diarahkan ke Meta AI"
+            }
+            webViewRef?.let { wv ->
+                val curUrl = wv.url ?: latestCurrentWebUrl
+                if (!isHostMatchingEngine(curUrl, expectedEngine)) {
+                    wv.loadUrl(expectedEngine.targetUrl)
+                }
+            }
+        }
+    }
+
     LaunchedEffect(autoStartProduction) {
         if (autoStartProduction) {
             hasShownLoginToastForCycle = false
             queueGenerationId = queueGenAtomic.incrementAndGet()
+            pendingDispatchSceneRef.set(0)
+            pendingDispatchGenRef.set(0)
             isSceneBusyAtomic.set(false)
             isDownloadClaimedAtomic.set(false)
             lockedSlotAtomic.set(0)
@@ -514,9 +623,10 @@ fun MetaAiWebViewPanel(
             currentQueueIndex = 1
             activeSceneNumber = 1
             isWaitingForVideo = false
+            val firstEngine = resolveRenderEngineForScene(1, latestAutoHybridMode)
             webViewRef?.let { wv ->
                 wv.evaluateJavascript("window.__karyaflowAutoCheckPending = false;", null)
-                wv.loadUrl("https://www.meta.ai")
+                wv.loadUrl(firstEngine.targetUrl)
             }
         }
     }
@@ -591,7 +701,7 @@ fun MetaAiWebViewPanel(
                 )
             }
             OutlinedButton(
-                onClick = { openMetaAiInChrome(context) },
+                onClick = { openEngineInChrome(context, activeSceneEngine.targetUrl) },
                 modifier = Modifier.defaultMinSize(minHeight = 44.dp),
                 shape = RoundedCornerShape(12.dp),
                 border = BorderStroke(1.dp, CardBorder)
@@ -599,7 +709,7 @@ fun MetaAiWebViewPanel(
                 Icon(Icons.Rounded.OpenInBrowser, contentDescription = null, tint = CoolGray, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = "Browser",
+                    text = "Browser (${activeSceneEngine.shortName})",
                     fontSize = 12.sp,
                     color = CrispWhite,
                     fontWeight = FontWeight.SemiBold,
@@ -688,6 +798,7 @@ fun MetaAiWebViewPanel(
             ) {
                 MetaAiAutoWebView(
                     modifier = Modifier.fillMaxSize(),
+                    initialUrl = initialEngineUrl,
                     contentGoal = contentGoal,
                     maxSceneCount = scenes.size.coerceAtLeast(1),
                     lockedSceneSlot = currentQueueIndex,
@@ -711,27 +822,48 @@ fun MetaAiWebViewPanel(
                         currentAutomationStatus = "Halaman login terdeteksi: Email & Password otomatis terisi. Ketuk tombol Log In (atau selesaikan 2FA)."
                     },
                     onMetaAiReadyForAutoStart = {
-                        if (autoStartProduction && !latestAutoPromptRunning && !isSceneBusyAtomic.get()) {
+                        val pendingScene = pendingDispatchSceneRef.get()
+                        val pendingGen = pendingDispatchGenRef.get()
+                        if (pendingScene > 0 &&
+                            latestAutoPromptRunning &&
+                            pendingGen == queueGenAtomic.get() &&
+                            !isSceneBusyAtomic.get()
+                        ) {
+                            val expectedEngine = resolveRenderEngineForScene(pendingScene, latestAutoHybridMode)
+                            val loadedUrl = webViewRef?.url ?: latestCurrentWebUrl
+                            if (isHostMatchingEngine(loadedUrl, expectedEngine)) {
+                                pendingDispatchSceneRef.set(0)
+                                pendingDispatchGenRef.set(0)
+                                sendSceneAt(pendingScene, pendingGen)
+                            }
+                        } else if (autoStartProduction && !latestAutoPromptRunning && !isSceneBusyAtomic.get()) {
                             onConsumeAutoStartProduction()
                             startAutoPromptSequence()
                         }
                     },
                     onMetaAiLoginRequired = {
-                        if (autoStartProduction && !hasShownLoginToastForCycle) {
+                        val queueEngine = resolveRenderEngineForScene(currentQueueIndex, latestAutoHybridMode)
+                        val engineName = if (isGoogleAuthHost(latestCurrentWebUrl) || isGoogleFlowHost(latestCurrentWebUrl)) {
+                            VideoRenderEngine.GOOGLE_FLOW.shortName
+                        } else {
+                            queueEngine.shortName
+                        }
+                        if ((autoStartProduction || latestAutoPromptRunning) && !hasShownLoginToastForCycle) {
                             hasShownLoginToastForCycle = true
                             Toast.makeText(
                                 context,
-                                "Silakan selesaikan login Meta AI sekali saja, setelah itu auto-prompt akan berjalan otomatis.",
+                                "Silakan selesaikan login $engineName sekali saja, setelah itu auto-prompt berjalan otomatis.",
                                 Toast.LENGTH_LONG
                             ).show()
                         }
-                        currentAutomationStatus = "Menunggu login Meta AI selesai — auto-prompt berjalan otomatis begitu masuk beranda Meta AI."
+                        currentAutomationStatus = "Menunggu login $engineName selesai — antrean lanjut otomatis setelah masuk editor."
                     },
                     onReferenceInjected = { sceneIdx, fileCount ->
+                        val eng = resolveRenderEngineForScene(sceneIdx, latestAutoHybridMode)
                         currentAutomationStatus = if (contentGoal != ContentGoal.SALES_AFFILIATE && sceneIdx > 1 && !latestLastFrameUri.isNullOrBlank()) {
-                            "Scene $sceneIdx: melampirkan last_frame.jpg (sambung frame akhir Scene ${sceneIdx - 1})..."
+                            "${eng.badgeLabel} Scene $sceneIdx: melampirkan last_frame.jpg (sambung frame akhir Scene ${sceneIdx - 1})..."
                         } else {
-                            "Scene $sceneIdx: otomatis menyuntikkan $fileCount foto referensi..."
+                            "${eng.badgeLabel} Scene $sceneIdx: otomatis menyuntikkan $fileCount foto referensi..."
                         }
                     },
                     onOpenManualFilePicker = onOpenManualFilePicker,
@@ -770,7 +902,7 @@ fun MetaAiWebViewPanel(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "META AI STUDIO",
+                                    text = if (autoHybridMode) "GOOGLE FLOW + META AI STUDIO" else "META AI STUDIO",
                                     color = CrispWhite,
                                     fontWeight = FontWeight.ExtraBold,
                                     letterSpacing = 0.5.sp,
@@ -779,9 +911,9 @@ fun MetaAiWebViewPanel(
                                 )
                                 Text(
                                     text = if (pageProgress in 1..99) {
-                                        "Memuat ${currentWebUrl.take(36)} ($pageProgress%)..."
+                                        "${activeSceneEngine.badgeLabel} Memuat ${currentWebUrl.take(32)} ($pageProgress%)..."
                                     } else {
-                                        "Sesi cookie persisten aktif"
+                                        "${activeSceneEngine.badgeLabel} Sesi cookie persisten aktif"
                                     },
                                     color = CoolGray,
                                     fontSize = 10.sp,
@@ -872,7 +1004,7 @@ fun MetaAiWebViewPanel(
                             }
 
                             Surface(
-                                modifier = Modifier.clickable { openMetaAiInChrome(context) },
+                                modifier = Modifier.clickable { openEngineInChrome(context, activeSceneEngine.targetUrl) },
                                 shape = RoundedCornerShape(8.dp),
                                 color = ElevatedIndigo,
                                 border = BorderStroke(1.dp, CardBorder)
@@ -949,10 +1081,20 @@ fun MetaAiWebViewPanel(
                                 ) {
                                     scenes.forEach { scene ->
                                         val selected = activeScene?.sceneIndex == scene.sceneIndex
+                                        val chipEngine = resolveRenderEngineForScene(scene.sceneIndex, autoHybridMode)
+                                        val engineShort = if (chipEngine == VideoRenderEngine.GOOGLE_FLOW) "Flow" else "Meta"
                                         FilterChip(
                                             selected = selected,
-                                            onClick = { activeSceneNumber = scene.sceneIndex },
-                                            label = { Text("Scene ${scene.sceneIndex}", fontSize = 11.sp) },
+                                            onClick = {
+                                                activeSceneNumber = scene.sceneIndex
+                                                if (!isAutoPromptRunning && !isSceneBusyAtomic.get()) {
+                                                    val curUrl = webViewRef?.url ?: currentWebUrl
+                                                    if (!isHostMatchingEngine(curUrl, chipEngine)) {
+                                                        webViewRef?.loadUrl(chipEngine.targetUrl)
+                                                    }
+                                                }
+                                            },
+                                            label = { Text("Scene ${scene.sceneIndex} · $engineShort", fontSize = 11.sp) },
                                             colors = FilterChipDefaults.filterChipColors(
                                                 selectedContainerColor = ElevatedIndigo,
                                                 selectedLabelColor = CrispWhite,
@@ -963,7 +1105,7 @@ fun MetaAiWebViewPanel(
                                                 enabled = true,
                                                 selected = selected,
                                                 borderColor = CardBorder,
-                                                selectedBorderColor = ElectricIndigo
+                                                selectedBorderColor = if (chipEngine == VideoRenderEngine.GOOGLE_FLOW) CyanGlow else ElectricIndigo
                                             )
                                         )
                                     }
@@ -994,6 +1136,7 @@ fun MetaAiWebViewPanel(
                                     onClick = {
                                         val target = activeScene
                                         if (target != null) {
+                                            val targetEngine = resolveRenderEngineForScene(target.sceneIndex, autoHybridMode)
                                             val (_, manualPrefix) = resolvePrefixAndUploadForScene(target.sceneIndex)
                                             val composed = buildFinalMetaAiPrompt(
                                                 scene = target,
@@ -1001,9 +1144,10 @@ fun MetaAiWebViewPanel(
                                                 aspectRatio = aspectOption,
                                                 storyGenre = selectedGenre,
                                                 contentGoal = contentGoal,
-                                                audienceTarget = audienceTarget
+                                                audienceTarget = audienceTarget,
+                                                episodeNumber = episodeNumber
                                             )
-                                            onCopyPromptText("Prompt Scene ${target.sceneIndex}", composed)
+                                            onCopyPromptText("Prompt Scene ${target.sceneIndex} ${targetEngine.badgeLabel}", composed)
                                             webViewRef?.evaluateJavascript(
                                                 buildPasteSingleSceneJs(
                                                     scene = target,
@@ -1011,11 +1155,12 @@ fun MetaAiWebViewPanel(
                                                     aspectRatio = aspectOption,
                                                     storyGenre = selectedGenre,
                                                     contentGoal = contentGoal,
-                                                    audienceTarget = audienceTarget
+                                                    audienceTarget = audienceTarget,
+                                                    episodeNumber = episodeNumber
                                                 ),
                                                 null
                                             )
-                                            currentAutomationStatus = "Prompt Scene ${target.sceneIndex} ditempel ke Meta AI & disalin ke Clipboard."
+                                            currentAutomationStatus = "Prompt Scene ${target.sceneIndex} ${targetEngine.badgeLabel} ditempel & disalin ke Clipboard."
                                         }
                                     },
                                     enabled = activeScene != null,
@@ -1031,7 +1176,7 @@ fun MetaAiWebViewPanel(
                                     )
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Text(
-                                        text = "Tempel Prompt Scene ${activeScene?.sceneIndex ?: 1}",
+                                        text = "Tempel Scene ${activeScene?.sceneIndex ?: 1} (${activeSceneEngine.shortName})",
                                         fontSize = 11.sp,
                                         maxLines = 1
                                     )
@@ -1075,6 +1220,7 @@ fun MetaAiWebViewPanel(
                             .imePadding()
                             .navigationBarsPadding()
                             .background(Color.White),
+                        initialUrl = initialEngineUrl,
                         contentGoal = contentGoal,
                         maxSceneCount = scenes.size.coerceAtLeast(1),
                         lockedSceneSlot = currentQueueIndex,
@@ -1098,27 +1244,48 @@ fun MetaAiWebViewPanel(
                             currentAutomationStatus = "Halaman login terdeteksi: Email & Password otomatis terisi. Ketuk tombol Log In (atau selesaikan 2FA)."
                         },
                         onMetaAiReadyForAutoStart = {
-                            if (autoStartProduction && !latestAutoPromptRunning && !isSceneBusyAtomic.get()) {
+                            val pendingScene = pendingDispatchSceneRef.get()
+                            val pendingGen = pendingDispatchGenRef.get()
+                            if (pendingScene > 0 &&
+                                latestAutoPromptRunning &&
+                                pendingGen == queueGenAtomic.get() &&
+                                !isSceneBusyAtomic.get()
+                            ) {
+                                val expectedEngine = resolveRenderEngineForScene(pendingScene, latestAutoHybridMode)
+                                val loadedUrl = webViewRef?.url ?: latestCurrentWebUrl
+                                if (isHostMatchingEngine(loadedUrl, expectedEngine)) {
+                                    pendingDispatchSceneRef.set(0)
+                                    pendingDispatchGenRef.set(0)
+                                    sendSceneAt(pendingScene, pendingGen)
+                                }
+                            } else if (autoStartProduction && !latestAutoPromptRunning && !isSceneBusyAtomic.get()) {
                                 onConsumeAutoStartProduction()
                                 startAutoPromptSequence()
                             }
                         },
                         onMetaAiLoginRequired = {
-                            if (autoStartProduction && !hasShownLoginToastForCycle) {
+                            val queueEngine = resolveRenderEngineForScene(currentQueueIndex, latestAutoHybridMode)
+                            val engineName = if (isGoogleAuthHost(latestCurrentWebUrl) || isGoogleFlowHost(latestCurrentWebUrl)) {
+                                VideoRenderEngine.GOOGLE_FLOW.shortName
+                            } else {
+                                queueEngine.shortName
+                            }
+                            if ((autoStartProduction || latestAutoPromptRunning) && !hasShownLoginToastForCycle) {
                                 hasShownLoginToastForCycle = true
                                 Toast.makeText(
                                     context,
-                                    "Silakan selesaikan login Meta AI sekali saja, setelah itu auto-prompt akan berjalan otomatis.",
+                                    "Silakan selesaikan login $engineName sekali saja, setelah itu auto-prompt berjalan otomatis.",
                                     Toast.LENGTH_LONG
                                 ).show()
                             }
-                            currentAutomationStatus = "Menunggu login Meta AI selesai — auto-prompt berjalan otomatis begitu masuk beranda Meta AI."
+                            currentAutomationStatus = "Menunggu login $engineName selesai — antrean lanjut otomatis setelah masuk editor."
                         },
                         onReferenceInjected = { sceneIdx, fileCount ->
+                            val eng = resolveRenderEngineForScene(sceneIdx, latestAutoHybridMode)
                             currentAutomationStatus = if (contentGoal != ContentGoal.SALES_AFFILIATE && sceneIdx > 1 && !latestLastFrameUri.isNullOrBlank()) {
-                                "Scene $sceneIdx: melampirkan last_frame.jpg (sambung frame akhir Scene ${sceneIdx - 1})..."
+                                "${eng.badgeLabel} Scene $sceneIdx: melampirkan last_frame.jpg (sambung frame akhir Scene ${sceneIdx - 1})..."
                             } else {
-                                "Scene $sceneIdx: otomatis menyuntikkan $fileCount foto referensi..."
+                                "${eng.badgeLabel} Scene $sceneIdx: otomatis menyuntikkan $fileCount foto referensi..."
                             }
                         },
                         onOpenManualFilePicker = onOpenManualFilePicker,
@@ -1135,6 +1302,7 @@ fun MetaAiWebViewPanel(
 @Composable
 fun MetaAiAutoWebView(
     modifier: Modifier = Modifier,
+    initialUrl: String = "https://www.meta.ai",
     contentGoal: ContentGoal,
     maxSceneCount: Int = 6,
     lockedSceneSlot: Int = 1,
@@ -1361,9 +1529,8 @@ fun MetaAiAutoWebView(
                         }
 
                         if (view != null &&
-                            latestAutoStartProduction &&
-                            !latestAutoPromptRunning &&
-                            isTrustedMetaAuthHost(url)
+                            (latestAutoStartProduction || latestAutoPromptRunning) &&
+                            isSupportedEngineReadyHost(url)
                         ) {
                             view.evaluateJavascript(
                                 buildCheckMetaAiReadyOrLoginJs(),
@@ -1373,7 +1540,7 @@ fun MetaAiAutoWebView(
                     }
                 }
 
-                loadUrl("https://www.meta.ai")
+                loadUrl(initialUrl.ifBlank { "https://www.meta.ai" })
                 onWebViewReady(this)
             }
         }
@@ -1386,24 +1553,36 @@ internal fun buildFinalMetaAiPrompt(
     aspectRatio: AspectRatioOption,
     storyGenre: StoryGenre,
     contentGoal: ContentGoal,
-    audienceTarget: AudienceTarget = AudienceTarget.INDONESIA
+    audienceTarget: AudienceTarget = AudienceTarget.INDONESIA,
+    episodeNumber: Int = 1
 ): String {
     val isDrama = contentGoal == ContentGoal.DRAMA_SERIES
     val durSec = if (isDrama) 10 else scene.durationSec.coerceAtLeast(5)
+    val safeEpisode = episodeNumber.coerceAtLeast(1)
 
     if (isDrama) {
         val rawVp = scene.visualPrompt.trim()
         val isMasterDramaBoxPrompt = rawVp.contains("vertical cinematic drama", ignoreCase = true) ||
             rawVp.contains("says in Indonesian:", ignoreCase = true) ||
+            rawVp.contains("Seconds 0-5", ignoreCase = true) ||
             rawVp.contains("Exactly 3 people in the room", ignoreCase = true)
 
         if (isMasterDramaBoxPrompt) {
             val prefix = if (refPrefix.isNotBlank()) refPrefix else ""
-            return if (prefix.isNotBlank() && !rawVp.startsWith(prefix)) {
-                "$prefix$rawVp"
+            val continuationHeader = if (scene.sceneIndex == 1 &&
+                safeEpisode >= 2 &&
+                !rawVp.contains("THIS IS EPISODE", ignoreCase = true)
+            ) {
+                GeminiService.buildEpisodeContinuationDirective(safeEpisode) + " "
             } else {
-                rawVp
+                ""
             }
+            val withRef = if (prefix.isNotBlank() && !rawVp.startsWith(prefix)) {
+                "$prefix$continuationHeader$rawVp"
+            } else {
+                "$continuationHeader$rawVp"
+            }
+            return GeminiService.appendDramaConsistencyLock(withRef)
         }
     }
 
@@ -1435,7 +1614,11 @@ internal fun buildFinalMetaAiPrompt(
 
     if (isDrama) {
         val continuityDirective = when (scene.sceneIndex) {
-            1 -> "10-second continuous video, natural two-phase opening with seconds 0-4 silent establishing shot and visual trigger before speaking (no shouting at second 0) and seconds 4-10 gradual emotional dialogue, establishing exact outfit colors, sleeve cuts, positions, and room lighting"
+            1 -> if (safeEpisode >= 2) {
+                "10-second continuous video, ${GeminiService.buildEpisodeContinuationDirective(safeEpisode)}, establishing exact outfit colors, sleeve cuts, positions, and room lighting"
+            } else {
+                "10-second continuous video, strictly NO angry shouting or raw conflict at second 0: seconds 0-5 establishing intro with clear Indonesian Narrator Hook introducing both characters, their friendship/business relationship, and what triggered tonight; seconds 5-10 smooth visual action opening and revealing the evidence, establishing exact outfit colors, sleeve cuts, positions, and room lighting"
+            }
             6 -> "10-second continuous video, continuing directly from previous scene in the exact same room with every character from previous scene still present and visibly reacting, wearing exact same outfit colors, showing physical retrieval action first before holding any evidence prop (such as ultrasound photo, will, or ring) matching climax dialogue"
             else -> "10-second continuous video, continuing directly from previous scene in the exact same room with every character from previous scene still present and visibly reacting, wearing exact same outfit colors, showing physical retrieval action first before holding any new prop"
         }
@@ -1445,11 +1628,12 @@ internal fun buildFinalMetaAiPrompt(
             "Exactly 3 people in the room, no background extras, no duplicate reflections: $body"
         }
         val dramaVisualBase = "${refPrefix}${aspectRatio.promptPrefix}10-second continuous cinematic video, slow realistic pacing. $lockedThreePeople, $continuityDirective"
-        return if (usesSeparateGeminiVo) {
+        val assembled = if (usesSeparateGeminiVo) {
             "$dramaVisualBase, ${GeminiService.SILENT_VO_ACTING_INSTRUCTION}, ${GeminiService.CLEAN_FRAME_NEGATIVE_REGULAR}"
         } else {
             "$dramaVisualBase, ${GeminiService.CLEAN_FRAME_NEGATIVE_REGULAR}\n$dialogDirectiveBlock"
         }
+        return GeminiService.appendDramaConsistencyLock(assembled)
     }
 
     return "${refPrefix}${aspectRatio.promptPrefix}Animate ${aspectRatio.code} video ($durSec seconds real-time clip, no slow motion): $body, ${GeminiService.SILENT_VO_ACTING_INSTRUCTION}, ${GeminiService.CLEAN_FRAME_NEGATIVE_REGULAR}"
@@ -1463,7 +1647,9 @@ private fun buildSequentialSceneAndPollJs(
     storyGenre: StoryGenre,
     contentGoal: ContentGoal,
     audienceTarget: AudienceTarget = AudienceTarget.INDONESIA,
-    dispatchToken: String = ""
+    episodeNumber: Int = 1,
+    dispatchToken: String = "",
+    engine: VideoRenderEngine = VideoRenderEngine.META_AI
 ): String {
     val fullPrompt = buildFinalMetaAiPrompt(
         scene = scene,
@@ -1471,11 +1657,13 @@ private fun buildSequentialSceneAndPollJs(
         aspectRatio = aspectRatio,
         storyGenre = storyGenre,
         contentGoal = contentGoal,
-        audienceTarget = audienceTarget
+        audienceTarget = audienceTarget,
+        episodeNumber = episodeNumber
     )
     val payload = JSONObject().apply {
         put("sceneIndex", scene.sceneIndex)
         put("token", dispatchToken)
+        put("engineName", engine.shortName)
         put("needsUpload", needsUpload)
         put("promptBody", fullPrompt)
     }.toString()
@@ -1556,9 +1744,14 @@ private fun buildSequentialSceneAndPollJs(
 
             function findPromptInput() {
                 const selectors = [
+                    'textarea:not([id*="recaptcha" i]):not([name="g-recaptcha-response"])',
                     '[contenteditable="true"][role="textbox"]',
                     '[contenteditable="true"]',
-                    'textarea',
+                    '[role="textbox"]',
+                    '[placeholder*="Describe" i]',
+                    '[placeholder*="prompt" i]',
+                    '[aria-label*="prompt" i]',
+                    '[aria-label*="Describe" i]',
                     '[aria-label*="Meta AI" i]',
                     'input[type="text"]'
                 ];
@@ -1608,10 +1801,13 @@ private fun buildSequentialSceneAndPollJs(
 
             function submitPrompt(el) {
                 const sendSelectors = [
+                    'button[aria-label*="Generate" i]',
+                    'button[aria-label*="Create" i]',
                     'button[aria-label*="Send" i]',
                     'button[aria-label*="Submit" i]',
                     'button[aria-label*="Kirim" i]',
                     'button[aria-label*="Arrow" i]',
+                    '[role="button"][aria-label*="Generate" i]',
                     '[role="button"][aria-label*="Send" i]',
                     'button[type="submit"]'
                 ];
@@ -1623,14 +1819,26 @@ private fun buildSequentialSceneAndPollJs(
                         break;
                     }
                 }
+                if (!sendBtn) {
+                    const allButtons = document.querySelectorAll('button, [role="button"]');
+                    for (let i = allButtons.length - 1; i >= 0; i--) {
+                        const b = allButtons[i];
+                        const txt = (b.innerText || b.textContent || '').trim().toLowerCase();
+                        const isFlowAction = txt === 'generate' || txt === 'create' || txt === 'send' || txt === 'arrow_forward' || txt === 'arrow_upward';
+                        if (isFlowAction && b.offsetParent !== null && !b.disabled && b.getAttribute('aria-disabled') !== 'true') {
+                            sendBtn = b;
+                            break;
+                        }
+                    }
+                }
                 if (!sendBtn && el) {
-                    const scope = el.closest('form') || el.parentElement?.parentElement || document;
+                    const scope = el.closest('form') || el.parentElement?.parentElement || el.parentElement?.parentElement?.parentElement || document;
                     const btns = scope.querySelectorAll('button, [role="button"]');
                     for (let j = btns.length - 1; j >= 0; j--) {
                         const b = btns[j];
-                        const aria = (b.getAttribute('aria-label') || '').toLowerCase();
-                        const isAttach = aria.indexOf('image') !== -1 || aria.indexOf('photo') !== -1 || aria.indexOf('attach') !== -1 || aria.indexOf('upload') !== -1 || aria.indexOf('mic') !== -1 || aria.indexOf('voice') !== -1;
-                        if (!isAttach && b.offsetParent !== null && !b.disabled && b.getAttribute('aria-disabled') !== 'true') {
+                        const aria = ((b.getAttribute('aria-label') || '') + ' ' + (b.innerText || '')).toLowerCase();
+                        const isUtility = aria.indexOf('image') !== -1 || aria.indexOf('photo') !== -1 || aria.indexOf('attach') !== -1 || aria.indexOf('upload') !== -1 || aria.indexOf('mic') !== -1 || aria.indexOf('voice') !== -1 || aria.indexOf('setting') !== -1 || aria.indexOf('aspect') !== -1 || aria.indexOf('close') !== -1 || aria.indexOf('download') !== -1;
+                        if (!isUtility && b.offsetParent !== null && !b.disabled && b.getAttribute('aria-disabled') !== 'true') {
                             sendBtn = b;
                             break;
                         }
@@ -1704,7 +1912,7 @@ private fun buildSequentialSceneAndPollJs(
                         const v = videos[i];
                         const src = extractVideoSrc(v);
                         const isValidUrl = src && (src.startsWith('http') || src.startsWith('blob:')) &&
-                            (src.indexOf('.mp4') !== -1 || src.indexOf('video') !== -1 || src.startsWith('blob:'));
+                            (src.indexOf('.mp4') !== -1 || src.indexOf('video') !== -1 || src.indexOf('media') !== -1 || src.indexOf('storage.googleapis.com') !== -1 || src.indexOf('googleusercontent.com') !== -1 || src.startsWith('blob:'));
                         const isNewVideo = !initialVideoSrcs.has(src) && !reportedUrls.has(src);
                         const isReadyMedia = (v.readyState >= 1 || v.videoWidth > 0);
                         const renderSettled = !renderingNow || (v.readyState >= 2 && v.videoWidth > 0 && elapsed >= 12000);
@@ -1728,10 +1936,10 @@ private fun buildSequentialSceneAndPollJs(
                 const input = findPromptInput();
                 if (!input) {
                     inputAttempts += 1;
-                    if (inputAttempts < 16) {
+                    if (inputAttempts < 24) {
                         setTimeout(tryFindAndSubmit, 500);
                     } else if (window.AndroidVideoBridge && window.AndroidVideoBridge.onScenePromptError) {
-                        window.AndroidVideoBridge.onScenePromptError(cfg.sceneIndex, cfg.token, 'Kolom prompt Meta AI tidak ditemukan.');
+                        window.AndroidVideoBridge.onScenePromptError(cfg.sceneIndex, cfg.token, 'Kolom prompt ' + (cfg.engineName || 'AI') + ' tidak ditemukan.');
                     }
                     return;
                 }
@@ -1756,7 +1964,8 @@ private fun buildPasteSingleSceneJs(
     aspectRatio: AspectRatioOption,
     storyGenre: StoryGenre,
     contentGoal: ContentGoal,
-    audienceTarget: AudienceTarget = AudienceTarget.INDONESIA
+    audienceTarget: AudienceTarget = AudienceTarget.INDONESIA,
+    episodeNumber: Int = 1
 ): String {
     val fullPrompt = buildFinalMetaAiPrompt(
         scene = scene,
@@ -1764,7 +1973,8 @@ private fun buildPasteSingleSceneJs(
         aspectRatio = aspectRatio,
         storyGenre = storyGenre,
         contentGoal = contentGoal,
-        audienceTarget = audienceTarget
+        audienceTarget = audienceTarget,
+        episodeNumber = episodeNumber
     )
     val payload = JSONObject().apply {
         put("sceneIndex", scene.sceneIndex)
@@ -1781,9 +1991,14 @@ private fun buildPasteSingleSceneJs(
                 window.AndroidVideoBridge.onPrepareSceneUpload(data.sceneIndex);
             }
             const selectors = [
+                'textarea:not([id*="recaptcha" i]):not([name="g-recaptcha-response"])',
                 '[contenteditable="true"][role="textbox"]',
                 '[contenteditable="true"]',
-                'textarea',
+                '[role="textbox"]',
+                '[placeholder*="Describe" i]',
+                '[placeholder*="prompt" i]',
+                '[aria-label*="prompt" i]',
+                '[aria-label*="Describe" i]',
                 '[aria-label*="Meta AI" i]',
                 'input[type="text"]'
             ];
@@ -1855,9 +2070,15 @@ private fun buildCheckMetaAiReadyOrLoginJs(): String {
 
             function findMetaAiComposer() {
                 const selectors = [
+                    'textarea:not([id*="recaptcha" i]):not([name="g-recaptcha-response"])',
+                    '[contenteditable="true"][role="textbox"]',
                     '[contenteditable="true"]',
-                    '[aria-label*="Meta AI" i]',
-                    'textarea:not([id*="recaptcha" i]):not([name="g-recaptcha-response"])'
+                    '[role="textbox"]',
+                    '[placeholder*="Describe" i]',
+                    '[placeholder*="prompt" i]',
+                    '[aria-label*="prompt" i]',
+                    '[aria-label*="Describe" i]',
+                    '[aria-label*="Meta AI" i]'
                 ];
                 for (let i = 0; i < selectors.length; i++) {
                     const list = document.querySelectorAll(selectors[i]);
@@ -1869,6 +2090,7 @@ private fun buildCheckMetaAiReadyOrLoginJs(): String {
                 return null;
             }
 
+            let checkAttempts = 0;
             function evaluateState() {
                 if (isLoginOrCaptcha()) {
                     window.__karyaflowAutoCheckPending = false;
@@ -1887,7 +2109,10 @@ private fun buildCheckMetaAiReadyOrLoginJs(): String {
                         } else if (window.AndroidVideoBridge && window.AndroidVideoBridge.onMetaAiLoginRequired) {
                             window.AndroidVideoBridge.onMetaAiLoginRequired();
                         }
-                    }, 1500);
+                    }, 1200);
+                } else if (checkAttempts < 6) {
+                    checkAttempts += 1;
+                    setTimeout(evaluateState, 700);
                 } else {
                     window.__karyaflowAutoCheckPending = false;
                     if (window.AndroidVideoBridge && window.AndroidVideoBridge.onMetaAiLoginRequired) {
@@ -1899,7 +2124,7 @@ private fun buildCheckMetaAiReadyOrLoginJs(): String {
             if (isLoginOrCaptcha() || findMetaAiComposer()) {
                 evaluateState();
             } else {
-                setTimeout(evaluateState, 900);
+                setTimeout(evaluateState, 700);
             }
         })();
     """.trimIndent()

@@ -280,3 +280,35 @@ data class ScheduleSlotStatus(
     val lastTriggeredLabel: String = "",
     val webhookSent: Boolean = false
 )
+
+enum class VideoRenderEngine(
+    val badgeLabel: String,
+    val shortName: String,
+    val targetUrl: String,
+    val hostDomain: String
+) {
+    GOOGLE_FLOW(
+        badgeLabel = "[GOOGLE FLOW]",
+        shortName = "Google Flow",
+        targetUrl = "https://labs.google/fx/tools/flow",
+        hostDomain = "labs.google"
+    ),
+    META_AI(
+        badgeLabel = "[META AI]",
+        shortName = "Meta AI",
+        targetUrl = "https://www.meta.ai",
+        hostDomain = "meta.ai"
+    )
+}
+
+fun resolveRenderEngineForScene(
+    sceneIndex: Int,
+    autoHybridMode: Boolean
+): VideoRenderEngine {
+    if (!autoHybridMode) return VideoRenderEngine.META_AI
+    return when (sceneIndex) {
+        1, 5, 6 -> VideoRenderEngine.GOOGLE_FLOW
+        else -> VideoRenderEngine.META_AI
+    }
+}
+
