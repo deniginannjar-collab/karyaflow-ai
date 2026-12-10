@@ -95,11 +95,13 @@ import com.karyaflow.ai.data.remote.GeminiService
 import com.karyaflow.ai.domain.model.AspectRatioOption
 import com.karyaflow.ai.domain.model.AudienceTarget
 import com.karyaflow.ai.domain.model.ContentGoal
+import com.karyaflow.ai.domain.model.DramaSeriesProfile
 import com.karyaflow.ai.domain.model.NichePreset
 import com.karyaflow.ai.domain.model.ScheduleSlot
 import com.karyaflow.ai.domain.model.ScheduleSlotStatus
 import com.karyaflow.ai.domain.model.SocialPlatform
 import com.karyaflow.ai.domain.model.VideoIdea
+import com.karyaflow.ai.domain.model.VideoScript
 import com.karyaflow.ai.domain.model.WorkflowStep
 import com.karyaflow.ai.schedule.DailyScheduleManager
 import com.karyaflow.ai.ui.KaryaFlowUiState

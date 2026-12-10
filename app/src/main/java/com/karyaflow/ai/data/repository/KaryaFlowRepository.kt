@@ -326,7 +326,7 @@ class KaryaFlowRepository(
         val dateLabel = SimpleDateFormat("dd MMM yyyy, HH:mm", Locale("id", "ID")).format(Date())
         val entity = ContentProjectEntity(
             cycleDateLabel = dateLabel,
-            niche = preferencesStore.nichePreset,
+            niche = preferencesStore.getEffectiveNiche(),
             currentStep = 3,
             ideasJson = "[]"
         )
