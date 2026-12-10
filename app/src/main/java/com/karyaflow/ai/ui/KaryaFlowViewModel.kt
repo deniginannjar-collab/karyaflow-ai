@@ -1316,6 +1316,54 @@ class KaryaFlowViewModel(
         }
     }
 
+    fun importScriptFromTxt(rawText: String, onResult: ((Boolean, Int, String?) -> Unit)? = null) {
+        viewModelScope.launch {
+            try {
+                localControlState.update {
+                    it.copy(
+                        isLoading = true,
+                        loadingMessage = "Memproses dan memuat adegan dari file .txt...",
+                        errorMessage = null
+                    )
+                }
+                val parsed = com.karyaflow.ai.util.TxtScriptParser.parseTxtToScenes(rawText)
+                val scenes = parsed.scenes
+                val script = parsed.script
+                val profile = parsed.dramaProfile
+
+                val project = repository.getOrCreateActiveProject()
+                repository.importScenesAndScript(project, scenes, script, profile)
+                refreshLocalVideos()
+
+                val isDrama = scenes.any { it.durationSec == 10 || it.visualPrompt.contains("vertical cinematic drama", ignoreCase = true) } ||
+                    localControlState.value.contentGoal == ContentGoal.DRAMA_SERIES
+                val finalGoal = if (isDrama) ContentGoal.DRAMA_SERIES else localControlState.value.contentGoal
+                val resolvedProfile = profile ?: localControlState.value.dramaSeriesProfile
+
+                localControlState.update {
+                    it.copy(
+                        isLoading = false,
+                        contentGoal = finalGoal,
+                        selectedSceneCount = scenes.size,
+                        dramaSeriesProfile = resolvedProfile,
+                        manualStepOverride = WorkflowStep.PRODUKSI,
+                        statusBanner = "Berhasil memuat ${scenes.size} adegan dari file .txt — Siap dijalankan di Meta AI"
+                    )
+                }
+                onResult?.invoke(true, scenes.size, null)
+            } catch (e: Exception) {
+                val errorMsg = e.message ?: "Gagal memproses file .txt"
+                localControlState.update {
+                    it.copy(
+                        isLoading = false,
+                        errorMessage = errorMsg
+                    )
+                }
+                onResult?.invoke(false, 0, errorMsg)
+            }
+        }
+    }
+
     fun setMetaAiFullScreen(fullScreen: Boolean) {
         localControlState.update { it.copy(isMetaAiFullScreen = fullScreen) }
     }

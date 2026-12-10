@@ -20,6 +20,7 @@ import com.karyaflow.ai.domain.model.StoryGenre
 import com.karyaflow.ai.domain.model.TrendingTopic
 import com.karyaflow.ai.domain.model.VideoIdea
 import com.karyaflow.ai.domain.model.VideoScript
+import com.karyaflow.ai.util.TxtScriptParser
 import kotlinx.coroutines.flow.Flow
 import java.io.File
 import java.text.SimpleDateFormat
@@ -313,6 +314,44 @@ class KaryaFlowRepository(
     ): ContentProjectEntity {
         val updated = project.copy(
             scriptJson = JsonMapper.scriptToJson(updatedScript),
+            updatedAt = System.currentTimeMillis()
+        )
+        projectDao.updateProject(updated)
+        return updated
+    }
+
+    suspend fun getOrCreateActiveProject(): ContentProjectEntity {
+        val existing = projectDao.getLatestProjectOnce()
+        if (existing != null) return existing
+        val dateLabel = SimpleDateFormat("dd MMM yyyy, HH:mm", Locale("id", "ID")).format(Date())
+        val entity = ContentProjectEntity(
+            cycleDateLabel = dateLabel,
+            niche = preferencesStore.nichePreset,
+            currentStep = 3,
+            ideasJson = "[]"
+        )
+        val id = projectDao.insertProject(entity)
+        return entity.copy(id = id)
+    }
+
+    suspend fun importScenesAndScript(
+        project: ContentProjectEntity,
+        scenes: List<ScenePrompt>,
+        script: VideoScript,
+        dramaProfile: DramaSeriesProfile? = null
+    ): ContentProjectEntity {
+        if (dramaProfile != null && dramaProfile.seriesTitle.isNotBlank()) {
+            preferencesStore.dramaSeriesProfile = dramaProfile
+        }
+        val fullVo = scenes.joinToString("\n\n") { it.dialogAktor.ifBlank { it.voiceOverLine } }
+        val srt = TxtScriptParser.buildSrtFromScenes(scenes)
+        val updated = project.copy(
+            scriptJson = JsonMapper.scriptToJson(script),
+            scenesJson = JsonMapper.scenesToJson(scenes),
+            isScriptApproved = true,
+            currentStep = 5,
+            voiceOverText = fullVo,
+            srtContent = srt,
             updatedAt = System.currentTimeMillis()
         )
         projectDao.updateProject(updated)

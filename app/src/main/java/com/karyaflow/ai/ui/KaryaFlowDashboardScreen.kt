@@ -102,8 +102,8 @@ import com.karyaflow.ai.domain.model.SocialPlatform
 import com.karyaflow.ai.domain.model.StoryGenre
 import com.karyaflow.ai.domain.model.VideoIdea
 import com.karyaflow.ai.domain.model.WorkflowStep
-import com.karyaflow.ai.ui.components.EmployeeWorkflowGrid
 import com.karyaflow.ai.ui.components.FinalExportFolderSection
+import com.karyaflow.ai.ui.components.OfficeSimulationCanvas
 import com.karyaflow.ai.ui.components.ProductionWorkspaceSection
 import com.karyaflow.ai.ui.components.ScriptCheckWorkspaceSection
 import com.karyaflow.ai.ui.components.ScriptWriterFolderSection
@@ -194,8 +194,41 @@ fun KaryaFlowDashboardScreen(
     var activeFolderIndex by remember { mutableStateOf<Int?>(null) }
     var lastKnownStep by remember { mutableStateOf(state.activeStep) }
     var isStudioConfigExpanded by remember { mutableStateOf(true) }
+    var autoHybridMode by remember { mutableStateOf(true) }
     val gridScrollState = rememberScrollState()
     val folderScrollState = rememberScrollState()
+
+    val activeDivisionNumber = when (state.activeStep) {
+        WorkflowStep.IDE -> 1
+        WorkflowStep.PILIH_IDE -> 2
+        WorkflowStep.NASKAH -> 3
+        WorkflowStep.CEK_NASKAH -> 4
+        WorkflowStep.PRODUKSI -> 5
+        WorkflowStep.CEK_VIDEO, WorkflowStep.POSTING, WorkflowStep.ANALISA -> 6
+    }
+
+    val openDivisionFolder: (Int) -> Unit = { folderNumber ->
+        val safeFolder = folderNumber.coerceIn(1, 6)
+        val targetStep = when (safeFolder) {
+            1 -> WorkflowStep.IDE
+            2 -> WorkflowStep.PILIH_IDE
+            3 -> WorkflowStep.NASKAH
+            4 -> WorkflowStep.CEK_NASKAH
+            5 -> WorkflowStep.PRODUKSI
+            6 -> {
+                if (!state.finalVideoFileName.isNullOrBlank() &&
+                    state.currentProject?.isVideoApproved != true
+                ) {
+                    WorkflowStep.CEK_VIDEO
+                } else {
+                    WorkflowStep.POSTING
+                }
+            }
+            else -> WorkflowStep.IDE
+        }
+        onSelectWorkflowStep(targetStep)
+        activeFolderIndex = safeFolder
+    }
 
     BackHandler(enabled = activeFolderIndex != null) {
         activeFolderIndex = null
@@ -253,15 +286,20 @@ fun KaryaFlowDashboardScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             if (activeFolderIndex == null) {
-                EmployeeWorkflowGrid(
-                    state = state,
-                    onSelectWorkflowStep = onSelectWorkflowStep,
-                    onOpenDivisionWorkspace = { targetStep ->
-                        onSelectWorkflowStep(targetStep)
-                    },
-                    onOpenDivisionFolder = { folderNumber ->
-                        activeFolderIndex = folderNumber
-                    }
+                OfficeSimulationCanvas(
+                    activeStep = activeDivisionNumber,
+                    modifier = Modifier.fillMaxWidth(),
+                    onStationClick = openDivisionFolder
+                )
+
+                QuickDivisionActionRow(
+                    activeDivisionNumber = activeDivisionNumber,
+                    onQuickButtonClick = openDivisionFolder
+                )
+
+                AutoHybridModeSwitchCard(
+                    enabled = autoHybridMode,
+                    onToggle = { autoHybridMode = it }
                 )
             } else {
                 state.errorMessage?.let { error ->
@@ -708,6 +746,157 @@ private fun GeminiApiKeyDialog(
             }
         }
     )
+}
+
+private data class QuickDivisionButtonSpec(
+    val number: Int,
+    val code: String,
+    val label: String,
+    val accent: Color
+)
+
+private val QUICK_DIVISION_BUTTONS = listOf(
+    QuickDivisionButtonSpec(1, "01", "Konsep", Color(0xFF06B6D4)),
+    QuickDivisionButtonSpec(2, "02", "Tren", Color(0xFF10B981)),
+    QuickDivisionButtonSpec(3, "03", "Naskah", Color(0xFF8B5CF6)),
+    QuickDivisionButtonSpec(4, "04", "Review", Color(0xFFF59E0B)),
+    QuickDivisionButtonSpec(5, "05", "Produksi", Color(0xFF4F46E5)),
+    QuickDivisionButtonSpec(6, "06", "Final", Color(0xFFEF4444))
+)
+
+@Composable
+private fun QuickDivisionActionRow(
+    activeDivisionNumber: Int,
+    onQuickButtonClick: (Int) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        QUICK_DIVISION_BUTTONS.forEach { spec ->
+            val isSelected = spec.number == activeDivisionNumber
+            Surface(
+                modifier = Modifier
+                    .weight(1f)
+                    .defaultMinSize(minHeight = 50.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable { onQuickButtonClick(spec.number) },
+                shape = RoundedCornerShape(12.dp),
+                color = if (isSelected) spec.accent.copy(alpha = 0.22f) else SlateNavy,
+                border = BorderStroke(
+                    width = if (isSelected) 1.5.dp else 1.dp,
+                    color = if (isSelected) spec.accent else CardBorder
+                )
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 3.dp, vertical = 7.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Text(
+                        text = spec.code,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = spec.accent,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    Text(
+                        text = spec.label,
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = CrispWhite,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AutoHybridModeSwitchCard(
+    enabled: Boolean,
+    onToggle: (Boolean) -> Unit
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = SlateNavy,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (enabled) CyanGlow.copy(alpha = 0.55f) else CardBorder
+        )
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .background(
+                        color = if (enabled) CyanGlow.copy(alpha = 0.16f) else ElevatedIndigo,
+                        shape = RoundedCornerShape(10.dp)
+                    )
+                    .border(
+                        width = 1.dp,
+                        color = if (enabled) CyanGlow.copy(alpha = 0.5f) else CardBorder,
+                        shape = RoundedCornerShape(10.dp)
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AutoAwesome,
+                    contentDescription = null,
+                    tint = if (enabled) CyanGlow else CoolGray,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = "Auto Hybrid (Flow + Meta AI)",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = CrispWhite,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = if (enabled) {
+                        "Aktif · Antrean render otomatis Google Flow & Meta AI"
+                    } else {
+                        "Nonaktif · Mode pilihan engine render standar"
+                    },
+                    fontSize = 11.sp,
+                    color = if (enabled) StudioEmerald else CoolGray,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Switch(
+                checked = enabled,
+                onCheckedChange = onToggle,
+                colors = SwitchDefaults.colors(
+                    checkedTrackColor = CyanGlow,
+                    checkedThumbColor = ObsidianBg,
+                    uncheckedTrackColor = ElevatedIndigo,
+                    uncheckedThumbColor = CoolGray
+                )
+            )
+        }
+    }
 }
 
 @Composable
