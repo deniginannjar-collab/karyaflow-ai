@@ -398,7 +398,7 @@ fun MetaAiWebViewPanel(
             isWaitingForVideo = true
             currentAutomationStatus = "Mengalihkan WebView ke ${targetEngine.badgeLabel} untuk Scene $sceneIdx/${sceneList.size}..."
             targetWebView.evaluateJavascript(
-                "window.__karyaflowStop = true; window.__karyaflowAutoCheckPending = false; if (window.__karyaflowPollTimer) { clearInterval(window.__karyaflowPollTimer); window.__karyaflowPollTimer = null; }",
+                "window.__karyaflowStop = true; window.__karyaflowAutoCheckPending = false; if (window.__karyaflowPrepareTimer) { clearInterval(window.__karyaflowPrepareTimer); window.__karyaflowPrepareTimer = null; } if (window.__karyaflowFlowPrepTimer) { clearInterval(window.__karyaflowFlowPrepTimer); window.__karyaflowFlowPrepTimer = null; } if (window.__karyaflowPollTimer) { clearInterval(window.__karyaflowPollTimer); window.__karyaflowPollTimer = null; }",
                 null
             )
             targetWebView.loadUrl(targetEngine.targetUrl)
@@ -478,7 +478,7 @@ fun MetaAiWebViewPanel(
         onToggleAutoPrompt(false)
         currentAutomationStatus = "Antrean produksi dihentikan (Scene $currentQueueIndex)."
         webViewRef?.evaluateJavascript(
-            "window.__karyaflowStop = true; window.__karyaflowActiveSlot = 0; window.__karyaflowToken = ''; if (window.__karyaflowPollTimer) { clearInterval(window.__karyaflowPollTimer); window.__karyaflowPollTimer = null; }",
+            "window.__karyaflowStop = true; window.__karyaflowActiveSlot = 0; window.__karyaflowToken = ''; if (window.__karyaflowPrepareTimer) { clearInterval(window.__karyaflowPrepareTimer); window.__karyaflowPrepareTimer = null; } if (window.__karyaflowFlowPrepTimer) { clearInterval(window.__karyaflowFlowPrepTimer); window.__karyaflowFlowPrepTimer = null; } if (window.__karyaflowPollTimer) { clearInterval(window.__karyaflowPollTimer); window.__karyaflowPollTimer = null; }",
             null
         )
         Unit
@@ -498,7 +498,7 @@ fun MetaAiWebViewPanel(
         onToggleAutoPrompt(false)
         webViewRef?.stopLoading()
         webViewRef?.evaluateJavascript(
-            "window.__karyaflowStop = true; window.__karyaflowActiveSlot = 0; window.__karyaflowToken = ''; window.__karyaflowAutoCheckPending = false; if (window.__karyaflowPollTimer) { clearInterval(window.__karyaflowPollTimer); window.__karyaflowPollTimer = null; } window.__karyaflowReportedUrls = new Set();",
+            "window.__karyaflowStop = true; window.__karyaflowActiveSlot = 0; window.__karyaflowToken = ''; window.__karyaflowAutoCheckPending = false; if (window.__karyaflowPrepareTimer) { clearInterval(window.__karyaflowPrepareTimer); window.__karyaflowPrepareTimer = null; } if (window.__karyaflowFlowPrepTimer) { clearInterval(window.__karyaflowFlowPrepTimer); window.__karyaflowFlowPrepTimer = null; } if (window.__karyaflowPollTimer) { clearInterval(window.__karyaflowPollTimer); window.__karyaflowPollTimer = null; } window.__karyaflowReportedUrls = new Set(); window.__karyaflowSubmittedTokens = new Set();",
             null
         )
         val reloadEngine = resolveRenderEngineForScene(1, latestAutoHybridMode)
@@ -800,6 +800,7 @@ fun MetaAiWebViewPanel(
                     modifier = Modifier.fillMaxSize(),
                     initialUrl = initialEngineUrl,
                     contentGoal = contentGoal,
+                    aspectRatioCode = aspectOption.code,
                     maxSceneCount = scenes.size.coerceAtLeast(1),
                     lockedSceneSlot = currentQueueIndex,
                     isAutoPromptRunning = isAutoPromptRunning,
@@ -1222,6 +1223,7 @@ fun MetaAiWebViewPanel(
                             .background(Color.White),
                         initialUrl = initialEngineUrl,
                         contentGoal = contentGoal,
+                        aspectRatioCode = aspectOption.code,
                         maxSceneCount = scenes.size.coerceAtLeast(1),
                         lockedSceneSlot = currentQueueIndex,
                         isAutoPromptRunning = isAutoPromptRunning,
@@ -1304,6 +1306,7 @@ fun MetaAiAutoWebView(
     modifier: Modifier = Modifier,
     initialUrl: String = "https://www.meta.ai",
     contentGoal: ContentGoal,
+    aspectRatioCode: String = AspectRatioOption.VERTICAL_9_16.code,
     maxSceneCount: Int = 6,
     lockedSceneSlot: Int = 1,
     isAutoPromptRunning: Boolean,
@@ -1326,6 +1329,7 @@ fun MetaAiAutoWebView(
     onScenePromptError: (Int, String, String) -> Unit = { _, _, _ -> }
 ) {
     val latestContentGoal by rememberUpdatedState(contentGoal)
+    val latestAspectRatioCode by rememberUpdatedState(aspectRatioCode)
     val latestMaxSceneCount by rememberUpdatedState(maxSceneCount.coerceIn(1, 12))
     val latestLockedSceneSlot by rememberUpdatedState(lockedSceneSlot.coerceIn(1, 12))
     val latestAutoPromptRunning by rememberUpdatedState(isAutoPromptRunning)
@@ -1353,7 +1357,7 @@ fun MetaAiAutoWebView(
         onDispose {
             runCatching {
                 createdWebView?.evaluateJavascript(
-                    "window.__karyaflowStop = true; if (window.__karyaflowPollTimer) { clearInterval(window.__karyaflowPollTimer); window.__karyaflowPollTimer = null; }",
+                    "window.__karyaflowStop = true; if (window.__karyaflowPrepareTimer) { clearInterval(window.__karyaflowPrepareTimer); window.__karyaflowPrepareTimer = null; } if (window.__karyaflowFlowPrepTimer) { clearInterval(window.__karyaflowFlowPrepTimer); window.__karyaflowFlowPrepTimer = null; } if (window.__karyaflowPollTimer) { clearInterval(window.__karyaflowPollTimer); window.__karyaflowPollTimer = null; }",
                     null
                 )
                 createdWebView?.stopLoading()
@@ -1533,7 +1537,12 @@ fun MetaAiAutoWebView(
                             isSupportedEngineReadyHost(url)
                         ) {
                             view.evaluateJavascript(
-                                buildCheckMetaAiReadyOrLoginJs(),
+                                buildCheckMetaAiReadyOrLoginJs(latestAspectRatioCode),
+                                null
+                            )
+                        } else if (view != null && isGoogleFlowHost(url)) {
+                            view.evaluateJavascript(
+                                buildGoogleFlowAutoPrepareJs(latestAspectRatioCode),
                                 null
                             )
                         }
@@ -1664,11 +1673,13 @@ private fun buildSequentialSceneAndPollJs(
         put("sceneIndex", scene.sceneIndex)
         put("token", dispatchToken)
         put("engineName", engine.shortName)
+        put("aspectCode", aspectRatio.code)
         put("needsUpload", needsUpload)
         put("promptBody", fullPrompt)
     }.toString()
         .replace("\u2028", "\\u2028")
         .replace("\u2029", "\\u2029")
+    val flowHelpersJs = buildFlowDomHelpersJs(aspectRatio.code)
 
     return """
         (function() {
@@ -1677,12 +1688,20 @@ private fun buildSequentialSceneAndPollJs(
             window.__karyaflowSceneIdx = cfg.sceneIndex;
             window.__karyaflowActiveSlot = cfg.sceneIndex;
             window.__karyaflowToken = cfg.token;
+            if (window.__karyaflowPrepareTimer) {
+                clearInterval(window.__karyaflowPrepareTimer);
+                window.__karyaflowPrepareTimer = null;
+            }
             if (window.__karyaflowPollTimer) {
                 clearInterval(window.__karyaflowPollTimer);
                 window.__karyaflowPollTimer = null;
             }
             const reportedUrls = window.__karyaflowReportedUrls || new Set();
             window.__karyaflowReportedUrls = reportedUrls;
+            const submittedTokens = window.__karyaflowSubmittedTokens || new Set();
+            window.__karyaflowSubmittedTokens = submittedTokens;
+
+            $flowHelpersJs
 
             function isTokenStillActive() {
                 return !window.__karyaflowStop &&
@@ -1735,33 +1754,8 @@ private fun buildSequentialSceneAndPollJs(
                 return false;
             }
 
-            function isUsableComposer(el) {
-                if (!el) return false;
-                if (el.id && el.id.toLowerCase().indexOf('recaptcha') !== -1) return false;
-                if (el.name === 'g-recaptcha-response') return false;
-                return el.offsetParent !== null;
-            }
-
             function findPromptInput() {
-                const selectors = [
-                    'textarea:not([id*="recaptcha" i]):not([name="g-recaptcha-response"])',
-                    '[contenteditable="true"][role="textbox"]',
-                    '[contenteditable="true"]',
-                    '[role="textbox"]',
-                    '[placeholder*="Describe" i]',
-                    '[placeholder*="prompt" i]',
-                    '[aria-label*="prompt" i]',
-                    '[aria-label*="Describe" i]',
-                    '[aria-label*="Meta AI" i]',
-                    'input[type="text"]'
-                ];
-                for (let i = 0; i < selectors.length; i++) {
-                    const list = document.querySelectorAll(selectors[i]);
-                    for (let j = 0; j < list.length; j++) {
-                        if (isUsableComposer(list[j])) return list[j];
-                    }
-                }
-                return null;
+                return findComposerElement();
             }
 
             function setNativeValue(el, value) {
@@ -1796,6 +1790,7 @@ private fun buildSequentialSceneAndPollJs(
                         data: value,
                         inputType: 'insertText'
                     }));
+                    el.dispatchEvent(new Event('change', { bubbles: true }));
                 }
             }
 
@@ -1806,15 +1801,17 @@ private fun buildSequentialSceneAndPollJs(
                     'button[aria-label*="Send" i]',
                     'button[aria-label*="Submit" i]',
                     'button[aria-label*="Kirim" i]',
+                    'button[aria-label*="Run" i]',
                     'button[aria-label*="Arrow" i]',
                     '[role="button"][aria-label*="Generate" i]',
+                    '[role="button"][aria-label*="Create" i]',
                     '[role="button"][aria-label*="Send" i]',
                     'button[type="submit"]'
                 ];
                 let sendBtn = null;
                 for (let i = 0; i < sendSelectors.length; i++) {
                     const candidate = document.querySelector(sendSelectors[i]);
-                    if (candidate && candidate.offsetParent !== null && !candidate.disabled && candidate.getAttribute('aria-disabled') !== 'true') {
+                    if (candidate && isVisibleFlowEl(candidate) && !candidate.disabled && candidate.getAttribute('aria-disabled') !== 'true') {
                         sendBtn = candidate;
                         break;
                     }
@@ -1824,8 +1821,8 @@ private fun buildSequentialSceneAndPollJs(
                     for (let i = allButtons.length - 1; i >= 0; i--) {
                         const b = allButtons[i];
                         const txt = (b.innerText || b.textContent || '').trim().toLowerCase();
-                        const isFlowAction = txt === 'generate' || txt === 'create' || txt === 'send' || txt === 'arrow_forward' || txt === 'arrow_upward';
-                        if (isFlowAction && b.offsetParent !== null && !b.disabled && b.getAttribute('aria-disabled') !== 'true') {
+                        const isFlowAction = txt === 'generate' || txt === 'create' || txt === 'send' || txt === 'kirim' || txt === 'arrow_forward' || txt === 'arrow_upward';
+                        if (isFlowAction && isVisibleFlowEl(b) && !b.disabled && b.getAttribute('aria-disabled') !== 'true') {
                             sendBtn = b;
                             break;
                         }
@@ -1837,8 +1834,27 @@ private fun buildSequentialSceneAndPollJs(
                     for (let j = btns.length - 1; j >= 0; j--) {
                         const b = btns[j];
                         const aria = ((b.getAttribute('aria-label') || '') + ' ' + (b.innerText || '')).toLowerCase();
-                        const isUtility = aria.indexOf('image') !== -1 || aria.indexOf('photo') !== -1 || aria.indexOf('attach') !== -1 || aria.indexOf('upload') !== -1 || aria.indexOf('mic') !== -1 || aria.indexOf('voice') !== -1 || aria.indexOf('setting') !== -1 || aria.indexOf('aspect') !== -1 || aria.indexOf('close') !== -1 || aria.indexOf('download') !== -1;
-                        if (!isUtility && b.offsetParent !== null && !b.disabled && b.getAttribute('aria-disabled') !== 'true') {
+                        const isUtility = aria.indexOf('image') !== -1 ||
+                            aria.indexOf('photo') !== -1 ||
+                            aria.indexOf('attach') !== -1 ||
+                            aria.indexOf('upload') !== -1 ||
+                            aria.indexOf('mic') !== -1 ||
+                            aria.indexOf('voice') !== -1 ||
+                            aria.indexOf('setting') !== -1 ||
+                            aria.indexOf('aspect') !== -1 ||
+                            aria.indexOf('ratio') !== -1 ||
+                            aria.indexOf('close') !== -1 ||
+                            aria.indexOf('dismiss') !== -1 ||
+                            aria.indexOf('download') !== -1 ||
+                            aria.indexOf('9:16') !== -1 ||
+                            aria.indexOf('16:9') !== -1 ||
+                            aria.indexOf('1:1') !== -1 ||
+                            aria.indexOf('video') !== -1 ||
+                            aria.indexOf('frame') !== -1 ||
+                            aria.indexOf('ingredient') !== -1 ||
+                            aria.indexOf('expand') !== -1 ||
+                            aria.indexOf('menu') !== -1;
+                        if (!isUtility && isVisibleFlowEl(b) && !b.disabled && b.getAttribute('aria-disabled') !== 'true') {
                             sendBtn = b;
                             break;
                         }
@@ -1931,29 +1947,72 @@ private fun buildSequentialSceneAndPollJs(
             }
 
             let inputAttempts = 0;
-            function tryFindAndSubmit() {
-                if (!isTokenStillActive()) return;
+            let promptFillInFlight = false;
+            let flowModeDelayTicks = 0;
+
+            function stopPrepareTimer() {
+                if (window.__karyaflowPrepareTimer) {
+                    clearInterval(window.__karyaflowPrepareTimer);
+                    window.__karyaflowPrepareTimer = null;
+                }
+            }
+
+            function runPrepareAndSubmitTick() {
+                if (!isTokenStillActive() || submittedTokens.has(cfg.token)) {
+                    stopPrepareTimer();
+                    return;
+                }
+
+                if (dismissFlowPopups()) {
+                    return;
+                }
+
                 const input = findPromptInput();
                 if (!input) {
+                    if (isFlowPage()) {
+                        clickFlowNewProjectIfNeeded();
+                    }
                     inputAttempts += 1;
-                    if (inputAttempts < 24) {
-                        setTimeout(tryFindAndSubmit, 500);
-                    } else if (window.AndroidVideoBridge && window.AndroidVideoBridge.onScenePromptError) {
-                        window.AndroidVideoBridge.onScenePromptError(cfg.sceneIndex, cfg.token, 'Kolom prompt ' + (cfg.engineName || 'AI') + ' tidak ditemukan.');
+                    if (inputAttempts >= 18) {
+                        stopPrepareTimer();
+                        if (window.AndroidVideoBridge && window.AndroidVideoBridge.onScenePromptError) {
+                            window.AndroidVideoBridge.onScenePromptError(cfg.sceneIndex, cfg.token, 'Kolom prompt ' + (cfg.engineName || 'AI') + ' tidak ditemukan.');
+                        }
                     }
                     return;
                 }
+
+                if (isFlowPage() && flowModeDelayTicks < 2) {
+                    const changedMode = ensureFlowVideoModeAndAspectRatio();
+                    flowModeDelayTicks += 1;
+                    if (changedMode) {
+                        return;
+                    }
+                }
+
+                // Isi dan kirim HANYA jika kotak prompt masih kosong & belum pernah dikirim untuk token ini
+                if (promptFillInFlight || submittedTokens.has(cfg.token) || !isComposerEmpty(input)) {
+                    return;
+                }
+
+                promptFillInFlight = true;
                 setNativeValue(input, cfg.promptBody);
                 setTimeout(function() {
-                    if (!isTokenStillActive()) return;
+                    if (!isTokenStillActive() || submittedTokens.has(cfg.token)) {
+                        promptFillInFlight = false;
+                        return;
+                    }
+                    submittedTokens.add(cfg.token);
+                    stopPrepareTimer();
                     snapshotExistingVideos();
                     const submittedAt = Date.now();
                     submitPrompt(input);
                     startPollingForSceneVideo(submittedAt);
-                }, uploadTriggered ? 1800 : 500);
+                }, uploadTriggered ? 1800 : 800);
             }
 
-            tryFindAndSubmit();
+            runPrepareAndSubmitTick();
+            window.__karyaflowPrepareTimer = setInterval(runPrepareAndSubmitTick, 2000);
         })();
     """.trimIndent()
 }
@@ -1996,9 +2055,11 @@ private fun buildPasteSingleSceneJs(
                 '[contenteditable="true"]',
                 '[role="textbox"]',
                 '[placeholder*="Describe" i]',
+                '[placeholder*="Type" i]',
                 '[placeholder*="prompt" i]',
                 '[aria-label*="prompt" i]',
                 '[aria-label*="Describe" i]',
+                '[aria-label*="Type" i]',
                 '[aria-label*="Meta AI" i]',
                 'input[type="text"]'
             ];
@@ -2044,6 +2105,7 @@ private fun buildPasteSingleSceneJs(
                     data: data.prompt,
                     inputType: 'insertText'
                 }));
+                input.dispatchEvent(new Event('change', { bubbles: true }));
             }
             input.focus();
             return true;
@@ -2051,11 +2113,303 @@ private fun buildPasteSingleSceneJs(
     """.trimIndent()
 }
 
-private fun buildCheckMetaAiReadyOrLoginJs(): String {
+private fun buildFlowDomHelpersJs(aspectCode: String = "9:16"): String {
+    val safeAspect = aspectCode.ifBlank { "9:16" }
+    return """
+        const __targetAspect = '$safeAspect'.toLowerCase();
+
+        function isFlowPage() {
+            const href = (window.location.href || '').toLowerCase();
+            return href.indexOf('labs.google') !== -1;
+        }
+
+        function isVisibleFlowEl(el) {
+            if (!el) return false;
+            if (el.offsetParent === null) return false;
+            const style = window.getComputedStyle(el);
+            if (!style || style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
+                return false;
+            }
+            const rect = el.getBoundingClientRect();
+            return rect.width > 0 && rect.height > 0;
+        }
+
+        function isUsableComposer(el) {
+            if (!el) return false;
+            if (el.id && el.id.toLowerCase().indexOf('recaptcha') !== -1) return false;
+            if (el.name === 'g-recaptcha-response') return false;
+            if (el.disabled || el.readOnly) return false;
+            return isVisibleFlowEl(el);
+        }
+
+        function findComposerElement() {
+            const selectors = [
+                'textarea:not([id*="recaptcha" i]):not([name="g-recaptcha-response"])',
+                '[contenteditable="true"][role="textbox"]',
+                '[contenteditable="true"]',
+                '[role="textbox"]',
+                '[placeholder*="Describe" i]',
+                '[placeholder*="Type" i]',
+                '[placeholder*="prompt" i]',
+                '[aria-label*="prompt" i]',
+                '[aria-label*="Describe" i]',
+                '[aria-label*="Type" i]',
+                '[aria-label*="Meta AI" i]',
+                'input[type="text"]'
+            ];
+            for (let i = 0; i < selectors.length; i++) {
+                const list = document.querySelectorAll(selectors[i]);
+                for (let j = 0; j < list.length; j++) {
+                    if (isUsableComposer(list[j])) return list[j];
+                }
+            }
+            return null;
+        }
+
+        function isComposerEmpty(el) {
+            if (!el) return true;
+            if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
+                return !(el.value || '').trim();
+            }
+            return !((el.innerText || el.textContent || '').trim());
+        }
+
+        function normalizeLabel(el) {
+            if (!el) return '';
+            const raw = (el.innerText || el.textContent || '') + ' ' + (el.getAttribute('aria-label') || '') + ' ' + (el.getAttribute('title') || '');
+            return raw.replace(/\s+/g, ' ').trim().toLowerCase();
+        }
+
+        function isProtectedButton(txt) {
+            return txt.indexOf('new project') !== -1 ||
+                txt.indexOf('project baru') !== -1 ||
+                txt.indexOf('generate') !== -1 ||
+                txt.indexOf('create') !== -1 ||
+                txt.indexOf('9:16') !== -1 ||
+                txt.indexOf('16:9') !== -1;
+        }
+
+        function dismissFlowPopups() {
+            const now = Date.now();
+            if (window.__karyaflowLastPopupDismissAt && (now - window.__karyaflowLastPopupDismissAt) < 700) {
+                return false;
+            }
+            const dialogSelectors = [
+                '[role="dialog"]',
+                '[aria-modal="true"]',
+                '[class*="modal" i]',
+                '[class*="dialog" i]',
+                '[class*="popup" i]',
+                '[class*="banner" i]',
+                '[class*="announcement" i]'
+            ];
+            const containers = [];
+            for (let i = 0; i < dialogSelectors.length; i++) {
+                const found = document.querySelectorAll(dialogSelectors[i]);
+                for (let j = 0; j < found.length; j++) {
+                    if (isVisibleFlowEl(found[j])) containers.push(found[j]);
+                }
+            }
+
+            const closeExact = ['x', '×', '✕', 'close', 'got it', 'dismiss', 'tutup', 'mengerti', 'skip', 'no thanks', 'maybe later', 'ok'];
+            for (let c = 0; c < containers.length; c++) {
+                const box = containers[c];
+                const boxRect = box.getBoundingClientRect();
+                if (boxRect.width < 120 || boxRect.height < 60) continue;
+                const btns = box.querySelectorAll('button, [role="button"], a');
+                for (let b = 0; b < btns.length; b++) {
+                    const btn = btns[b];
+                    if (!isVisibleFlowEl(btn) || btn.disabled) continue;
+                    const rawText = (btn.innerText || btn.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
+                    const aria = ((btn.getAttribute('aria-label') || '') + ' ' + (btn.getAttribute('title') || '')).toLowerCase();
+                    const full = (rawText + ' ' + aria).trim();
+                    if (isProtectedButton(full)) continue;
+
+                    const isTextMatch = closeExact.indexOf(rawText) !== -1 ||
+                        aria.indexOf('close') !== -1 ||
+                        aria.indexOf('dismiss') !== -1 ||
+                        aria.indexOf('tutup') !== -1;
+
+                    const r = btn.getBoundingClientRect();
+                    const isTopRightCloseIcon = r.width <= 56 &&
+                        r.height <= 56 &&
+                        r.right >= (boxRect.right - boxRect.width * 0.28) &&
+                        r.top <= (boxRect.top + boxRect.height * 0.32) &&
+                        (btn.querySelector('svg') !== null || rawText === '' || rawText === 'close');
+
+                    if (isTextMatch || isTopRightCloseIcon) {
+                        window.__karyaflowLastPopupDismissAt = now;
+                        btn.click();
+                        return true;
+                    }
+                }
+            }
+
+            // Fallback global banner buttons (mis. "Got it", "Dismiss", "Close" pada pengumuman mengambang)
+            const globalButtons = document.querySelectorAll('button, [role="button"]');
+            for (let k = 0; k < globalButtons.length; k++) {
+                const gb = globalButtons[k];
+                if (!isVisibleFlowEl(gb) || gb.disabled) continue;
+                const rawText = (gb.innerText || gb.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
+                const aria = (gb.getAttribute('aria-label') || '').toLowerCase();
+                if (rawText === 'got it' || rawText === 'dismiss' || aria === 'close' || aria === 'close dialog' || aria === 'dismiss') {
+                    window.__karyaflowLastPopupDismissAt = now;
+                    gb.click();
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        function clickFlowNewProjectIfNeeded() {
+            if (!isFlowPage() || findComposerElement()) return false;
+            const now = Date.now();
+            if (window.__karyaflowLastNewProjectClickAt && (now - window.__karyaflowLastNewProjectClickAt) < 2500) {
+                return false;
+            }
+            const candidates = document.querySelectorAll('button, a, [role="button"]');
+            for (let i = 0; i < candidates.length; i++) {
+                const el = candidates[i];
+                if (!isVisibleFlowEl(el) || el.disabled) continue;
+                const txt = normalizeLabel(el);
+                if (!txt) continue;
+                if (txt.indexOf('project baru') !== -1 ||
+                    txt.indexOf('new project') !== -1 ||
+                    txt.indexOf('buat project') !== -1 ||
+                    txt.indexOf('create project') !== -1) {
+                    window.__karyaflowLastNewProjectClickAt = now;
+                    el.click();
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        function isElSelected(el) {
+            if (!el) return false;
+            return el.getAttribute('aria-selected') === 'true' ||
+                el.getAttribute('aria-pressed') === 'true' ||
+                el.getAttribute('data-state') === 'active' ||
+                el.getAttribute('data-selected') === 'true';
+        }
+
+        function ensureFlowVideoModeAndAspectRatio() {
+            if (!isFlowPage() || !findComposerElement()) return false;
+            let didAction = false;
+            const controls = document.querySelectorAll('button, [role="tab"], [role="button"], [role="menuitem"], [role="option"]');
+
+            // Langkah 3A: Pilih mode Video / Text to Video jika tersedia
+            if (!window.__karyaflowFlowVideoModeClicked) {
+                let textToVideoBtn = null;
+                let exactVideoBtn = null;
+                for (let i = 0; i < controls.length; i++) {
+                    const c = controls[i];
+                    if (!isVisibleFlowEl(c) || c.disabled) continue;
+                    const txt = (c.innerText || c.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
+                    const aria = (c.getAttribute('aria-label') || '').toLowerCase();
+                    if (txt.indexOf('generate') !== -1 || txt.indexOf('download') !== -1) continue;
+                    if (txt === 'text to video' || txt === 'text-to-video' || aria.indexOf('text to video') !== -1) {
+                        textToVideoBtn = c;
+                        break;
+                    }
+                    if (txt === 'video' || aria === 'video' || aria === 'video mode') {
+                        exactVideoBtn = c;
+                    }
+                }
+                const targetModeBtn = textToVideoBtn || exactVideoBtn;
+                if (targetModeBtn && !isElSelected(targetModeBtn)) {
+                    targetModeBtn.click();
+                    window.__karyaflowFlowVideoModeClicked = true;
+                    didAction = true;
+                } else if (targetModeBtn) {
+                    window.__karyaflowFlowVideoModeClicked = true;
+                }
+            }
+
+            // Langkah 3B: Pastikan rasio 9:16 (atau sesuai target) terpilih
+            if (!window.__karyaflowFlowAspectSet) {
+                let ratioOption = null;
+                let ratioTrigger = null;
+                for (let i = 0; i < controls.length; i++) {
+                    const c = controls[i];
+                    if (!isVisibleFlowEl(c) || c.disabled) continue;
+                    const txt = (c.innerText || c.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
+                    const aria = (c.getAttribute('aria-label') || '').toLowerCase();
+                    const combined = txt + ' ' + aria;
+                    if (combined.indexOf(__targetAspect) !== -1 || (__targetAspect === '9:16' && combined.indexOf('portrait') !== -1)) {
+                        ratioOption = c;
+                        break;
+                    }
+                    if (!ratioTrigger && (aria.indexOf('aspect') !== -1 || aria.indexOf('ratio') !== -1 || txt === '16:9' || txt === '1:1' || aria.indexOf('format') !== -1)) {
+                        ratioTrigger = c;
+                    }
+                }
+                if (ratioOption) {
+                    if (!isElSelected(ratioOption)) {
+                        ratioOption.click();
+                        didAction = true;
+                    }
+                    window.__karyaflowFlowAspectSet = true;
+                } else if (ratioTrigger && !window.__karyaflowFlowAspectMenuOpened) {
+                    window.__karyaflowFlowAspectMenuOpened = true;
+                    ratioTrigger.click();
+                    didAction = true;
+                }
+            }
+
+            return didAction;
+        }
+    """.trimIndent()
+}
+
+private fun buildGoogleFlowAutoPrepareJs(aspectCode: String = "9:16"): String {
+    val flowHelpersJs = buildFlowDomHelpersJs(aspectCode)
+    return """
+        (function() {
+            if (window.__karyaflowFlowPrepTimer) {
+                clearInterval(window.__karyaflowFlowPrepTimer);
+                window.__karyaflowFlowPrepTimer = null;
+            }
+            $flowHelpersJs
+            let attempts = 0;
+            function step() {
+                attempts += 1;
+                if (!isFlowPage() || attempts > 14) {
+                    clearInterval(window.__karyaflowFlowPrepTimer);
+                    window.__karyaflowFlowPrepTimer = null;
+                    return;
+                }
+                if (document.querySelector('input[type="password"]')) {
+                    clearInterval(window.__karyaflowFlowPrepTimer);
+                    window.__karyaflowFlowPrepTimer = null;
+                    return;
+                }
+                if (dismissFlowPopups()) return;
+                const composer = findComposerElement();
+                if (!composer) {
+                    clickFlowNewProjectIfNeeded();
+                    return;
+                }
+                ensureFlowVideoModeAndAspectRatio();
+                if (window.__karyaflowFlowAspectSet || attempts >= 10) {
+                    clearInterval(window.__karyaflowFlowPrepTimer);
+                    window.__karyaflowFlowPrepTimer = null;
+                }
+            }
+            step();
+            window.__karyaflowFlowPrepTimer = setInterval(step, 1000);
+        })();
+    """.trimIndent()
+}
+
+private fun buildCheckMetaAiReadyOrLoginJs(aspectCode: String = "9:16"): String {
+    val flowHelpersJs = buildFlowDomHelpersJs(aspectCode)
     return """
         (function() {
             if (window.__karyaflowAutoCheckPending) return;
             window.__karyaflowAutoCheckPending = true;
+
+            $flowHelpersJs
 
             function isLoginOrCaptcha() {
                 const href = (window.location.href || '').toLowerCase();
@@ -2068,28 +2422,6 @@ private fun buildCheckMetaAiReadyOrLoginJs(): String {
                 return false;
             }
 
-            function findMetaAiComposer() {
-                const selectors = [
-                    'textarea:not([id*="recaptcha" i]):not([name="g-recaptcha-response"])',
-                    '[contenteditable="true"][role="textbox"]',
-                    '[contenteditable="true"]',
-                    '[role="textbox"]',
-                    '[placeholder*="Describe" i]',
-                    '[placeholder*="prompt" i]',
-                    '[aria-label*="prompt" i]',
-                    '[aria-label*="Describe" i]',
-                    '[aria-label*="Meta AI" i]'
-                ];
-                for (let i = 0; i < selectors.length; i++) {
-                    const list = document.querySelectorAll(selectors[i]);
-                    for (let j = 0; j < list.length; j++) {
-                        const el = list[j];
-                        if (el && el.offsetParent !== null) return el;
-                    }
-                }
-                return null;
-            }
-
             let checkAttempts = 0;
             function evaluateState() {
                 if (isLoginOrCaptcha()) {
@@ -2099,10 +2431,33 @@ private fun buildCheckMetaAiReadyOrLoginJs(): String {
                     }
                     return;
                 }
-                if (findMetaAiComposer()) {
+
+                if (isFlowPage()) {
+                    if (dismissFlowPopups()) {
+                        checkAttempts += 1;
+                        setTimeout(evaluateState, 1000);
+                        return;
+                    }
+                    if (!findComposerElement()) {
+                        const clickedProject = clickFlowNewProjectIfNeeded();
+                        if (checkAttempts < 18) {
+                            checkAttempts += 1;
+                            setTimeout(evaluateState, clickedProject ? 2500 : 1200);
+                            return;
+                        }
+                    }
+                }
+
+                if (findComposerElement()) {
+                    if (isFlowPage()) {
+                        ensureFlowVideoModeAndAspectRatio();
+                    }
                     setTimeout(function() {
                         window.__karyaflowAutoCheckPending = false;
-                        if (!isLoginOrCaptcha() && findMetaAiComposer()) {
+                        if (!isLoginOrCaptcha() && findComposerElement()) {
+                            if (isFlowPage()) {
+                                ensureFlowVideoModeAndAspectRatio();
+                            }
                             if (window.AndroidVideoBridge && window.AndroidVideoBridge.onMetaAiReadyForAutoStart) {
                                 window.AndroidVideoBridge.onMetaAiReadyForAutoStart();
                             }
@@ -2110,9 +2465,9 @@ private fun buildCheckMetaAiReadyOrLoginJs(): String {
                             window.AndroidVideoBridge.onMetaAiLoginRequired();
                         }
                     }, 1200);
-                } else if (checkAttempts < 6) {
+                } else if (checkAttempts < 18) {
                     checkAttempts += 1;
-                    setTimeout(evaluateState, 700);
+                    setTimeout(evaluateState, 1000);
                 } else {
                     window.__karyaflowAutoCheckPending = false;
                     if (window.AndroidVideoBridge && window.AndroidVideoBridge.onMetaAiLoginRequired) {
@@ -2121,7 +2476,7 @@ private fun buildCheckMetaAiReadyOrLoginJs(): String {
                 }
             }
 
-            if (isLoginOrCaptcha() || findMetaAiComposer()) {
+            if (isLoginOrCaptcha() || findComposerElement()) {
                 evaluateState();
             } else {
                 setTimeout(evaluateState, 700);
