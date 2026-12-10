@@ -488,7 +488,9 @@ class KaryaFlowViewModel(
             currentScript?.masterVisualAnchor.orEmpty()
         }
         val lockedTitle = currentProfile.seriesTitle.ifBlank {
-            currentScript?.title?.substringBefore("—")?.trim().orEmpty().ifBlank { "Serial DramaBox" }
+            currentScript?.seriesTitle?.substringBefore("—")?.trim().orEmpty()
+                .ifBlank { uiState.value.selectedIdea?.title?.trim().orEmpty() }
+                .ifBlank { "Serial DramaBox" }
         }
         val lockedCast = currentProfile.castMembers.ifEmpty {
             currentScenes.flatMap { it.castInScene }.map { it.trim() }.filter { it.isNotBlank() }.distinct().take(5)

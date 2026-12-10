@@ -57,6 +57,7 @@ object JsonMapper {
             put("estimatedSeconds", script.estimatedSeconds)
             put("masterVisualAnchor", script.masterVisualAnchor)
             put("cliffhangerSummary", script.cliffhangerSummary)
+            put("seriesTitle", script.seriesTitle)
             put("scenes", JSONArray(scenesToJson(script.scenes)))
         }.toString()
     }
@@ -80,7 +81,8 @@ object JsonMapper {
                 estimatedSeconds = obj.optInt("estimatedSeconds", fallbackSeconds),
                 scenes = parsedScenes,
                 masterVisualAnchor = obj.optString("masterVisualAnchor", ""),
-                cliffhangerSummary = obj.optString("cliffhangerSummary", "")
+                cliffhangerSummary = obj.optString("cliffhangerSummary", ""),
+                seriesTitle = obj.optString("seriesTitle", "")
             )
         }.getOrNull()
     }

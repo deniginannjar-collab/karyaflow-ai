@@ -191,8 +191,12 @@ data class VideoScript(
     val estimatedSeconds: Int = 30,
     val scenes: List<ScenePrompt> = emptyList(),
     val masterVisualAnchor: String = "",
-    val cliffhangerSummary: String = ""
-)
+    val cliffhangerSummary: String = "",
+    val seriesTitle: String = ""
+) {
+    val title: String
+        get() = seriesTitle
+}
 
 data class ScenePrompt(
     val sceneIndex: Int,
