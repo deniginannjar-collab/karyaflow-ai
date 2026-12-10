@@ -642,7 +642,8 @@ fun KaryaFlowDashboardScreen(
                             onProceedToVideoCheck = {
                                 onProceedToVideoCheck()
                                 activeFolderIndex = 6
-                            }
+                            },
+                            onToggleAutoHybridMode = onToggleAutoHybridMode
                         )
                     }
                 }

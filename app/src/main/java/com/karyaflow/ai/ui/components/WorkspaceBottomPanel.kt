@@ -1266,7 +1266,8 @@ fun ProductionWorkspaceSection(
     onPickDriveFolder: () -> Unit,
     onToggleBurnSubtitleOverlay: (Boolean) -> Unit,
     onMergeFinal30sVideo: () -> Unit,
-    onProceedToVideoCheck: () -> Unit
+    onProceedToVideoCheck: () -> Unit,
+    onToggleAutoHybridMode: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
     val isDrama = state.contentGoal == ContentGoal.DRAMA_SERIES
@@ -1611,6 +1612,7 @@ fun ProductionWorkspaceSection(
         selectedGenre = state.selectedGenre,
         episodeNumber = state.dramaSeriesProfile.episodeNumber,
         autoHybridMode = state.autoHybridMode,
+        onToggleAutoHybridMode = onToggleAutoHybridMode,
         isFullScreen = state.isMetaAiFullScreen,
         isAutoPromptRunning = state.autoPromptRunning,
         autoStartProduction = state.autoStartProduction,

@@ -116,7 +116,8 @@ class AndroidVideoBridge(
     private val onScenePromptErrorCallback: (Int, String, String) -> Unit = { _, _, _ -> },
     private val onLoginAutoFilledCallback: () -> Unit = {},
     private val onMetaAiReadyForAutoStartCallback: () -> Unit = {},
-    private val onMetaAiLoginRequiredCallback: () -> Unit = {}
+    private val onMetaAiLoginRequiredCallback: () -> Unit = {},
+    private val onFlowQuotaExhaustedCallback: () -> Unit = {}
 ) {
     @JavascriptInterface
     fun onPrepareSceneUpload(sceneIndex: Int) {
@@ -148,6 +149,11 @@ class AndroidVideoBridge(
     @JavascriptInterface
     fun onMetaAiLoginRequired() {
         onMetaAiLoginRequiredCallback()
+    }
+
+    @JavascriptInterface
+    fun onFlowQuotaExhausted() {
+        onFlowQuotaExhaustedCallback()
     }
 }
 
@@ -268,6 +274,7 @@ fun MetaAiWebViewPanel(
     selectedGenre: StoryGenre = StoryGenre.DRAMA_ID,
     episodeNumber: Int = 1,
     autoHybridMode: Boolean = true,
+    onToggleAutoHybridMode: (Boolean) -> Unit = {},
     isFullScreen: Boolean,
     isAutoPromptRunning: Boolean,
     autoStartProduction: Boolean = false,
@@ -324,6 +331,14 @@ fun MetaAiWebViewPanel(
     val latestCurrentWebUrl by rememberUpdatedState(currentWebUrl)
     val latestLastFrameUri by rememberUpdatedState(lastFrameUri)
     val latestScenes by rememberUpdatedState(scenes)
+
+    val handleFlowQuotaExhausted: () -> Unit = {
+        if (latestAutoHybridMode) {
+            onToggleAutoHybridMode(false)
+            currentAutomationStatus = "Kredit Google Flow habis — mengalihkan sisa adegan ke Meta AI atau ganti akun."
+            Toast.makeText(context, "Kredit Google Flow habis! Mengalihkan sisa adegan ke Meta AI.", Toast.LENGTH_LONG).show()
+        }
+    }
 
     val aspectOption = AspectRatioOption.fromCode(selectedAspectRatio)
     val hasModel = !modelPhotoUri.isNullOrBlank()
@@ -1033,6 +1048,30 @@ fun MetaAiWebViewPanel(
 
                             Surface(
                                 modifier = Modifier.clickable {
+                                    runCatching {
+                                        android.webkit.CookieManager.getInstance().removeAllCookies(null)
+                                        android.webkit.CookieManager.getInstance().flush()
+                                    }
+                                    webViewRef?.loadUrl("https://accounts.google.com/AccountChooser?continue=https://labs.google/fx/tools/flow")
+                                    currentAutomationStatus = "Sesi Google Flow dibersihkan — silakan pilih akun Gmail cadangan."
+                                    Toast.makeText(context, "Sesi Google Flow dibersihkan. Pilih akun Gmail cadangan.", Toast.LENGTH_SHORT).show()
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                color = StudioAmber,
+                                border = BorderStroke(1.dp, StudioAmber)
+                            ) {
+                                Text(
+                                    text = "Ganti Akun Flow",
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                    color = ObsidianBg,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
+                            }
+
+                            Surface(
+                                modifier = Modifier.clickable {
                                     userToggledControls = true
                                     isControlsExpanded = !isControlsExpanded
                                 },
@@ -1443,6 +1482,9 @@ fun MetaAiAutoWebView(
                         },
                         onMetaAiLoginRequiredCallback = {
                             post { latestOnMetaAiLoginRequired() }
+                        },
+                        onFlowQuotaExhaustedCallback = {
+                            post { handleFlowQuotaExhausted() }
                         }
                     ),
                     "AndroidVideoBridge"
@@ -1963,7 +2005,7 @@ private fun buildSequentialSceneAndPollJs(
                     return;
                 }
 
-                if (dismissFlowPopups()) {
+                if (checkFlowQuotaExhaustion() || dismissFlowPopups()) {
                     return;
                 }
 
@@ -2008,7 +2050,7 @@ private fun buildSequentialSceneAndPollJs(
                     const submittedAt = Date.now();
                     submitPrompt(input);
                     startPollingForSceneVideo(submittedAt);
-                }, uploadTriggered ? 1800 : 800);
+                }, uploadTriggered ? 1800 : 900);
             }
 
             runPrepareAndSubmitTick();
@@ -2148,6 +2190,7 @@ private fun buildFlowDomHelpersJs(aspectCode: String = "9:16"): String {
                 '[contenteditable="true"][role="textbox"]',
                 '[contenteditable="true"]',
                 '[role="textbox"]',
+                '[placeholder*="Apa yang ingin" i]',
                 '[placeholder*="Describe" i]',
                 '[placeholder*="Type" i]',
                 '[placeholder*="prompt" i]',
@@ -2164,6 +2207,22 @@ private fun buildFlowDomHelpersJs(aspectCode: String = "9:16"): String {
                 }
             }
             return null;
+        }
+
+        function checkFlowQuotaExhaustion() {
+            if (!isFlowPage() || window.__karyaflowQuotaNotified) return false;
+            const bodyText = (document.body && document.body.innerText ? document.body.innerText : '').toLowerCase();
+            const quotaPhrases = ['out of credits', 'daily limit', 'quota exceeded', 'insufficient credits', 'kredit habis', 'limit harian', 'credits exhausted'];
+            for (let i = 0; i < quotaPhrases.length; i++) {
+                if (bodyText.indexOf(quotaPhrases[i]) !== -1) {
+                    window.__karyaflowQuotaNotified = true;
+                    if (window.AndroidVideoBridge && window.AndroidVideoBridge.onFlowQuotaExhausted) {
+                        window.AndroidVideoBridge.onFlowQuotaExhausted();
+                    }
+                    return true;
+                }
+            }
+            return false;
         }
 
         function isComposerEmpty(el) {
