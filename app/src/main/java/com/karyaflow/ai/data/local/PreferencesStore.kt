@@ -123,7 +123,7 @@ class PreferencesStore(context: Context) {
         }
 
     var burnSubtitleOverlay: Boolean
-        get() = prefs.getBoolean(KEY_BURN_SUBTITLE_OVERLAY, false)
+        get() = prefs.getBoolean(KEY_BURN_SUBTITLE_OVERLAY, true)
         set(value) = prefs.edit().putBoolean(KEY_BURN_SUBTITLE_OVERLAY, value).apply()
 
     var autoHybridMode: Boolean

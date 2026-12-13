@@ -108,13 +108,143 @@ import com.karyaflow.ai.ui.theme.StudioRed
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.Collections
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+
+private const val DEFAULT_FLOW_CHROME_UA =
+    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+
+private const val MIN_VALID_FLOW_VIDEO_BYTES = 10_000L
+
+private val flowFileWriteLock = Any()
+
+private val flowVideoOkHttpClient: OkHttpClient by lazy {
+    OkHttpClient.Builder()
+        .connectTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .build()
+}
+
+private fun resolveFlowCookieHeader(videoUrl: String): String {
+    val cm = runCatching { CookieManager.getInstance() }.getOrNull() ?: return ""
+    val direct = runCatching { cm.getCookie(videoUrl) }.getOrNull().orEmpty().trim()
+    if (direct.isNotBlank()) return direct
+    return runCatching { cm.getCookie("https://labs.google") }.getOrNull().orEmpty().trim()
+}
+
+private fun downloadFlowVideoToFile(
+    videoUrl: String,
+    userAgent: String,
+    outFile: File
+): Boolean {
+    val effectiveUa = userAgent.ifBlank { DEFAULT_FLOW_CHROME_UA }
+    val tempFile = File(outFile.parentFile, "${outFile.name}.${System.currentTimeMillis()}.tmp")
+
+    fun commitTempFile(): Boolean {
+        if (!tempFile.exists() || tempFile.length() <= MIN_VALID_FLOW_VIDEO_BYTES) {
+            return false
+        }
+        synchronized(flowFileWriteLock) {
+            outFile.parentFile?.mkdirs()
+            if (outFile.exists()) outFile.delete()
+            val moved = tempFile.renameTo(outFile)
+            if (!moved) {
+                tempFile.inputStream().use { input ->
+                    FileOutputStream(outFile).use { output ->
+                        input.copyTo(output)
+                    }
+                }
+                tempFile.delete()
+            }
+            return outFile.exists() && outFile.length() > MIN_VALID_FLOW_VIDEO_BYTES
+        }
+    }
+
+    try {
+        val okHttpSuccess = runCatching {
+            val cookie = resolveFlowCookieHeader(videoUrl)
+            val reqBuilder = Request.Builder()
+                .url(videoUrl)
+                .header("User-Agent", effectiveUa)
+                .header("Referer", "https://labs.google/")
+                .header("Origin", "https://labs.google")
+                .header("Accept", "*/*")
+            if (cookie.isNotBlank()) {
+                reqBuilder.header("Cookie", cookie)
+            }
+            flowVideoOkHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching false
+                val body = resp.body ?: return@runCatching false
+                FileOutputStream(tempFile).use { out ->
+                    body.byteStream().use { input ->
+                        input.copyTo(out)
+                    }
+                }
+                commitTempFile()
+            }
+        }.getOrDefault(false)
+
+        if (okHttpSuccess) return true
+        if (tempFile.exists()) tempFile.delete()
+
+        val urlConnSuccess = runCatching {
+            var currentUrl = videoUrl
+            var redirects = 0
+            while (redirects < 5) {
+                val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                    instanceFollowRedirects = false
+                    connectTimeout = 30_000
+                    readTimeout = 120_000
+                    setRequestProperty("User-Agent", effectiveUa)
+                    setRequestProperty("Referer", "https://labs.google/")
+                    setRequestProperty("Accept", "*/*")
+                    val cookie = resolveFlowCookieHeader(currentUrl)
+                    if (cookie.isNotBlank()) {
+                        setRequestProperty("Cookie", cookie)
+                    }
+                }
+                try {
+                    val code = conn.responseCode
+                    if (code in 300..399) {
+                        val nextLoc = conn.getHeaderField("Location").orEmpty()
+                        if (nextLoc.isBlank()) return@runCatching false
+                        currentUrl = URL(URL(currentUrl), nextLoc).toString()
+                        redirects++
+                        continue
+                    }
+                    if (code !in 200..299) return@runCatching false
+                    FileOutputStream(tempFile).use { out ->
+                        conn.inputStream.use { input ->
+                            input.copyTo(out)
+                        }
+                    }
+                    return@runCatching commitTempFile()
+                } finally {
+                    conn.disconnect()
+                }
+            }
+            false
+        }.getOrDefault(false)
+
+        return urlConnSuccess
+    } finally {
+        runCatching { if (tempFile.exists()) tempFile.delete() }
+    }
+}
 
 private fun copyPromptToSystemClipboard(context: Context, label: String, promptText: String) {
     if (promptText.isBlank()) return
@@ -128,6 +258,7 @@ class AndroidVideoBridge(
     private val onPrepareSceneUploadCallback: (Int) -> Unit,
     private val onVideoReadyCallback: (Int, String, String) -> Unit,
     private val onSaveFlowVideoFromBase64Callback: (Int, String) -> Unit = { _, _ -> },
+    private val onFlowVideoUrlDetectedCallback: (Int, String) -> Unit = { _, _ -> },
     private val onScenePromptErrorCallback: (Int, String, String) -> Unit = { _, _, _ -> },
     private val onLoginAutoFilledCallback: () -> Unit = {},
     private val onMetaAiReadyForAutoStartCallback: () -> Unit = {},
@@ -169,6 +300,17 @@ class AndroidVideoBridge(
     fun saveFlowVideoFromBase64(sceneIndex: Int, base64DataUrl: String) {
         if (base64DataUrl.isBlank()) return
         onSaveFlowVideoFromBase64Callback(sceneIndex, base64DataUrl)
+    }
+
+    @JavascriptInterface
+    fun onFlowVideoUrlDetected(sceneIndex: Int, videoUrl: String) {
+        val trimmed = videoUrl.trim()
+        if (trimmed.startsWith("https://", ignoreCase = true) ||
+            trimmed.startsWith("http://", ignoreCase = true) ||
+            trimmed.startsWith("data:", ignoreCase = true)
+        ) {
+            onFlowVideoUrlDetectedCallback(sceneIndex, trimmed)
+        }
     }
 
     @JavascriptInterface
@@ -684,7 +826,7 @@ fun MetaAiWebViewPanel(
             val genAtTrigger = queueGenAtomic.get()
             val tokenMatches = detectedToken.isBlank() || expectedToken.isBlank() || detectedToken == expectedToken
             if (expectedSlot > 0 && detectedIdx == expectedSlot && tokenMatches && isDownloadClaimedAtomic.compareAndSet(false, true)) {
-                val targetFileLabel = if (isFlowSavedFile) "scene_${expectedSlot}_flow.mp4" else "karyaflow_scene_$expectedSlot.mp4"
+                val targetFileLabel = if (isFlowSavedFile) "scene_${expectedSlot}.mp4" else "karyaflow_scene_$expectedSlot.mp4"
                 currentAutomationStatus = "Video Scene $expectedSlot selesai! Menyimpan ke slot $targetFileLabel..."
 
                 onVideoReady(expectedSlot, videoUrl) { success, errMsg ->
@@ -723,7 +865,7 @@ fun MetaAiWebViewPanel(
             }
         } else {
             val effectiveIdx = detectedIdx.coerceIn(1, totalScenes)
-            val targetFileLabel = if (isFlowSavedFile) "scene_${effectiveIdx}_flow.mp4" else "karyaflow_scene_$effectiveIdx.mp4"
+            val targetFileLabel = if (isFlowSavedFile) "scene_${effectiveIdx}.mp4" else "karyaflow_scene_$effectiveIdx.mp4"
             currentAutomationStatus = "Video Scene $effectiveIdx ditemukan! Menyimpan $targetFileLabel..."
             onVideoReady(effectiveIdx, videoUrl) { success, errMsg ->
                 currentAutomationStatus = if (success) {
@@ -1705,10 +1847,125 @@ fun MetaAiAutoWebView(
                 val chromeUa = defaultUa
                     .replace("; wv)", ")")
                     .replace("; wv", "")
-                    .ifBlank {
-                        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
-                    }
+                    .ifBlank { DEFAULT_FLOW_CHROME_UA }
                 settings.userAgentString = chromeUa
+
+                val inFlightFlowSceneSlots = Collections.synchronizedSet(mutableSetOf<Int>())
+
+                fun resolveFlowSlotOneBased(zeroBasedSceneIdx: Int): Int {
+                    return if (latestAutoPromptRunning && latestLockedSceneSlot > 0) {
+                        latestLockedSceneSlot.coerceIn(1, latestMaxSceneCount)
+                    } else {
+                        (zeroBasedSceneIdx.coerceAtLeast(0) + 1).coerceIn(1, latestMaxSceneCount)
+                    }
+                }
+
+                fun saveFlowBase64BytesToSlot(slotOneBased: Int, base64DataUrl: String) {
+                    if (!inFlightFlowSceneSlots.add(slotOneBased)) return
+                    bridgeScope.launch(Dispatchers.IO) {
+                        try {
+                            val rawBase64 = base64DataUrl.substringAfter("base64,", base64DataUrl).trim()
+                            require(rawBase64.isNotBlank()) { "Data Base64 video Google Flow kosong." }
+                            val decodedBytes = Base64.decode(rawBase64, Base64.DEFAULT)
+                            require(decodedBytes.size > MIN_VALID_FLOW_VIDEO_BYTES.toInt()) {
+                                "Ukuran data video Google Flow terlalu kecil (${decodedBytes.size} byte)."
+                            }
+                            val outFile = File(context.filesDir, "scene_${slotOneBased}.mp4")
+                            synchronized(flowFileWriteLock) {
+                                FileOutputStream(outFile).use { it.write(decodedBytes) }
+                            }
+                            require(outFile.exists() && outFile.length() > MIN_VALID_FLOW_VIDEO_BYTES) {
+                                "File scene_${slotOneBased}.mp4 tidak valid setelah disimpan."
+                            }
+                            val fileUri = Uri.fromFile(outFile).toString()
+                            post {
+                                latestOnVideoReady(slotOneBased, "", fileUri)
+                            }
+                        } catch (err: Throwable) {
+                            post {
+                                latestOnScenePromptError(
+                                    slotOneBased,
+                                    "",
+                                    err.message ?: "Gagal menyimpan video Base64 Google Flow."
+                                )
+                            }
+                        } finally {
+                            inFlightFlowSceneSlots.remove(slotOneBased)
+                        }
+                    }
+                }
+
+                fun downloadFlowUrlToSlot(slotOneBased: Int, videoUrl: String, requestUserAgent: String) {
+                    if (!inFlightFlowSceneSlots.add(slotOneBased)) return
+                    bridgeScope.launch(Dispatchers.IO) {
+                        try {
+                            val outFile = File(context.filesDir, "scene_${slotOneBased}.mp4")
+                            val saved = downloadFlowVideoToFile(
+                                videoUrl = videoUrl,
+                                userAgent = requestUserAgent.ifBlank { chromeUa },
+                                outFile = outFile
+                            )
+                            if (saved && outFile.exists() && outFile.length() > MIN_VALID_FLOW_VIDEO_BYTES) {
+                                val fileUri = Uri.fromFile(outFile).toString()
+                                post {
+                                    latestOnVideoReady(slotOneBased, "", fileUri)
+                                }
+                            } else {
+                                post {
+                                    latestOnScenePromptError(
+                                        slotOneBased,
+                                        "",
+                                        "Gagal mengunduh video Google Flow ke scene_${slotOneBased}.mp4."
+                                    )
+                                }
+                            }
+                        } finally {
+                            inFlightFlowSceneSlots.remove(slotOneBased)
+                        }
+                    }
+                }
+
+                setDownloadListener { url, userAgent, _, _, _ ->
+                    if (url.isNullOrBlank()) return@setDownloadListener
+                    val slotOneBased = if (latestAutoPromptRunning && latestLockedSceneSlot > 0) {
+                        latestLockedSceneSlot.coerceIn(1, latestMaxSceneCount)
+                    } else {
+                        activeSceneRef.get().coerceIn(1, latestMaxSceneCount)
+                    }
+                    when {
+                        url.startsWith("https://", ignoreCase = true) ||
+                            url.startsWith("http://", ignoreCase = true) -> {
+                            downloadFlowUrlToSlot(slotOneBased, url, userAgent.orEmpty())
+                        }
+                        url.startsWith("data:", ignoreCase = true) -> {
+                            saveFlowBase64BytesToSlot(slotOneBased, url)
+                        }
+                        url.startsWith("blob:", ignoreCase = true) -> {
+                            val zeroIdx = (slotOneBased - 1).coerceAtLeast(0)
+                            val blobUrlJson = JSONObject.quote(url)
+                            evaluateJavascript(
+                                """
+                                (function() {
+                                    fetch($blobUrlJson)
+                                        .then(function(r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.blob(); })
+                                        .then(function(b) {
+                                            if (!b || b.size <= 10000) return;
+                                            var reader = new FileReader();
+                                            reader.onloadend = function() {
+                                                if (typeof reader.result === 'string' && window.AndroidBridge && window.AndroidBridge.saveFlowVideoFromBase64) {
+                                                    window.AndroidBridge.saveFlowVideoFromBase64($zeroIdx, reader.result);
+                                                }
+                                            };
+                                            reader.readAsDataURL(b);
+                                        })
+                                        .catch(function() {});
+                                })();
+                                """.trimIndent(),
+                                null
+                            )
+                        }
+                    }
+                }
 
                 val videoBridge = AndroidVideoBridge(
                     onPrepareSceneUploadCallback = { sceneIdx ->
@@ -1718,30 +1975,15 @@ fun MetaAiAutoWebView(
                         post { latestOnVideoReady(idx, token, url) }
                     },
                     onSaveFlowVideoFromBase64Callback = { zeroBasedSceneIdx, base64DataUrl ->
-                        bridgeScope.launch(Dispatchers.IO) {
-                            runCatching {
-                                val safeZeroIdx = zeroBasedSceneIdx.coerceAtLeast(0)
-                                val slotOneBased = (safeZeroIdx + 1).coerceIn(1, latestMaxSceneCount)
-                                val rawBase64 = base64DataUrl.substringAfter("base64,", base64DataUrl).trim()
-                                require(rawBase64.isNotBlank()) { "Data Base64 video Google Flow kosong." }
-                                val decodedBytes = Base64.decode(rawBase64, Base64.DEFAULT)
-                                require(decodedBytes.isNotEmpty()) { "Hasil decode video Google Flow kosong." }
-                                val outFile = File(context.filesDir, "scene_${safeZeroIdx + 1}_flow.mp4")
-                                FileOutputStream(outFile).use { it.write(decodedBytes) }
-                                val fileUri = Uri.fromFile(outFile).toString()
-                                post {
-                                    latestOnVideoReady(slotOneBased, "", fileUri)
-                                }
-                            }.onFailure { err ->
-                                val fallbackSlot = (zeroBasedSceneIdx.coerceAtLeast(0) + 1).coerceIn(1, latestMaxSceneCount)
-                                post {
-                                    latestOnScenePromptError(
-                                        fallbackSlot,
-                                        "",
-                                        err.message ?: "Gagal menyimpan video Base64 Google Flow."
-                                    )
-                                }
-                            }
+                        val slotOneBased = resolveFlowSlotOneBased(zeroBasedSceneIdx)
+                        saveFlowBase64BytesToSlot(slotOneBased, base64DataUrl)
+                    },
+                    onFlowVideoUrlDetectedCallback = { zeroBasedSceneIdx, videoUrl ->
+                        val slotOneBased = resolveFlowSlotOneBased(zeroBasedSceneIdx)
+                        if (videoUrl.startsWith("data:", ignoreCase = true)) {
+                            saveFlowBase64BytesToSlot(slotOneBased, videoUrl)
+                        } else {
+                            downloadFlowUrlToSlot(slotOneBased, videoUrl, chromeUa)
                         }
                     },
                     onScenePromptErrorCallback = { idx, token, reason ->
@@ -2402,12 +2644,21 @@ private fun buildSequentialSceneAndPollJs(
                 }
             }
 
-            function notifyVideoCompleted(src) {
+            function notifyVideoCompleted(src, videoEl) {
                 if (!src || reportedUrls.has(src) || !isTokenStillActive()) return;
                 reportedUrls.add(src);
                 knownVideoSrcs.add(src);
                 stopVideoMonitors();
-                if (src.startsWith('blob:') || isFlowPage()) {
+                const zeroIdx = Math.max(0, (cfg.sceneIndex || 1) - 1);
+                if (isFlowPage() && (src.startsWith('https://') || src.startsWith('http://'))) {
+                    if (window.AndroidBridge && window.AndroidBridge.onFlowVideoUrlDetected) {
+                        window.AndroidBridge.onFlowVideoUrlDetected(zeroIdx, src);
+                    } else {
+                        sendHttpsVideoToAndroid(src);
+                    }
+                    return;
+                }
+                if (src.startsWith('blob:')) {
                     fetch(src)
                         .then(function(resp) {
                             if (!resp.ok) throw new Error('HTTP ' + resp.status);
@@ -2415,6 +2666,9 @@ private fun buildSequentialSceneAndPollJs(
                         })
                         .then(function(blob) {
                             if (!isTokenStillActive()) return;
+                            if (!blob || blob.size <= 10000) {
+                                throw new Error('Blob video terlalu kecil');
+                            }
                             const reader = new FileReader();
                             reader.onloadend = function() {
                                 if (isTokenStillActive() && typeof reader.result === 'string') {
@@ -2425,6 +2679,9 @@ private fun buildSequentialSceneAndPollJs(
                         })
                         .catch(function() {
                             if (!isTokenStillActive()) return;
+                            if (isFlowPage() && tryClickFlowDownloadButton(videoEl)) {
+                                return;
+                            }
                             if (src.startsWith('http')) {
                                 sendHttpsVideoToAndroid(src);
                             } else if (window.AndroidVideoBridge && window.AndroidVideoBridge.onScenePromptError) {
@@ -2484,7 +2741,7 @@ private fun buildSequentialSceneAndPollJs(
                         const renderSettled = !renderingNow || (v.readyState >= 2 && (v.videoWidth > 0 || (typeof v.duration === 'number' && v.duration > 1)) && elapsed >= 8000);
                         if ((hasNewCount || isNewSrc) && isValidUrl && isNewSrc && isReadyMedia && (renderSettled || (sawRendering && !renderingNow))) {
                             delivered = true;
-                            notifyVideoCompleted(src);
+                            notifyVideoCompleted(src, v);
                             return;
                         }
                     }
@@ -2495,7 +2752,7 @@ private fun buildSequentialSceneAndPollJs(
                             const href = extractDownloadHref(dlLinks[d]);
                             if (href && !initialDownloadSrcs.has(href) && !reportedUrls.has(href) && isSupportedVideoMediaUrl(href) && !renderingNow) {
                                 delivered = true;
-                                notifyVideoCompleted(href);
+                                notifyVideoCompleted(href, null);
                                 return;
                             }
                         }
@@ -2738,12 +2995,23 @@ private fun buildGoogleFlowVideoInterceptorJs(
 
                     knownVideoSrcs.add(src);
                     const currentSceneIndex = Math.max(0, (window.__karyaflowActiveSlot || window.__karyaflowSceneIdx || ($safeZeroIdx + 1)) - 1);
+                    if (src.startsWith('https://') || src.startsWith('http://')) {
+                        if (window.AndroidBridge && window.AndroidBridge.onFlowVideoUrlDetected) {
+                            window.AndroidBridge.onFlowVideoUrlDetected(currentSceneIndex, src);
+                        } else if (window.AndroidBridge && window.AndroidBridge.onVideoGenerated) {
+                            window.AndroidBridge.onVideoGenerated(currentSceneIndex + 1, src);
+                        }
+                        break;
+                    }
                     fetch(src)
                         .then(function(res) {
                             if (!res.ok) throw new Error('HTTP ' + res.status);
                             return res.blob();
                         })
                         .then(function(blob) {
+                            if (!blob || blob.size <= 10000) {
+                                throw new Error('Blob terlalu kecil');
+                            }
                             const reader = new FileReader();
                             reader.onloadend = function() {
                                 if (typeof reader.result === 'string' && window.AndroidBridge && window.AndroidBridge.saveFlowVideoFromBase64) {
@@ -2753,9 +3021,7 @@ private fun buildGoogleFlowVideoInterceptorJs(
                             reader.readAsDataURL(blob);
                         })
                         .catch(function() {
-                            if (src.startsWith('http') && window.AndroidBridge && window.AndroidBridge.onVideoGenerated) {
-                                window.AndroidBridge.onVideoGenerated(currentSceneIndex + 1, src);
-                            }
+                            tryClickFlowDownloadButton(v);
                         });
                     break;
                 }
@@ -2781,6 +3047,7 @@ private fun buildManualCaptureFlowVideoJs(zeroBasedSceneIndex: Int): String {
             }
             const videos = querySelectorAllDeep('video');
             let targetSrc = '';
+            let targetVideoEl = null;
             for (let i = videos.length - 1; i >= 0; i--) {
                 const v = videos[i];
                 const src = readVideoSrc(v);
@@ -2789,19 +3056,34 @@ private fun buildManualCaptureFlowVideoJs(zeroBasedSceneIndex: Int): String {
                 if (!isMediaUrl) continue;
                 if (v.readyState >= 2 || (typeof v.duration === 'number' && !isNaN(v.duration) && v.duration > 1)) {
                     targetSrc = src;
+                    targetVideoEl = v;
                     break;
                 }
-                if (!targetSrc) targetSrc = src;
+                if (!targetSrc) {
+                    targetSrc = src;
+                    targetVideoEl = v;
+                }
             }
             if (!targetSrc) return 'NO_VIDEO';
             window.__karyaflowKnownVideoSrcs = window.__karyaflowKnownVideoSrcs || new Set();
             window.__karyaflowKnownVideoSrcs.add(targetSrc);
+            if (targetSrc.startsWith('https://') || targetSrc.startsWith('http://')) {
+                if (window.AndroidBridge && window.AndroidBridge.onFlowVideoUrlDetected) {
+                    window.AndroidBridge.onFlowVideoUrlDetected($safeZeroIdx, targetSrc);
+                } else if (window.AndroidBridge && window.AndroidBridge.onVideoGenerated) {
+                    window.AndroidBridge.onVideoGenerated($safeZeroIdx + 1, targetSrc);
+                }
+                return 'CAPTURING';
+            }
             fetch(targetSrc)
                 .then(function(res) {
                     if (!res.ok) throw new Error('HTTP ' + res.status);
                     return res.blob();
                 })
                 .then(function(blob) {
+                    if (!blob || blob.size <= 10000) {
+                        throw new Error('Blob terlalu kecil');
+                    }
                     const reader = new FileReader();
                     reader.onloadend = function() {
                         if (typeof reader.result === 'string' && window.AndroidBridge && window.AndroidBridge.saveFlowVideoFromBase64) {
@@ -2811,9 +3093,7 @@ private fun buildManualCaptureFlowVideoJs(zeroBasedSceneIndex: Int): String {
                     reader.readAsDataURL(blob);
                 })
                 .catch(function() {
-                    if (targetSrc.startsWith('http') && window.AndroidBridge && window.AndroidBridge.onVideoGenerated) {
-                        window.AndroidBridge.onVideoGenerated($safeZeroIdx + 1, targetSrc);
-                    }
+                    tryClickFlowDownloadButton(targetVideoEl);
                 });
             return 'CAPTURING';
         })();
@@ -2828,6 +3108,55 @@ private fun buildFlowDomHelpersJs(aspectCode: String = "9:16"): String {
         function isFlowPage() {
             const href = (window.location.href || '').toLowerCase();
             return href.indexOf('labs.google') !== -1;
+        }
+
+        function tryClickFlowDownloadButton(videoEl) {
+            const now = Date.now();
+            if (window.__karyaflowLastDlClickAt && (now - window.__karyaflowLastDlClickAt) < 2500) {
+                return false;
+            }
+            function isDownloadCandidate(el) {
+                if (!el) return false;
+                if (el.disabled || (el.getAttribute && el.getAttribute('aria-disabled') === 'true')) return false;
+                const style = window.getComputedStyle(el);
+                if (!style || style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false;
+                const r = el.getBoundingClientRect();
+                if (r.width <= 0 || r.height <= 0) return false;
+                const aria = ((el.getAttribute && (el.getAttribute('aria-label') || '')) + ' ' +
+                    (el.getAttribute && (el.getAttribute('title') || '')) + ' ' +
+                    (el.innerText || el.textContent || '')).replace(/\s+/g, ' ').trim().toLowerCase();
+                if (aria.indexOf('download app') !== -1 || aria.indexOf('unduh aplikasi') !== -1) return false;
+                if (el.tagName === 'A' && el.hasAttribute('download')) return true;
+                return aria.indexOf('download') !== -1 ||
+                    aria.indexOf('unduh') !== -1 ||
+                    aria.indexOf('file_download') !== -1 ||
+                    aria.indexOf('arrow_downward') !== -1 ||
+                    aria.indexOf('save video') !== -1 ||
+                    aria.indexOf('simpan video') !== -1;
+            }
+            if (videoEl) {
+                let container = videoEl.parentElement;
+                for (let depth = 0; depth < 6 && container && container !== document.body; depth++) {
+                    const localBtns = querySelectorAllDeep('button, a, [role="button"]', container);
+                    for (let i = localBtns.length - 1; i >= 0; i--) {
+                        if (isDownloadCandidate(localBtns[i])) {
+                            window.__karyaflowLastDlClickAt = now;
+                            localBtns[i].click();
+                            return true;
+                        }
+                    }
+                    container = container.parentElement;
+                }
+            }
+            const globalBtns = querySelectorAllDeep('a[download], button, [role="button"], a');
+            for (let g = globalBtns.length - 1; g >= 0; g--) {
+                if (isDownloadCandidate(globalBtns[g])) {
+                    window.__karyaflowLastDlClickAt = now;
+                    globalBtns[g].click();
+                    return true;
+                }
+            }
+            return false;
         }
 
         function querySelectorAllDeep(selector, root) {

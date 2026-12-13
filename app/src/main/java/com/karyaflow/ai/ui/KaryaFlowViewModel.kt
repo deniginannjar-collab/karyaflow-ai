@@ -115,7 +115,7 @@ data class KaryaFlowUiState(
     val metaAiLoginPassword: String = "",
     val lastFrameUri: String? = null,
     val referenceFrameFile: File? = null,
-    val burnSubtitleOverlay: Boolean = false,
+    val burnSubtitleOverlay: Boolean = true,
     val autoHybridMode: Boolean = true
 )
 
@@ -436,9 +436,9 @@ class KaryaFlowViewModel(
             it.copy(
                 burnSubtitleOverlay = enabled,
                 statusBanner = if (enabled) {
-                    "Subtitle Overlay aktif saat penggabungan Media3."
+                    "Subtitle DramaBox: ON — teks dialog otomatis ditanam saat gabung video."
                 } else {
-                    "Subtitle Overlay dimatikan — video final bersih tanpa teks."
+                    "Subtitle DramaBox: OFF — video final bersih tanpa teks."
                 }
             )
         }
@@ -2098,6 +2098,19 @@ class KaryaFlowViewModel(
         val onClipSaved: (DownloadedClip) -> Unit = { downloadedClip ->
             viewModelScope.launch {
                 try {
+                    localControlState.update { state ->
+                        val updatedSceneClips = (
+                            state.scannedSceneClips.filterNot { it.sceneIndex == downloadedClip.sceneIndex } +
+                                downloadedClip
+                            ).sortedBy { it.sceneIndex }
+                        state.copy(
+                            isFinalClearedByReset = false,
+                            scanStatusMessage = null,
+                            scannedSceneClips = updatedSceneClips,
+                            statusBanner = "Scene ${downloadedClip.sceneIndex} selesai & tersimpan: ${downloadedClip.fileName}"
+                        )
+                    }
+
                     if (projectId > 0L) {
                         repository.addDownloadedClip(projectId, downloadedClip)
                     }
@@ -2124,12 +2137,17 @@ class KaryaFlowViewModel(
                         }
                     }
 
-                    localControlState.update {
-                        it.copy(
+                    localControlState.update { state ->
+                        val updatedSceneClips = (
+                            state.scannedSceneClips.filterNot { it.sceneIndex == downloadedClip.sceneIndex } +
+                                downloadedClip
+                            ).sortedBy { it.sceneIndex }
+                        state.copy(
                             isFinalClearedByReset = false,
                             scanStatusMessage = null,
-                            lastFrameUri = frameUriStr ?: it.lastFrameUri,
-                            referenceFrameFile = extractedScene1Ref ?: it.referenceFrameFile,
+                            scannedSceneClips = updatedSceneClips,
+                            lastFrameUri = frameUriStr ?: state.lastFrameUri,
+                            referenceFrameFile = extractedScene1Ref ?: state.referenceFrameFile,
                             statusBanner = buildString {
                                 append("Scene ${downloadedClip.sceneIndex} tersimpan: ${downloadedClip.fileName}")
                                 if (sceneIndex == 1 && extractedScene1Ref != null) {
@@ -2160,8 +2178,8 @@ class KaryaFlowViewModel(
                 runCatching {
                     val localPath = Uri.parse(videoUrl).path.orEmpty()
                     val localFile = java.io.File(localPath)
-                    require(localFile.exists() && localFile.length() > 0L) {
-                        "File video Google Flow tidak ditemukan atau kosong."
+                    require(localFile.exists() && localFile.length() > 10_000L) {
+                        "File video Google Flow tidak ditemukan, kosong, atau belum selesai diunduh."
                     }
                     val fileUri = Uri.fromFile(localFile)
                     val backedUp = if (!driveUri.isNullOrBlank()) {
@@ -2426,11 +2444,11 @@ class KaryaFlowViewModel(
                         loadingMessage = if (isDrama) {
                             "Media3 menggabungkan $targetSceneCount adegan (${totalDurationSec}s · $aspectCode) dengan dialog aktor 100%" +
                                 (if (hasDramaVo) " + VO Gemini selektif (ducking 25%)" else "") +
-                                (if (burnSubOverlay) " + Subtitle Overlay" else "") +
+                                (if (burnSubOverlay) " + Auto-Subtitle DramaBox" else "") +
                                 "..."
                         } else {
                             "Media3 menggabungkan $targetSceneCount klip ($totalDurationSec dtk · $aspectCode) + Gemini VO (100%) + Backsound Meta AI (20%)" +
-                                (if (burnSubOverlay) " + Subtitle Overlay" else "") +
+                                (if (burnSubOverlay) " + Auto-Subtitle DramaBox" else "") +
                                 "..."
                         },
                         errorMessage = null
@@ -2908,7 +2926,7 @@ class KaryaFlowViewModel(
         val metaAiLoginPassword: String = "",
         val lastFrameUri: String? = null,
         val referenceFrameFile: File? = null,
-        val burnSubtitleOverlay: Boolean = false,
+        val burnSubtitleOverlay: Boolean = true,
         val autoHybridMode: Boolean = true
     )
 

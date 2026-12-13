@@ -13,7 +13,6 @@ import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
-import android.graphics.RectF
 import android.graphics.Typeface
 import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
@@ -30,8 +29,11 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
 import android.text.Layout
+import android.text.SpannableStringBuilder
+import android.text.Spanned
 import android.text.StaticLayout
 import android.text.TextPaint
+import android.text.style.ForegroundColorSpan
 import androidx.annotation.OptIn
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
@@ -436,7 +438,8 @@ class VideoProductionManager(private val context: Context) {
         localPath: String? = null
     ): File? {
         return runCatching {
-            val flowFile = File(context.filesDir, "scene_1_flow.mp4")
+            val primaryFlowFile = File(context.filesDir, "scene_1.mp4")
+            val legacyFlowFile = File(context.filesDir, "scene_1_flow.mp4")
             val pathFile = localPath?.takeIf { it.isNotBlank() }?.let { File(it) }
             val publicDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
             val moviesScene1 = File(File(publicDir, "KARYAFLOW_AI"), "karyaflow_scene_1.mp4")
@@ -444,16 +447,19 @@ class VideoProductionManager(private val context: Context) {
             val retriever = MediaMetadataRetriever()
             try {
                 when {
-                    flowFile.exists() && flowFile.length() > 0L -> {
-                        retriever.setDataSource(flowFile.absolutePath)
+                    primaryFlowFile.exists() && primaryFlowFile.length() > 10_000L -> {
+                        retriever.setDataSource(primaryFlowFile.absolutePath)
                     }
-                    pathFile != null && pathFile.exists() && pathFile.length() > 0L -> {
+                    legacyFlowFile.exists() && legacyFlowFile.length() > 10_000L -> {
+                        retriever.setDataSource(legacyFlowFile.absolutePath)
+                    }
+                    pathFile != null && pathFile.exists() && pathFile.length() > 10_000L -> {
                         retriever.setDataSource(pathFile.absolutePath)
                     }
                     clipUri != null -> {
                         retriever.setDataSource(context, clipUri)
                     }
-                    moviesScene1.exists() && moviesScene1.length() > 0L -> {
+                    moviesScene1.exists() && moviesScene1.length() > 10_000L -> {
                         retriever.setDataSource(moviesScene1.absolutePath)
                     }
                     else -> return null
@@ -739,15 +745,27 @@ class VideoProductionManager(private val context: Context) {
         @OptIn(UnstableApi::class)
         suspend fun runTransformerExport(
             preserveMetaAudio: Boolean,
-            allowSubtitleOverlay: Boolean
+            allowSubtitleOverlay: Boolean,
+            useExactResolution: Boolean = true
         ): Result<File> {
             if (tempOutFile.exists()) tempOutFile.delete()
             return withContext(Dispatchers.Main) {
                 suspendCancellableCoroutine { cont ->
-                    val targetPresentation = Presentation.createForAspectRatio(
-                        targetAspectRatioFloat,
-                        Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
-                    )
+                    val isLandscape = (aspectRatioCode == "16:9")
+                    val frameWidth = if (isLandscape) 1920 else 1080
+                    val frameHeight = if (isLandscape) 1080 else 1920
+                    val targetPresentation = if (useExactResolution) {
+                        Presentation.createForWidthAndHeight(
+                            frameWidth,
+                            frameHeight,
+                            Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
+                        )
+                    } else {
+                        Presentation.createForAspectRatio(
+                            targetAspectRatioFloat,
+                            Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
+                        )
+                    }
 
                     val videoItems = orderedClips.map { clip ->
                         val sceneMeta = scenes.firstOrNull { it.sceneIndex == clip.sceneIndex }
@@ -759,24 +777,16 @@ class VideoProductionManager(private val context: Context) {
 
                         val videoEffectsList = buildList<Effect> {
                             add(targetPresentation)
-                            if (allowSubtitleOverlay) {
-                                val subText = if (isDramaSeries) {
-                                    sceneMeta?.dialogAktor?.ifBlank { sceneMeta.narasiVo } ?: ""
-                                } else {
-                                    sceneMeta?.voiceOverLine ?: ""
-                                }
-                                if (subText.isNotBlank()) {
-                                    val subBmp = createSubtitleBitmap(
-                                        text = subText,
-                                        isLandscape = (aspectRatioCode == "16:9")
-                                    )
-                                    overlayBitmaps.add(subBmp)
-                                    val overlaySettings = OverlaySettings.Builder()
-                                        .setBackgroundFrameAnchor(0f, -0.78f)
-                                        .setOverlayFrameAnchor(0f, 0f)
-                                        .build()
-                                    val bitmapOverlay = BitmapOverlay.createStaticBitmapOverlay(subBmp, overlaySettings)
-                                    add(OverlayEffect(ImmutableList.of<TextureOverlay>(bitmapOverlay)))
+                            if (allowSubtitleOverlay && useExactResolution) {
+                                val sceneOverlay = createSceneSubtitleOverlay(
+                                    clip = clip,
+                                    sceneMeta = sceneMeta,
+                                    isDramaSeries = isDramaSeries,
+                                    isLandscape = isLandscape,
+                                    overlayBitmaps = overlayBitmaps
+                                )
+                                if (sceneOverlay != null) {
+                                    add(OverlayEffect(ImmutableList.of<TextureOverlay>(sceneOverlay)))
                                 }
                             }
                         }
@@ -855,18 +865,28 @@ class VideoProductionManager(private val context: Context) {
         return try {
             var exportResult = runTransformerExport(
                 preserveMetaAudio = true,
-                allowSubtitleOverlay = burnSubtitleOverlay
+                allowSubtitleOverlay = burnSubtitleOverlay,
+                useExactResolution = true
             )
             if (exportResult.isFailure && burnSubtitleOverlay) {
                 exportResult = runTransformerExport(
                     preserveMetaAudio = true,
-                    allowSubtitleOverlay = false
+                    allowSubtitleOverlay = false,
+                    useExactResolution = true
+                )
+            }
+            if (exportResult.isFailure) {
+                exportResult = runTransformerExport(
+                    preserveMetaAudio = true,
+                    allowSubtitleOverlay = false,
+                    useExactResolution = false
                 )
             }
             if (exportResult.isFailure) {
                 exportResult = runTransformerExport(
                     preserveMetaAudio = false,
-                    allowSubtitleOverlay = false
+                    allowSubtitleOverlay = false,
+                    useExactResolution = false
                 )
             }
 
@@ -1052,38 +1072,217 @@ class VideoProductionManager(private val context: Context) {
         }.array()
     }
 
-    private fun createSubtitleBitmap(text: String, isLandscape: Boolean): Bitmap {
-        val width = if (isLandscape) 1040 else 860
-        val padH = 28
-        val padV = 16
-        val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = android.graphics.Color.WHITE
-            textSize = if (isLandscape) 34f else 38f
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            setShadowLayer(4f, 0f, 2f, android.graphics.Color.BLACK)
+    @OptIn(UnstableApi::class)
+    private fun createSceneSubtitleOverlay(
+        clip: DownloadedClip,
+        sceneMeta: ScenePrompt?,
+        isDramaSeries: Boolean,
+        isLandscape: Boolean,
+        overlayBitmaps: MutableList<Bitmap>
+    ): BitmapOverlay? {
+        if (sceneMeta == null) return null
+
+        val narasi = sceneMeta.narasiVo.trim()
+        val dialog = sceneMeta.dialogAktor.trim().ifBlank { sceneMeta.voiceOverLine.trim() }
+
+        if (!isDramaSeries) {
+            val line = sceneMeta.voiceOverLine.trim().ifBlank { dialog.ifBlank { narasi } }
+            val bmp = createDramaBoxSubtitleBitmap(
+                rawText = line,
+                defaultSpeaker = null,
+                isLandscape = isLandscape
+            ) ?: return null
+            overlayBitmaps.add(bmp)
+            return BitmapOverlay.createStaticBitmapOverlay(bmp, OverlaySettings.Builder().build())
         }
-        val layout = StaticLayout.Builder.obtain(
-            text.trim().take(160),
+
+        if (clip.sceneIndex == 1 && narasi.isNotBlank() && dialog.isNotBlank()) {
+            val bmpFirstHalf = createDramaBoxSubtitleBitmap(
+                rawText = narasi,
+                defaultSpeaker = "Narator",
+                isLandscape = isLandscape
+            )
+            val bmpSecondHalf = createDramaBoxSubtitleBitmap(
+                rawText = dialog,
+                defaultSpeaker = sceneMeta.castInScene.firstOrNull()?.takeIf { it.isNotBlank() },
+                isLandscape = isLandscape
+            )
+            if (bmpFirstHalf != null && bmpSecondHalf != null) {
+                overlayBitmaps.add(bmpFirstHalf)
+                overlayBitmaps.add(bmpSecondHalf)
+                val overlaySettings = OverlaySettings.Builder().build()
+                return object : BitmapOverlay() {
+                    override fun getBitmap(presentationTimeUs: Long): Bitmap {
+                        return if (presentationTimeUs < 5_000_000L) bmpFirstHalf else bmpSecondHalf
+                    }
+
+                    override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings {
+                        return overlaySettings
+                    }
+                }
+            }
+            val singleFallback = bmpFirstHalf ?: bmpSecondHalf ?: return null
+            overlayBitmaps.add(singleFallback)
+            return BitmapOverlay.createStaticBitmapOverlay(singleFallback, OverlaySettings.Builder().build())
+        }
+
+        val combinedText = dialog.ifBlank { narasi }
+        if (combinedText.isBlank()) return null
+
+        val speakerFallback = if (dialog.isBlank() && narasi.isNotBlank()) {
+            "Narator"
+        } else {
+            sceneMeta.castInScene.firstOrNull()?.takeIf { it.isNotBlank() }
+        }
+        val bmp = createDramaBoxSubtitleBitmap(
+            rawText = combinedText,
+            defaultSpeaker = speakerFallback,
+            isLandscape = isLandscape
+        ) ?: return null
+        overlayBitmaps.add(bmp)
+        return BitmapOverlay.createStaticBitmapOverlay(bmp, OverlaySettings.Builder().build())
+    }
+
+    private fun parseDramaBoxSubtitleSegments(
+        rawText: String,
+        defaultSpeaker: String?
+    ): List<Pair<String?, String>> {
+        val cleaned = rawText
+            .replace("\r", " ")
+            .replace("\n", " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        if (cleaned.isBlank()) return emptyList()
+
+        val speakerTurnRegex = Regex("""(?:^|\s)([A-Za-zÀ-ÖØ-öø-ÿ][A-Za-zÀ-ÖØ-öø-ÿ0-9_.'\s]{1,24}):\s*""")
+        val matches = speakerTurnRegex.findAll(cleaned).toList()
+        if (matches.isNotEmpty()) {
+            val segments = mutableListOf<Pair<String?, String>>()
+            matches.forEachIndexed { idx, match ->
+                val speaker = match.groupValues[1].trim()
+                val bodyStart = match.range.last + 1
+                val bodyEnd = if (idx + 1 < matches.size) matches[idx + 1].range.first else cleaned.length
+                val rawBody = cleaned.substring(bodyStart, bodyEnd)
+                    .trim()
+                    .removeSurrounding("\"")
+                    .removeSurrounding("'")
+                    .trim()
+                if (speaker.isNotBlank() && rawBody.isNotBlank()) {
+                    segments.add(speaker to rawBody)
+                }
+            }
+            if (segments.isNotEmpty()) return segments
+        }
+
+        val cleanBody = cleaned
+            .removeSurrounding("\"")
+            .removeSurrounding("'")
+            .trim()
+        if (cleanBody.isBlank()) return emptyList()
+        val fallbackSpeaker = defaultSpeaker?.trim()?.takeIf { it.isNotBlank() }
+        return listOf(fallbackSpeaker to cleanBody)
+    }
+
+    private fun createDramaBoxSubtitleBitmap(
+        rawText: String,
+        defaultSpeaker: String?,
+        isLandscape: Boolean
+    ): Bitmap? {
+        val frameWidth = if (isLandscape) 1920 else 1080
+        val frameHeight = if (isLandscape) 1080 else 1920
+        val segments = parseDramaBoxSubtitleSegments(rawText, defaultSpeaker)
+        if (segments.isEmpty()) return null
+
+        val spannableText = SpannableStringBuilder()
+        val goldColor = android.graphics.Color.parseColor("#FFD54F")
+        segments.forEachIndexed { idx, (speaker, body) ->
+            if (spannableText.length >= 190) return@forEachIndexed
+            if (idx > 0) spannableText.append("\n")
+            if (!speaker.isNullOrBlank()) {
+                val prefix = "$speaker: "
+                val start = spannableText.length
+                spannableText.append(prefix)
+                spannableText.setSpan(
+                    ForegroundColorSpan(goldColor),
+                    start,
+                    spannableText.length,
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                )
+            }
+            val remaining = (190 - spannableText.length).coerceAtLeast(0)
+            if (remaining > 0 && body.isNotBlank()) {
+                val bodyStart = spannableText.length
+                spannableText.append(body.take(remaining))
+                spannableText.setSpan(
+                    ForegroundColorSpan(android.graphics.Color.WHITE),
+                    bodyStart,
+                    spannableText.length,
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                )
+            }
+        }
+        val displayPlainText = spannableText.toString()
+        if (displayPlainText.isBlank()) return null
+
+        val maxTextWidth = (frameWidth * 0.86f).toInt().coerceAtLeast(320)
+        val subtitleTextSize = if (isLandscape) 46f else 48f
+        val boldTypeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+
+        val strokePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.BLACK
+            textSize = subtitleTextSize
+            typeface = boldTypeface
+            style = Paint.Style.STROKE
+            strokeWidth = if (isLandscape) 11f else 12f
+            strokeJoin = Paint.Join.ROUND
+            strokeCap = Paint.Cap.ROUND
+            setShadowLayer(12f, 0f, 5f, android.graphics.Color.argb(235, 0, 0, 0))
+        }
+
+        val fillPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.WHITE
+            textSize = subtitleTextSize
+            typeface = boldTypeface
+            style = Paint.Style.FILL
+        }
+
+        val strokeLayout = StaticLayout.Builder.obtain(
+            displayPlainText,
             0,
-            text.trim().take(160).length,
-            textPaint,
-            (width - padH * 2).coerceAtLeast(200)
+            displayPlainText.length,
+            strokePaint,
+            maxTextWidth
         )
             .setAlignment(Layout.Alignment.ALIGN_CENTER)
-            .setLineSpacing(4f, 1.05f)
+            .setLineSpacing(6f, 1.08f)
             .setMaxLines(3)
             .build()
 
-        val height = (layout.height + padV * 2).coerceAtLeast(80)
-        val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val fillLayout = StaticLayout.Builder.obtain(
+            spannableText,
+            0,
+            spannableText.length,
+            fillPaint,
+            maxTextWidth
+        )
+            .setAlignment(Layout.Alignment.ALIGN_CENTER)
+            .setLineSpacing(6f, 1.08f)
+            .setMaxLines(3)
+            .build()
+
+        val bmp = Bitmap.createBitmap(frameWidth, frameHeight, Bitmap.Config.ARGB_8888)
+        bmp.eraseColor(android.graphics.Color.TRANSPARENT)
         val canvas = Canvas(bmp)
-        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = android.graphics.Color.argb(175, 11, 15, 25)
-        }
-        canvas.drawRoundRect(RectF(0f, 0f, width.toFloat(), height.toFloat()), 22f, 22f, bgPaint)
+
+        val leftX = (frameWidth - maxTextWidth) / 2f
+        val centerY = frameHeight * 0.75f
+        val topY = (centerY - fillLayout.height / 2f)
+            .coerceIn(48f, (frameHeight - fillLayout.height - 64f).coerceAtLeast(48f))
+
         canvas.save()
-        canvas.translate(padH.toFloat(), padV.toFloat())
-        layout.draw(canvas)
+        canvas.translate(leftX, topY)
+        strokeLayout.draw(canvas)
+        fillLayout.draw(canvas)
         canvas.restore()
         return bmp
     }

@@ -35,6 +35,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Alarm
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
@@ -89,6 +90,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -1435,7 +1437,7 @@ fun ProductionWorkspaceSection(
                         else -> CoolGray
                     }
                     val statusLabel = when {
-                        clip != null -> "Siap"
+                        clip != null -> "Selesai"
                         isCurrentActive -> "Proses"
                         else -> "Antrean"
                     }
@@ -1510,8 +1512,16 @@ fun ProductionWorkspaceSection(
                                         }
                                     }
                                     Text(
-                                        text = clip?.fileName?.let {
-                                            "$timeWindow · Movies/KARYAFLOW_AI/$it" + if (clip.driveBackedUp) " · Drive" else ""
+                                        text = clip?.let { savedClip ->
+                                            val locationPrefix = if (
+                                                savedClip.localPath.contains("/files/") ||
+                                                savedClip.fileName.startsWith("scene_", ignoreCase = true)
+                                            ) {
+                                                savedClip.fileName
+                                            } else {
+                                                "Movies/KARYAFLOW_AI/${savedClip.fileName}"
+                                            }
+                                            "$timeWindow · $locationPrefix" + if (savedClip.driveBackedUp) " · Drive" else ""
                                         } ?: "$timeWindow · karyaflow_scene_$idx.mp4 (${dur}s)",
                                         fontSize = 10.sp,
                                         color = CoolGray,
@@ -1523,15 +1533,28 @@ fun ProductionWorkspaceSection(
                                     shape = RoundedCornerShape(8.dp),
                                     color = statusColor.copy(alpha = 0.16f)
                                 ) {
-                                    Text(
-                                        text = statusLabel,
+                                    Row(
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = statusColor,
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        if (clip != null) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.CheckCircle,
+                                                contentDescription = null,
+                                                tint = StudioEmerald,
+                                                modifier = Modifier.size(12.dp)
+                                            )
+                                        }
+                                        Text(
+                                            text = statusLabel,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = statusColor,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
                                 }
                             }
 
@@ -2011,35 +2034,14 @@ fun ProductionWorkspaceSection(
         }
     }
 
-    SubtitleOverlaySwitchCard(
-        enabled = state.burnSubtitleOverlay,
-        onToggle = onToggleBurnSubtitleOverlay
+    DramaBoxMergeWithSubtitleRow(
+        totalSeconds = totalSeconds,
+        isMergingVideo = state.isMergingVideo,
+        mergeEnabled = !state.isMergingVideo && !state.isLoading && readySceneClips.size >= scCount,
+        subtitleEnabled = state.burnSubtitleOverlay,
+        onToggleSubtitle = onToggleBurnSubtitleOverlay,
+        onMergeClick = onMergeFinal30sVideo
     )
-
-    Button(
-        onClick = onMergeFinal30sVideo,
-        enabled = !state.isMergingVideo && !state.isLoading && readySceneClips.size >= scCount,
-        modifier = Modifier
-            .fillMaxWidth()
-            .defaultMinSize(minHeight = 48.dp),
-        shape = RoundedCornerShape(12.dp),
-        colors = ButtonDefaults.buttonColors(
-            containerColor = ElectricIndigo,
-            contentColor = CrispWhite,
-            disabledContainerColor = ElevatedIndigo.copy(alpha = 0.45f),
-            disabledContentColor = CoolGray
-        )
-    ) {
-        Text(
-            text = if (state.isMergingVideo) {
-                "Menggabungkan $scCount Klip + VO + Backsound (${totalSeconds}s)..."
-            } else {
-                "Gabungkan $scCount Klip + Gemini VO (${totalSeconds}s)"
-            },
-            fontWeight = FontWeight.Bold,
-            fontSize = 12.sp
-        )
-    }
 
     OutlinedButton(
         onClick = onProceedToVideoCheck,
@@ -2208,49 +2210,92 @@ private fun MetaAiAutoLoginCard(
 }
 
 @Composable
-private fun SubtitleOverlaySwitchCard(
-    enabled: Boolean,
-    onToggle: (Boolean) -> Unit
+private fun DramaBoxMergeWithSubtitleRow(
+    totalSeconds: Int,
+    isMergingVideo: Boolean,
+    mergeEnabled: Boolean,
+    subtitleEnabled: Boolean,
+    onToggleSubtitle: (Boolean) -> Unit,
+    onMergeClick: () -> Unit
 ) {
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = if (enabled) ElevatedIndigo else StudioInputBg,
-        border = BorderStroke(1.dp, if (enabled) ElectricIndigo else CardBorder)
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(
+        Button(
+            onClick = onMergeClick,
+            enabled = mergeEnabled,
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+                .weight(1f)
+                .defaultMinSize(minHeight = 52.dp),
+            shape = RoundedCornerShape(12.dp),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = ElectricIndigo,
+                contentColor = CrispWhite,
+                disabledContainerColor = ElevatedIndigo.copy(alpha = 0.45f),
+                disabledContentColor = CoolGray
+            )
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Tampilkan Subtitle Overlay di Video (Opsional)",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = CrispWhite
-                )
-                Text(
-                    text = if (enabled) {
-                        "Aktif · Subtitle bersih akan dirender ke video final"
-                    } else {
-                        "Mati (Default) · Frame 100% bersih tanpa teks tertutup"
-                    },
-                    fontSize = 11.sp,
-                    color = if (enabled) CyanGlow else CoolGray
+            Text(
+                text = if (isMergingVideo) {
+                    "Menggabungkan (${totalSeconds}s)..."
+                } else {
+                    "Gabungkan Video Final (${totalSeconds}s)"
+                },
+                fontWeight = FontWeight.Bold,
+                fontSize = 12.sp,
+                textAlign = TextAlign.Center,
+                maxLines = 2
+            )
+        }
+
+        Surface(
+            modifier = Modifier
+                .defaultMinSize(minHeight = 52.dp)
+                .clickable { onToggleSubtitle(!subtitleEnabled) },
+            shape = RoundedCornerShape(12.dp),
+            color = if (subtitleEnabled) ElevatedIndigo else StudioInputBg,
+            border = BorderStroke(
+                width = 1.dp,
+                color = if (subtitleEnabled) StudioAmber else CardBorder
+            )
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Column(horizontalAlignment = Alignment.Start) {
+                    Text(
+                        text = "Subtitle DramaBox",
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = CrispWhite,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    Text(
+                        text = if (subtitleEnabled) "ON" else "OFF",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = if (subtitleEnabled) StudioAmber else CoolGray,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+                Switch(
+                    checked = subtitleEnabled,
+                    onCheckedChange = onToggleSubtitle,
+                    colors = SwitchDefaults.colors(
+                        checkedTrackColor = ElectricIndigo,
+                        checkedThumbColor = StudioAmber,
+                        uncheckedTrackColor = SlateNavy,
+                        uncheckedThumbColor = CoolGray
+                    )
                 )
             }
-            Switch(
-                checked = enabled,
-                onCheckedChange = onToggle,
-                colors = SwitchDefaults.colors(
-                    checkedTrackColor = ElectricIndigo,
-                    checkedThumbColor = CrispWhite,
-                    uncheckedTrackColor = SlateNavy,
-                    uncheckedThumbColor = CoolGray
-                )
-            )
         }
     }
 }
@@ -2421,29 +2466,14 @@ private fun VideoCheckWorkspaceSection(
     }
 
     if (sceneClips.size >= scCount) {
-        SubtitleOverlaySwitchCard(
-            enabled = state.burnSubtitleOverlay,
-            onToggle = onToggleBurnSubtitleOverlay
+        DramaBoxMergeWithSubtitleRow(
+            totalSeconds = totalSeconds,
+            isMergingVideo = state.isMergingVideo,
+            mergeEnabled = !state.isMergingVideo && !state.isLoading,
+            subtitleEnabled = state.burnSubtitleOverlay,
+            onToggleSubtitle = onToggleBurnSubtitleOverlay,
+            onMergeClick = onMergeFinal30sVideo
         )
-    }
-
-    if (finalVideoClip == null && sceneClips.size >= scCount) {
-        OutlinedButton(
-            onClick = onMergeFinal30sVideo,
-            enabled = !state.isMergingVideo && !state.isLoading,
-            modifier = Modifier
-                .fillMaxWidth()
-                .defaultMinSize(minHeight = 46.dp),
-            shape = RoundedCornerShape(12.dp),
-            border = BorderStroke(1.dp, ElectricIndigo)
-        ) {
-            Text(
-                text = "Gabungkan $scCount Klip + VO + Backsound (${totalSeconds}s)",
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold,
-                color = CyanGlow
-            )
-        }
     }
 
     Row(
