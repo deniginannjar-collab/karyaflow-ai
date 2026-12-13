@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -27,6 +28,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.Icons
@@ -95,7 +97,10 @@ import com.karyaflow.ai.data.remote.GeminiService
 import com.karyaflow.ai.domain.model.AspectRatioOption
 import com.karyaflow.ai.domain.model.AudienceTarget
 import com.karyaflow.ai.domain.model.ContentGoal
+import com.karyaflow.ai.domain.model.DramaEpisodeOutline
 import com.karyaflow.ai.domain.model.DramaSeriesProfile
+import com.karyaflow.ai.domain.model.EpisodeProductionStatus
+import com.karyaflow.ai.domain.model.MasterStoryBlueprint
 import com.karyaflow.ai.domain.model.NichePreset
 import com.karyaflow.ai.domain.model.ScheduleSlot
 import com.karyaflow.ai.domain.model.ScheduleSlotStatus
@@ -2887,6 +2892,7 @@ fun TrendAnalysisFolderSection(
     onRefreshTrendingTopics: () -> Unit,
     onStartCycle: () -> Unit,
     onGenerateDramaEpisode: (Boolean) -> Unit,
+    onGenerateMasterBlueprint90: () -> Unit = {},
     onSelectIdea: (VideoIdea) -> Unit,
     onCopyPromptText: (String, String) -> Unit
 ) {
@@ -3120,6 +3126,66 @@ fun TrendAnalysisFolderSection(
             color = CoolGray
         )
 
+        if (isDrama) {
+            val bp = state.masterStoryBlueprint
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = ElevatedIndigo,
+                border = BorderStroke(1.dp, CyanGlow.copy(alpha = 0.55f))
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "KOLABORASI 01 RAKA & 02 NADIA • MASTER BLUEPRINT 90 MENIT",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = CyanGlow
+                    )
+                    if (bp != null) {
+                        val readyCount = bp.episodes.count { it.status != EpisodeProductionStatus.BELUM_DIBUAT }
+                        Text(
+                            text = "${bp.seriesTitle} (${bp.episodes.size} Episode · $readyCount/${bp.totalEpisodes} Naskah Siap)",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = CrispWhite
+                        )
+                        Text(
+                            text = bp.mainPremise,
+                            fontSize = 11.sp,
+                            color = CoolGray
+                        )
+                    } else {
+                        Text(
+                            text = "Gabungkan tren viral 02 Nadia + konsep 01 Raka untuk membangun 90 Episode berurutan (Babak 1–4) dan Character Bible permanen.",
+                            fontSize = 11.sp,
+                            color = CoolGray
+                        )
+                    }
+                    Button(
+                        onClick = onGenerateMasterBlueprint90,
+                        enabled = !state.isLoading,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 44.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = CyanGlow, contentColor = ObsidianBg)
+                    ) {
+                        Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (bp != null) "Buat Ulang Master Blueprint 90 Menit" else "Buat Master Blueprint 90 Menit (90 Ep)",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
+
         if (state.ideas.isEmpty()) {
             Surface(
                 shape = RoundedCornerShape(14.dp),
@@ -3149,7 +3215,7 @@ fun TrendAnalysisFolderSection(
                         Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = if (isDrama) "Riset & Buat Episode 1" else "Riset 5 Angle & Konsep",
+                            text = if (isDrama) "Riset & Buat Episode 1 Langsung" else "Riset 5 Angle & Konsep",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -3217,12 +3283,50 @@ fun TrendAnalysisFolderSection(
     }
 }
 
+fun buildMasterBlueprintExportText(
+    blueprint: MasterStoryBlueprint,
+    aspectRatio: String
+): String {
+    return buildString {
+        appendLine("=== MASTER STORY BLUEPRINT 90 MENIT: ${blueprint.seriesTitle.uppercase()} (${blueprint.totalEpisodes} EPISODE · $aspectRatio) ===")
+        if (blueprint.mainPremise.isNotBlank()) {
+            appendLine("Premis Utama: ${blueprint.mainPremise}")
+        }
+        if (blueprint.mainLocation.isNotBlank()) {
+            appendLine("Lokasi Utama: ${blueprint.mainLocation}")
+        }
+        if (blueprint.castMembers.isNotEmpty()) {
+            appendLine("Karakter Tetap: ${blueprint.castMembers.joinToString("; ")}")
+        }
+        if (blueprint.characterBible.isNotBlank()) {
+            appendLine()
+            appendLine("[CHARACTER BIBLE]")
+            appendLine(blueprint.characterBible)
+        }
+        appendLine()
+        appendLine("[RINGKASAN ALUR 90 EPISODE]")
+        var lastAct = ""
+        blueprint.episodes.forEach { ep ->
+            if (ep.actLabel != lastAct) {
+                lastAct = ep.actLabel
+                appendLine()
+                appendLine("--- ${ep.actLabel} ---")
+            }
+            appendLine("Episode ${ep.episodeNumber} [${ep.status.label}]: ${ep.coreSummary}")
+            if (ep.cliffhanger.isNotBlank()) {
+                appendLine("  Cliffhanger: ${ep.cliffhanger}")
+            }
+        }
+    }
+}
+
 fun buildFullScriptExportText(
     script: VideoScript,
     profile: DramaSeriesProfile,
     isDrama: Boolean,
     perSceneSec: Int,
-    aspectRatio: String
+    aspectRatio: String,
+    masterBlueprint: MasterStoryBlueprint? = null
 ): String {
     return buildString {
         if (isDrama && profile.seriesTitle.isNotBlank()) {
@@ -3243,6 +3347,19 @@ fun buildFullScriptExportText(
             appendLine("=== SKENARIO KARYAFLOW STUDIO (${script.scenes.size} ADEGAN · ${aspectRatio}) ===")
             if (script.masterVisualAnchor.isNotBlank()) {
                 appendLine("Master Visual Anchor: ${script.masterVisualAnchor}")
+            }
+            appendLine()
+        }
+
+        if (isDrama && masterBlueprint != null && masterBlueprint.episodes.isNotEmpty()) {
+            appendLine("[MASTER STORY BLUEPRINT 90 MENIT]")
+            appendLine("Judul Serial: ${masterBlueprint.seriesTitle}")
+            if (masterBlueprint.mainPremise.isNotBlank()) {
+                appendLine("Premis Utama: ${masterBlueprint.mainPremise}")
+            }
+            appendLine("[RINGKASAN ALUR 90 EPISODE]")
+            masterBlueprint.episodes.forEach { ep ->
+                appendLine("Ep ${ep.episodeNumber} (${ep.status.label}): ${ep.coreSummary} | Cliffhanger: ${ep.cliffhanger}")
             }
             appendLine()
         }
@@ -3283,6 +3400,9 @@ fun ScriptWriterFolderSection(
     onStartNewDramaStory: () -> Unit = {},
     onPrepareNextDramaEpisode: () -> Unit = {},
     onGenerateActiveDramaEpisode: () -> Unit = {},
+    onGenerateMasterBlueprint90: () -> Unit = {},
+    onGenerateBatchDramaEpisodes: (Int, Int) -> Unit = { _, _ -> },
+    onActivateBlueprintEpisode: (Int) -> Unit = {},
     onCopyPromptText: (String, String) -> Unit,
     onOpenConceptFolder: () -> Unit,
     onOpenReviewFolder: () -> Unit
@@ -3291,6 +3411,7 @@ fun ScriptWriterFolderSection(
     val aspectOption = AspectRatioOption.fromCode(state.selectedAspectRatio)
     val script = state.script
     val profile = state.dramaSeriesProfile
+    val blueprint = state.masterStoryBlueprint
     val currentEp = profile.episodeNumber.coerceAtLeast(1)
     val isContinuation = currentEp >= 2
     val scCount = script?.scenes?.size?.takeIf { it > 0 } ?: if (isDrama) 6 else state.selectedSceneCount
@@ -3427,6 +3548,442 @@ fun ScriptWriterFolderSection(
                             fontWeight = FontWeight.Bold,
                             maxLines = 2
                         )
+                    }
+                }
+            }
+        }
+
+        // MASTER STORY BLUEPRINT 90 MENIT + BATCH EPISODE PRODUCER (HANYA Drama Series)
+        if (isDrama) {
+            if (blueprint == null) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = StudioInputBg,
+                    border = BorderStroke(1.dp, CyanGlow.copy(alpha = 0.5f))
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "MASTER STORY BLUEPRINT 90 MENIT (90 EPISODE)",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = 0.6.sp,
+                            color = CyanGlow
+                        )
+                        Text(
+                            text = "01 Raka & 02 Nadia akan merancang struktur utuh 90 episode (Babak 1–4) lengkap dengan Character Bible terkunci agar Anda bisa memproduksi naskah 1, 3, atau 5 episode sekaligus tanpa putus alur.",
+                            fontSize = 11.sp,
+                            lineHeight = 16.sp,
+                            color = CoolGray
+                        )
+                        Button(
+                            onClick = onGenerateMasterBlueprint90,
+                            enabled = !state.isLoading,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 44.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = CyanGlow,
+                                contentColor = ObsidianBg
+                            )
+                        ) {
+                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Buat Master Blueprint 90 Menit (90 Ep)",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            } else {
+                val readyScriptCount = blueprint.episodes.count { it.status != EpisodeProductionStatus.BELUM_DIBUAT }
+                val completedCount = blueprint.episodes.count { it.status == EpisodeProductionStatus.SELESAI }
+                val nextPendingEp = blueprint.episodes.firstOrNull { it.status == EpisodeProductionStatus.BELUM_DIBUAT }?.episodeNumber
+                    ?: (blueprint.episodes.lastOrNull { it.status != EpisodeProductionStatus.BELUM_DIBUAT }?.episodeNumber?.plus(1)?.coerceAtMost(90) ?: 1)
+
+                var startEpState by remember(blueprint.seriesTitle, readyScriptCount) {
+                    mutableIntStateOf(nextPendingEp)
+                }
+                var batchSizeState by remember { mutableIntStateOf(3) }
+                var selectedActFilter by remember { mutableIntStateOf(0) } // 0=All, 1=B1, 2=B2, 3=B3, 4=B4
+
+                val safeStartEp = startEpState.coerceIn(1, 90)
+                val safeEndEp = (safeStartEp + batchSizeState - 1).coerceAtMost(90)
+                val actualBatchCount = (safeEndEp - safeStartEp + 1).coerceAtLeast(1)
+
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = SlateNavy,
+                    border = BorderStroke(1.dp, CyanGlow.copy(alpha = 0.6f))
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "MASTER BLUEPRINT 90 MENIT • 90 EPISODE",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    letterSpacing = 0.5.sp,
+                                    color = CyanGlow
+                                )
+                                Text(
+                                    text = blueprint.seriesTitle,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = CrispWhite
+                                )
+                            }
+                            Surface(
+                                modifier = Modifier.clickable {
+                                    val bpText = buildMasterBlueprintExportText(blueprint, aspectOption.code)
+                                    onCopyPromptText("Master Blueprint 90 Ep (.txt)", bpText)
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                color = ElevatedIndigo,
+                                border = BorderStroke(1.dp, CyanGlow.copy(alpha = 0.5f))
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, tint = CyanGlow, modifier = Modifier.size(12.dp))
+                                    Text("Salin 90 Ep", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = CrispWhite)
+                                }
+                            }
+                        }
+
+                        if (blueprint.mainPremise.isNotBlank()) {
+                            Text(
+                                text = blueprint.mainPremise,
+                                fontSize = 11.sp,
+                                lineHeight = 16.sp,
+                                color = CoolGray
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Surface(
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(8.dp),
+                                color = StudioInputBg
+                            ) {
+                                Text(
+                                    text = "Naskah Siap: $readyScriptCount / ${blueprint.totalEpisodes}",
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = CyanGlow
+                                )
+                            }
+                            Surface(
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(8.dp),
+                                color = StudioInputBg
+                            ) {
+                                Text(
+                                    text = "Video Selesai: $completedCount / ${blueprint.totalEpisodes}",
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = StudioEmerald
+                                )
+                            }
+                        }
+
+                        // Batch Production Controls
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = StudioInputBg,
+                            border = BorderStroke(1.dp, CardBorder)
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "PRODUKSI NASKAH BERTAHAP (03 DIMAS)",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = StudioAmber
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    listOf(1, 3, 5).forEach { countOption ->
+                                        val selected = batchSizeState == countOption
+                                        FilterChip(
+                                            selected = selected,
+                                            onClick = { batchSizeState = countOption },
+                                            modifier = Modifier.weight(1f),
+                                            label = {
+                                                Text(
+                                                    text = if (countOption == 1) "1 Ep" else "$countOption Ep Sekaligus",
+                                                    fontSize = 10.5.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            },
+                                            colors = FilterChipDefaults.filterChipColors(
+                                                selectedContainerColor = ElectricIndigo,
+                                                selectedLabelColor = CrispWhite,
+                                                containerColor = SlateNavy,
+                                                labelColor = CoolGray
+                                            ),
+                                            border = FilterChipDefaults.filterChipBorder(
+                                                enabled = true,
+                                                selected = selected,
+                                                borderColor = CardBorder,
+                                                selectedBorderColor = CyanGlow
+                                            )
+                                        )
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Mulai dari Episode:",
+                                        fontSize = 11.sp,
+                                        color = CoolGray
+                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        OutlinedButton(
+                                            onClick = { if (safeStartEp > 1) startEpState = safeStartEp - 1 },
+                                            enabled = safeStartEp > 1 && !state.isLoading,
+                                            modifier = Modifier.defaultMinSize(minWidth = 38.dp, minHeight = 36.dp),
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                            shape = RoundedCornerShape(8.dp),
+                                            border = BorderStroke(1.dp, CardBorder)
+                                        ) {
+                                            Text("-", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = CrispWhite)
+                                        }
+                                        Text(
+                                            text = "Ep $safeStartEp",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = CrispWhite
+                                        )
+                                        OutlinedButton(
+                                            onClick = { if (safeStartEp < 90) startEpState = safeStartEp + 1 },
+                                            enabled = safeStartEp < 90 && !state.isLoading,
+                                            modifier = Modifier.defaultMinSize(minWidth = 38.dp, minHeight = 36.dp),
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                            shape = RoundedCornerShape(8.dp),
+                                            border = BorderStroke(1.dp, CardBorder)
+                                        ) {
+                                            Text("+", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = CrispWhite)
+                                        }
+                                    }
+                                }
+
+                                Button(
+                                    onClick = { onGenerateBatchDramaEpisodes(safeStartEp, actualBatchCount) },
+                                    enabled = !state.isLoading,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .defaultMinSize(minHeight = 46.dp),
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = ElectricIndigo,
+                                        contentColor = CrispWhite
+                                    )
+                                ) {
+                                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = if (actualBatchCount > 1) {
+                                            "Susun Naskah Ep $safeStartEp–$safeEndEp ($actualBatchCount Episode)"
+                                        } else {
+                                            "Susun Naskah Episode $safeStartEp (6 Adegan)"
+                                        },
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+
+                        // Act Filter Chips + 90 Episode List
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            val actTabs = listOf(
+                                0 to "Semua (90)",
+                                1 to "Babak 1 (1–20)",
+                                2 to "Babak 2 (21–45)",
+                                3 to "Babak 3 (46–75)",
+                                4 to "Babak 4 (76–90)"
+                            )
+                            actTabs.forEach { (tabId, tabLabel) ->
+                                val selected = selectedActFilter == tabId
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = { selectedActFilter = tabId },
+                                    label = {
+                                        Text(
+                                            text = tabLabel,
+                                            fontSize = 10.5.sp,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                        )
+                                    },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = ElevatedIndigo,
+                                        selectedLabelColor = CyanGlow,
+                                        containerColor = StudioInputBg,
+                                        labelColor = CoolGray
+                                    ),
+                                    border = FilterChipDefaults.filterChipBorder(
+                                        enabled = true,
+                                        selected = selected,
+                                        borderColor = CardBorder,
+                                        selectedBorderColor = CyanGlow
+                                    )
+                                )
+                            }
+                        }
+
+                        val filteredEpisodes = remember(blueprint.episodes, selectedActFilter) {
+                            blueprint.episodes.filter { ep ->
+                                when (selectedActFilter) {
+                                    1 -> ep.episodeNumber in 1..20
+                                    2 -> ep.episodeNumber in 21..45
+                                    3 -> ep.episodeNumber in 46..75
+                                    4 -> ep.episodeNumber in 76..90
+                                    else -> true
+                                }
+                            }
+                        }
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 360.dp)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            filteredEpisodes.forEach { epItem ->
+                                val isCurrentActiveEp = epItem.episodeNumber == currentEp && script != null
+                                val hasStoredScript = epItem.generatedScript != null && epItem.generatedScript.scenes.isNotEmpty()
+                                val badgeColor = when (epItem.status) {
+                                    EpisodeProductionStatus.SELESAI -> StudioEmerald
+                                    EpisodeProductionStatus.NASKAH_SIAP -> CyanGlow
+                                    EpisodeProductionStatus.BELUM_DIBUAT -> CoolGray
+                                }
+                                Surface(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            if (hasStoredScript) {
+                                                onActivateBlueprintEpisode(epItem.episodeNumber)
+                                            } else {
+                                                startEpState = epItem.episodeNumber
+                                            }
+                                        },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (isCurrentActiveEp) ElevatedIndigo else StudioInputBg,
+                                    border = BorderStroke(
+                                        width = if (isCurrentActiveEp) 1.5.dp else 1.dp,
+                                        color = if (isCurrentActiveEp) CyanGlow else CardBorder
+                                    )
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = "EP ${epItem.episodeNumber} · ${epItem.actLabel.substringBefore(" (")}",
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = if (isCurrentActiveEp) CyanGlow else CrispWhite,
+                                                modifier = Modifier.weight(1f),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = badgeColor.copy(alpha = 0.16f),
+                                                border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.5f))
+                                            ) {
+                                                Text(
+                                                    text = epItem.status.label,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                    fontSize = 9.5.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = badgeColor
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = epItem.coreSummary,
+                                            fontSize = 11.sp,
+                                            lineHeight = 15.sp,
+                                            color = CrispWhite.copy(alpha = 0.9f),
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (epItem.cliffhanger.isNotBlank()) {
+                                            Text(
+                                                text = "Cliffhanger: ${epItem.cliffhanger}",
+                                                fontSize = 10.sp,
+                                                color = StudioAmber,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Text(
+                                            text = if (hasStoredScript) {
+                                                "Ketuk untuk muat naskah 6 adegan Episode ${epItem.episodeNumber}"
+                                            } else {
+                                                "Ketuk untuk set mulai batch dari Episode ${epItem.episodeNumber}"
+                                            },
+                                            fontSize = 9.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (hasStoredScript) StudioEmerald else CoolGray
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -3674,7 +4231,7 @@ fun ScriptWriterFolderSection(
                 )
                 Surface(
                     modifier = Modifier.clickable {
-                        val fullTxt = buildFullScriptExportText(script, profile, isDrama, perSceneSec, aspectOption.code)
+                        val fullTxt = buildFullScriptExportText(script, profile, isDrama, perSceneSec, aspectOption.code, blueprint)
                         onCopyPromptText("Skenario Lengkap (.txt)", fullTxt)
                     },
                     shape = RoundedCornerShape(8.dp),

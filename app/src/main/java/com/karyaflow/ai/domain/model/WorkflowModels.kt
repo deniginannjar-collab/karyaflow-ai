@@ -168,6 +168,46 @@ data class DramaSeriesProfile(
     val includeBackgroundExtras: Boolean = true
 )
 
+enum class EpisodeProductionStatus(val label: String) {
+    BELUM_DIBUAT("Belum Dibuat"),
+    NASKAH_SIAP("Naskah Siap"),
+    SELESAI("Selesai");
+
+    companion object {
+        fun fromName(name: String?): EpisodeProductionStatus =
+            entries.firstOrNull { it.name.equals(name, ignoreCase = true) || it.label.equals(name, ignoreCase = true) }
+                ?: BELUM_DIBUAT
+    }
+}
+
+fun resolveDramaActLabel(episodeNumber: Int): String = when (episodeNumber) {
+    in 1..20 -> "Babak 1 · Pengenalan & Konflik Awal (Ep 1–20)"
+    in 21..45 -> "Babak 2 · Eskalasi & Pengkhianatan (Ep 21–45)"
+    in 46..75 -> "Babak 3 · Plot Twist & Pembalasan (Ep 46–75)"
+    else -> "Babak 4 · Klimaks & Tamat (Ep 76–90)"
+}
+
+data class DramaEpisodeOutline(
+    val episodeNumber: Int,
+    val actLabel: String = resolveDramaActLabel(episodeNumber),
+    val coreSummary: String = "",
+    val cliffhanger: String = "",
+    val status: EpisodeProductionStatus = EpisodeProductionStatus.BELUM_DIBUAT,
+    val generatedScript: VideoScript? = null
+)
+
+data class MasterStoryBlueprint(
+    val seriesTitle: String = "",
+    val mainPremise: String = "",
+    val characterBible: String = "",
+    val mainLocation: String = "",
+    val castMembers: List<String> = emptyList(),
+    val genreName: String = StoryGenre.DRAMA_ID.name,
+    val totalEpisodes: Int = 90,
+    val episodes: List<DramaEpisodeOutline> = emptyList(),
+    val createdAtMillis: Long = 0L
+)
+
 data class TrendingTopic(
     val title: String,
     val approxTraffic: String,

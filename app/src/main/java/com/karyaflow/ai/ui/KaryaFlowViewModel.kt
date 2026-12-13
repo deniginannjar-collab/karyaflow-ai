@@ -15,7 +15,9 @@ import com.karyaflow.ai.domain.model.CaptionOption
 import com.karyaflow.ai.domain.model.ContentGoal
 import com.karyaflow.ai.domain.model.DownloadedClip
 import com.karyaflow.ai.domain.model.DramaSeriesProfile
+import com.karyaflow.ai.domain.model.EpisodeProductionStatus
 import com.karyaflow.ai.domain.model.GeminiVoiceOption
+import com.karyaflow.ai.domain.model.MasterStoryBlueprint
 import com.karyaflow.ai.domain.model.NichePreset
 import com.karyaflow.ai.domain.model.ScenePrompt
 import com.karyaflow.ai.domain.model.ScheduleSlot
@@ -48,6 +50,7 @@ data class KaryaFlowUiState(
     val selectedAspectRatio: String = AspectRatioOption.VERTICAL_9_16.code,
     val selectedGenre: StoryGenre = StoryGenre.DRAMA_ID,
     val dramaSeriesProfile: DramaSeriesProfile = DramaSeriesProfile(),
+    val masterStoryBlueprint: MasterStoryBlueprint? = null,
     val dramaStoryIdeaInput: String = "",
     val contentGoal: ContentGoal = ContentGoal.EDUCATION_VIRAL,
     val selectedMode: String = ContentGoal.EDUCATION_VIRAL.label,
@@ -128,6 +131,7 @@ class KaryaFlowViewModel(
             selectedAspectRatio = prefs.selectedAspectRatio,
             selectedGenre = prefs.selectedGenre,
             dramaSeriesProfile = prefs.dramaSeriesProfile,
+            masterStoryBlueprint = prefs.masterStoryBlueprint,
             contentGoal = prefs.contentGoal,
             selectedMode = if (prefs.contentGoal == ContentGoal.DRAMA_SERIES) "Drama Series" else prefs.contentGoal.label,
             audienceTarget = prefs.audienceTarget,
@@ -179,6 +183,7 @@ class KaryaFlowViewModel(
             selectedAspectRatio = local.selectedAspectRatio,
             selectedGenre = local.selectedGenre,
             dramaSeriesProfile = local.dramaSeriesProfile,
+            masterStoryBlueprint = local.masterStoryBlueprint,
             dramaStoryIdeaInput = local.dramaStoryIdeaInput,
             contentGoal = local.contentGoal,
             selectedMode = local.selectedMode,
@@ -248,6 +253,7 @@ class KaryaFlowViewModel(
             selectedAspectRatio = prefs.selectedAspectRatio,
             selectedGenre = prefs.selectedGenre,
             dramaSeriesProfile = prefs.dramaSeriesProfile,
+            masterStoryBlueprint = prefs.masterStoryBlueprint,
             contentGoal = prefs.contentGoal,
             selectedMode = if (prefs.contentGoal == ContentGoal.DRAMA_SERIES) "Drama Series" else prefs.contentGoal.label,
             audienceTarget = prefs.audienceTarget,
@@ -322,11 +328,25 @@ class KaryaFlowViewModel(
     }
 
     fun selectGenre(genre: StoryGenre) {
+        val previousGenre = prefs.selectedGenre
+        val genreChanged = previousGenre != genre
         prefs.selectedGenre = genre
+        val isDrama = prefs.contentGoal == ContentGoal.DRAMA_SERIES
+        if (genreChanged && isDrama) {
+            prefs.resetDramaStoryToEpisode1()
+        }
+        val refreshedProfile = prefs.dramaSeriesProfile
         localControlState.update {
             it.copy(
                 selectedGenre = genre,
-                statusBanner = "Genre Film/Drama dipilih: ${genre.label}."
+                dramaSeriesProfile = if (genreChanged && isDrama) refreshedProfile else it.dramaSeriesProfile,
+                masterStoryBlueprint = if (genreChanged && isDrama) null else it.masterStoryBlueprint,
+                lastFrameUri = if (genreChanged && isDrama) null else it.lastFrameUri,
+                statusBanner = if (genreChanged && isDrama) {
+                    "Genre diubah ke ${genre.label} — proyek cerita & tokoh lama direset agar siap membuat karakter baru."
+                } else {
+                    "Genre Film/Drama dipilih: ${genre.label}."
+                }
             )
         }
     }
@@ -437,13 +457,14 @@ class KaryaFlowViewModel(
                 sceneDurationSeconds = 10,
                 isGlobalVoEnabled = false,
                 dramaSeriesProfile = resetProfile,
+                masterStoryBlueprint = null,
                 dramaStoryIdeaInput = "",
                 lastFrameUri = null,
                 isLoading = false,
                 loadingMessage = "",
                 errorMessage = null,
                 manualStepOverride = WorkflowStep.NASKAH,
-                statusBanner = "Mode Episode 1 (Cerita Baru dari Nol) aktif! Masukkan ide cerita baru lalu tekan Generate."
+                statusBanner = "Mode Episode 1 (Cerita Baru dari Nol) aktif! Buat Master Blueprint 90 Menit atau masukkan ide cerita baru."
             )
         }
         viewModelScope.launch {
@@ -616,6 +637,7 @@ class KaryaFlowViewModel(
                         localControlState.update {
                             it.copy(
                                 dramaSeriesProfile = finalProfile,
+                                masterStoryBlueprint = prefs.masterStoryBlueprint,
                                 dramaStoryIdeaInput = "",
                                 isLoading = false,
                                 manualStepOverride = WorkflowStep.NASKAH,
@@ -651,6 +673,280 @@ class KaryaFlowViewModel(
                     localControlState.update { it.copy(isLoading = false) }
                 }
             }
+        }
+    }
+
+    fun generateMasterStoryBlueprint90() {
+        if (!localControlState.value.isDemoMode && !repository.hasGeminiApiKey) {
+            localControlState.update {
+                it.copy(
+                    isLoading = false,
+                    showApiKeyDialog = true,
+                    savedCustomApiKey = repository.getUserSavedGeminiApiKey(),
+                    errorMessage = "GEMINI_API_KEY belum tersedia. Masukkan Gemini API Key untuk merancang Master Blueprint 90 Menit."
+                )
+            }
+            return
+        }
+        val niche = prefs.getEffectiveNiche()
+        val customIdea = localControlState.value.dramaStoryIdeaInput.trim()
+        val trends = localControlState.value.trendingTopics
+
+        activeProductionJob?.cancel()
+        activeProductionJob = viewModelScope.launch {
+            val thisJob = currentCoroutineContext()[Job]
+            try {
+                withContext(Dispatchers.IO) {
+                    videoManager.resetProductionFiles(includeFinalOutputs = false)
+                }
+                refreshLocalVideos()
+                prefs.contentGoal = ContentGoal.DRAMA_SERIES
+                prefs.selectedMode = "Drama Series"
+                prefs.selectedSceneCount = 6
+                prefs.sceneDurationSeconds = 10
+                prefs.isGlobalVoEnabled = false
+
+                val includeExtras = prefs.dramaSeriesProfile.includeBackgroundExtras
+                localControlState.update {
+                    it.copy(
+                        contentGoal = ContentGoal.DRAMA_SERIES,
+                        selectedMode = "Drama Series",
+                        selectedSceneCount = 6,
+                        sceneDurationSeconds = 10,
+                        isGlobalVoEnabled = false,
+                        dramaSeriesProfile = DramaSeriesProfile(includeBackgroundExtras = includeExtras),
+                        masterStoryBlueprint = null,
+                        lastFrameUri = null,
+                        isLoading = true,
+                        loadingMessage = "01 Raka & 02 Nadia merancang Master Blueprint 90 Menit (Tokoh & Latar 100% Baru + 90 Episode Babak 1–4)...",
+                        errorMessage = null
+                    )
+                }
+
+                val result = repository.generateMasterStoryBlueprint90(
+                    niche = niche,
+                    customIdeaInput = customIdea,
+                    trendingTopics = trends
+                )
+                if (!isActive) return@launch
+                result.fold(
+                    onSuccess = { (blueprint, _) ->
+                        localControlState.update {
+                            it.copy(
+                                masterStoryBlueprint = blueprint,
+                                dramaSeriesProfile = prefs.dramaSeriesProfile,
+                                dramaStoryIdeaInput = "",
+                                isLoading = false,
+                                manualStepOverride = WorkflowStep.NASKAH,
+                                errorMessage = null,
+                                statusBanner = "Master Blueprint 90 Menit \"${blueprint.seriesTitle}\" (${blueprint.episodes.size} Episode) siap di Folder 03 (03 Dimas)!"
+                            )
+                        }
+                    },
+                    onFailure = { err ->
+                        val msg = formatUserErrorMessage(err.message, "Gagal merancang Master Blueprint 90 Menit.")
+                        val isKeyMissing = msg.contains("GEMINI_API_KEY", ignoreCase = true)
+                        localControlState.update {
+                            it.copy(
+                                isLoading = false,
+                                showApiKeyDialog = isKeyMissing,
+                                savedCustomApiKey = if (isKeyMissing) repository.getUserSavedGeminiApiKey() else it.savedCustomApiKey,
+                                errorMessage = msg
+                            )
+                        }
+                    }
+                )
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                val msg = formatUserErrorMessage(e.message, "Gagal merancang Master Blueprint 90 Menit.")
+                localControlState.update {
+                    it.copy(isLoading = false, errorMessage = msg)
+                }
+            } finally {
+                if (activeProductionJob == thisJob) {
+                    localControlState.update { it.copy(isLoading = false) }
+                }
+            }
+        }
+    }
+
+    fun generateBatchDramaEpisodes(startEpisode: Int, batchCount: Int) {
+        if (!localControlState.value.isDemoMode && !repository.hasGeminiApiKey) {
+            localControlState.update {
+                it.copy(
+                    isLoading = false,
+                    showApiKeyDialog = true,
+                    savedCustomApiKey = repository.getUserSavedGeminiApiKey(),
+                    errorMessage = "GEMINI_API_KEY belum tersedia. Masukkan Gemini API Key terlebih dahulu."
+                )
+            }
+            return
+        }
+        val safeStart = startEpisode.coerceIn(1, 90)
+        val safeCount = batchCount.coerceIn(1, 5)
+        val safeEnd = (safeStart + safeCount - 1).coerceAtMost(90)
+        val niche = prefs.getEffectiveNiche()
+        val customNote = localControlState.value.dramaStoryIdeaInput.trim()
+
+        activeProductionJob?.cancel()
+        activeProductionJob = viewModelScope.launch {
+            val thisJob = currentCoroutineContext()[Job]
+            try {
+                withContext(Dispatchers.IO) {
+                    videoManager.resetProductionFiles(includeFinalOutputs = false)
+                }
+                refreshLocalVideos()
+                prefs.contentGoal = ContentGoal.DRAMA_SERIES
+                prefs.selectedMode = "Drama Series"
+                prefs.selectedSceneCount = 6
+                prefs.sceneDurationSeconds = 10
+                prefs.isGlobalVoEnabled = false
+
+                localControlState.update {
+                    it.copy(
+                        contentGoal = ContentGoal.DRAMA_SERIES,
+                        selectedMode = "Drama Series",
+                        selectedSceneCount = 6,
+                        sceneDurationSeconds = 10,
+                        isGlobalVoEnabled = false,
+                        lastFrameUri = null,
+                        isLoading = true,
+                        errorMessage = null
+                    )
+                }
+
+                if (prefs.masterStoryBlueprint == null) {
+                    localControlState.update {
+                        it.copy(loadingMessage = "01 Raka & 02 Nadia menyiapkan Master Blueprint 90 Menit terlebih dahulu...")
+                    }
+                    val bpResult = repository.generateMasterStoryBlueprint90(
+                        niche = niche,
+                        customIdeaInput = customNote,
+                        trendingTopics = localControlState.value.trendingTopics
+                    )
+                    if (!isActive) return@launch
+                    bpResult.onSuccess { (bp, _) ->
+                        localControlState.update {
+                            it.copy(
+                                masterStoryBlueprint = bp,
+                                dramaSeriesProfile = prefs.dramaSeriesProfile
+                            )
+                        }
+                    }.onFailure { err ->
+                        val msg = formatUserErrorMessage(err.message, "Gagal membuat Master Blueprint 90 Menit.")
+                        localControlState.update { it.copy(isLoading = false, errorMessage = msg) }
+                        return@launch
+                    }
+                }
+
+                var completed = 0
+                var lastSuccessEp = safeStart
+                val totalToBuild = (safeEnd - safeStart + 1).coerceAtLeast(1)
+
+                for (ep in safeStart..safeEnd) {
+                    if (!isActive) return@launch
+                    val stepNum = ep - safeStart + 1
+                    localControlState.update {
+                        it.copy(
+                            isLoading = true,
+                            loadingMessage = "03 Dimas menyusun Naskah Episode $ep/90 ($stepNum/$totalToBuild · 6 Adegan × 10s)..."
+                        )
+                    }
+                    val res = repository.generateDramaEpisodeFromBlueprint(
+                        niche = niche,
+                        targetEpisode = ep,
+                        customDirectionNote = if (ep == safeStart) customNote else ""
+                    )
+                    if (!isActive) return@launch
+                    val failed = res.exceptionOrNull()
+                    if (failed != null) {
+                        val msg = formatUserErrorMessage(failed.message, "Gagal menyusun naskah Episode $ep.")
+                        val isKeyMissing = msg.contains("GEMINI_API_KEY", ignoreCase = true)
+                        localControlState.update {
+                            it.copy(
+                                isLoading = false,
+                                masterStoryBlueprint = prefs.masterStoryBlueprint,
+                                dramaSeriesProfile = prefs.dramaSeriesProfile,
+                                showApiKeyDialog = isKeyMissing,
+                                savedCustomApiKey = if (isKeyMissing) repository.getUserSavedGeminiApiKey() else it.savedCustomApiKey,
+                                errorMessage = if (completed > 0) {
+                                    "Berhasil menyusun $completed episode, terhenti di Episode $ep: $msg"
+                                } else {
+                                    msg
+                                }
+                            )
+                        }
+                        return@launch
+                    }
+
+                    val (updatedBp, updatedProfile, _) = res.getOrThrow()
+                    completed++
+                    lastSuccessEp = ep
+                    localControlState.update {
+                        it.copy(
+                            masterStoryBlueprint = updatedBp,
+                            dramaSeriesProfile = updatedProfile,
+                            dramaStoryIdeaInput = ""
+                        )
+                    }
+                    if (ep < safeEnd && !localControlState.value.isDemoMode) {
+                        delay(1_500L)
+                    }
+                }
+
+                localControlState.update {
+                    it.copy(
+                        isLoading = false,
+                        masterStoryBlueprint = prefs.masterStoryBlueprint,
+                        dramaSeriesProfile = prefs.dramaSeriesProfile,
+                        manualStepOverride = WorkflowStep.NASKAH,
+                        errorMessage = null,
+                        statusBanner = if (completed > 1) {
+                            "03 Dimas selesai menyusun $completed Episode bertahap (Ep $safeStart–$lastSuccessEp)! Pilih episode untuk dicek/diproduksi."
+                        } else {
+                            "${prefs.dramaSeriesProfile.seriesTitle} — Episode $lastSuccessEp (6 Adegan × 10 Detik) siap!"
+                        }
+                    )
+                }
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                val msg = formatUserErrorMessage(e.message, "Gagal menyusun batch episode drama.")
+                localControlState.update {
+                    it.copy(isLoading = false, errorMessage = msg)
+                }
+            } finally {
+                if (activeProductionJob == thisJob) {
+                    localControlState.update { it.copy(isLoading = false) }
+                }
+            }
+        }
+    }
+
+    fun activateBlueprintEpisode(episodeNumber: Int) {
+        viewModelScope.launch {
+            val res = repository.activateBlueprintEpisode(episodeNumber)
+            res.fold(
+                onSuccess = { (profile, _) ->
+                    withContext(Dispatchers.IO) {
+                        videoManager.resetProductionFiles(includeFinalOutputs = false)
+                    }
+                    refreshLocalVideos()
+                    localControlState.update {
+                        it.copy(
+                            dramaSeriesProfile = profile,
+                            masterStoryBlueprint = prefs.masterStoryBlueprint,
+                            manualStepOverride = WorkflowStep.NASKAH,
+                            errorMessage = null,
+                            statusBanner = "Episode ${profile.episodeNumber} dimuat ke editor aktif (6 Adegan × 10s siap Review/Produksi)."
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    localControlState.update {
+                        it.copy(errorMessage = err.message ?: "Gagal memuat Episode $episodeNumber.")
+                    }
+                }
+            )
         }
     }
 
@@ -709,6 +1005,7 @@ class KaryaFlowViewModel(
                 prefs.selectedSceneCount = 6
                 prefs.sceneDurationSeconds = 10
                 prefs.isGlobalVoEnabled = false
+                val includeExtras = prefs.dramaSeriesProfile.includeBackgroundExtras
                 localControlState.update {
                     it.copy(
                         contentGoal = ContentGoal.DRAMA_SERIES,
@@ -716,12 +1013,14 @@ class KaryaFlowViewModel(
                         selectedSceneCount = 6,
                         sceneDurationSeconds = 10,
                         isGlobalVoEnabled = false,
+                        dramaSeriesProfile = if (isNextEpisode) it.dramaSeriesProfile else DramaSeriesProfile(includeBackgroundExtras = includeExtras),
+                        masterStoryBlueprint = if (isNextEpisode) it.masterStoryBlueprint else null,
                         lastFrameUri = null,
                         isLoading = true,
                         loadingMessage = if (isNextEpisode) {
                             "Merancang Episode ${currentProfile.episodeNumber + 1} melanjutkan cliffhanger (6 Adegan × 10 Detik = 60s)..."
                         } else {
-                            "Membuat Judul Serial, Character Bible & Naskah Episode 1 (6 Adegan × 10 Detik = 60s)..."
+                            "Membuat Judul Serial, Tokoh Baru & Naskah Episode 1 (6 Adegan × 10 Detik = 60s)..."
                         },
                         errorMessage = null
                     )
@@ -754,6 +1053,7 @@ class KaryaFlowViewModel(
                         localControlState.update {
                             it.copy(
                                 dramaSeriesProfile = finalProfile,
+                                masterStoryBlueprint = prefs.masterStoryBlueprint,
                                 dramaStoryIdeaInput = "",
                                 isLoading = false,
                                 manualStepOverride = WorkflowStep.NASKAH,
@@ -1965,11 +2265,20 @@ class KaryaFlowViewModel(
                 mergeResult.fold(
                     onSuccess = { finalClip ->
                         repository.saveFinalMergedVideo(project.id, finalClip)
+                        val updatedBp = if (isDrama) {
+                            repository.markBlueprintEpisodeStatus(
+                                episodeNumber = prefs.dramaSeriesProfile.episodeNumber,
+                                status = EpisodeProductionStatus.SELESAI
+                            )
+                        } else {
+                            prefs.masterStoryBlueprint
+                        }
                         refreshLocalVideos()
                         localControlState.update {
                             it.copy(
                                 isMergingVideo = false,
                                 isLoading = false,
+                                masterStoryBlueprint = updatedBp,
                                 manualStepOverride = WorkflowStep.CEK_VIDEO,
                                 statusBanner = "Video final $totalDurationSec detik selesai digabung: Movies/KARYAFLOW_AI/${finalClip.fileName}" +
                                     if (finalClip.driveBackedUp) " + Backup Google Drive" else ""
@@ -2044,6 +2353,8 @@ class KaryaFlowViewModel(
             localControlState.update {
                 it.copy(
                     dramaSeriesProfile = prefs.dramaSeriesProfile,
+                    masterStoryBlueprint = prefs.masterStoryBlueprint,
+                    dramaStoryIdeaInput = "",
                     salesProductName = prefs.salesProductName,
                     salesMainBenefitPromo = prefs.salesMainBenefitPromo,
                     salesTargetProblem = prefs.salesTargetProblem,
@@ -2107,9 +2418,16 @@ class KaryaFlowViewModel(
                         if (prefs.scheduleAutoUploadEnabled) {
                             scheduleManager.scheduleAllDailySlots()
                         }
+                        if (localControlState.value.contentGoal == ContentGoal.DRAMA_SERIES) {
+                            repository.markBlueprintEpisodeStatus(
+                                episodeNumber = prefs.dramaSeriesProfile.episodeNumber,
+                                status = EpisodeProductionStatus.SELESAI
+                            )
+                        }
                         localControlState.update {
                             it.copy(
                                 isLoading = false,
+                                masterStoryBlueprint = prefs.masterStoryBlueprint,
                                 manualStepOverride = WorkflowStep.POSTING,
                                 captionAutoCopied = copied,
                                 scheduleSlots = prefs.getAllSlotStatuses(),
@@ -2318,6 +2636,7 @@ class KaryaFlowViewModel(
         val selectedAspectRatio: String = AspectRatioOption.VERTICAL_9_16.code,
         val selectedGenre: StoryGenre = StoryGenre.DRAMA_ID,
         val dramaSeriesProfile: DramaSeriesProfile = DramaSeriesProfile(),
+        val masterStoryBlueprint: MasterStoryBlueprint? = null,
         val dramaStoryIdeaInput: String = "",
         val contentGoal: ContentGoal = ContentGoal.EDUCATION_VIRAL,
         val selectedMode: String = ContentGoal.EDUCATION_VIRAL.label,

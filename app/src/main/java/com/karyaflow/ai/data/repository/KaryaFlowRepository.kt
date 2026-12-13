@@ -13,13 +13,17 @@ import com.karyaflow.ai.domain.model.AudienceTarget
 import com.karyaflow.ai.domain.model.CaptionOption
 import com.karyaflow.ai.domain.model.ContentGoal
 import com.karyaflow.ai.domain.model.DownloadedClip
+import com.karyaflow.ai.domain.model.DramaEpisodeOutline
 import com.karyaflow.ai.domain.model.DramaSeriesProfile
+import com.karyaflow.ai.domain.model.EpisodeProductionStatus
 import com.karyaflow.ai.domain.model.GeminiVoiceOption
+import com.karyaflow.ai.domain.model.MasterStoryBlueprint
 import com.karyaflow.ai.domain.model.ScenePrompt
 import com.karyaflow.ai.domain.model.StoryGenre
 import com.karyaflow.ai.domain.model.TrendingTopic
 import com.karyaflow.ai.domain.model.VideoIdea
 import com.karyaflow.ai.domain.model.VideoScript
+import com.karyaflow.ai.domain.model.resolveDramaActLabel
 import com.karyaflow.ai.util.TxtScriptParser
 import kotlinx.coroutines.flow.Flow
 import java.io.File
@@ -74,20 +78,44 @@ class KaryaFlowRepository(
         customIdeaInput: String = "",
         useProfileEpisodeAsTarget: Boolean = false
     ): Result<Pair<DramaSeriesProfile, ContentProjectEntity>> {
-        val currentProfile = preferencesStore.dramaSeriesProfile
         val aspectRatio = AspectRatioOption.fromCode(preferencesStore.selectedAspectRatio)
         val genre = preferencesStore.selectedGenre
         val audience = preferencesStore.audienceTarget
         val isDemo = preferencesStore.isDemoMode
+        val rawProfile = preferencesStore.dramaSeriesProfile
         val targetEpisode = if (useProfileEpisodeAsTarget) {
-            currentProfile.episodeNumber.coerceAtLeast(1)
+            rawProfile.episodeNumber.coerceAtLeast(1)
         } else if (isNextEpisode) {
-            currentProfile.episodeNumber.coerceAtLeast(1) + 1
+            rawProfile.episodeNumber.coerceAtLeast(1) + 1
         } else {
             1
         }
         val effectiveIsNextEpisode = targetEpisode >= 2
         val trimmedIdea = customIdeaInput.trim()
+
+        val activeBlueprintBeforeReset = preferencesStore.masterStoryBlueprint
+        val isFreshStandaloneEp1 = !effectiveIsNextEpisode && (
+            !useProfileEpisodeAsTarget ||
+                (activeBlueprintBeforeReset == null && (trimmedIdea.isNotBlank() || rawProfile.characterBible.isBlank()))
+            )
+
+        val prevExclusionHint = if (isFreshStandaloneEp1) {
+            preferencesStore.buildPreviousDramaExclusionHint().also {
+                preferencesStore.resetDramaStoryToEpisode1()
+            }
+        } else {
+            ""
+        }
+
+        val currentProfile = if (isFreshStandaloneEp1) {
+            DramaSeriesProfile(
+                episodeNumber = 1,
+                synopsis = trimmedIdea,
+                includeBackgroundExtras = rawProfile.includeBackgroundExtras
+            )
+        } else {
+            preferencesStore.dramaSeriesProfile
+        }
 
         val placeholderIdea = VideoIdea(
             id = "drama_ep_$targetEpisode",
@@ -114,6 +142,30 @@ class KaryaFlowRepository(
             )
         }
 
+        val activeBlueprint = if (isFreshStandaloneEp1) null else preferencesStore.masterStoryBlueprint
+        val matchingOutline = activeBlueprint?.episodes?.firstOrNull { it.episodeNumber == targetEpisode }
+        val prevOutline = if (effectiveIsNextEpisode) {
+            activeBlueprint?.episodes?.firstOrNull { it.episodeNumber == targetEpisode - 1 }
+        } else {
+            null
+        }
+        val prevCliffResolved = if (effectiveIsNextEpisode) {
+            prevOutline?.generatedScript?.cliffhangerSummary?.ifBlank { null }
+                ?: prevOutline?.cliffhanger?.ifBlank { null }
+                ?: currentProfile.lastCliffhangerSummary
+        } else {
+            ""
+        }
+        val blueprintCtx = matchingOutline?.let { out ->
+            buildString {
+                appendLine("Act: ${out.actLabel}")
+                appendLine("Episode ${out.episodeNumber} Core Story: ${out.coreSummary}")
+                if (out.cliffhanger.isNotBlank()) {
+                    append("Target Ending Cliffhanger: ${out.cliffhanger}")
+                }
+            }.trim()
+        }.orEmpty()
+
         val dramaResult = geminiService.generateDramaScript(
             niche = niche,
             audienceTarget = audience,
@@ -125,10 +177,13 @@ class KaryaFlowRepository(
             hasModelPhoto = !preferencesStore.modelPhotoUri.isNullOrBlank(),
             aspectRatio = aspectRatio,
             storyGenre = genre,
-            dramaSeriesProfile = profileForGeneration,
-            previousScriptSummary = "",
+            dramaSeriesProfile = profileForGeneration.copy(
+                lastCliffhangerSummary = prevCliffResolved.ifBlank { profileForGeneration.lastCliffhangerSummary }
+            ),
+            previousScriptSummary = prevExclusionHint,
             isNextEpisode = if (useProfileEpisodeAsTarget) false else isNextEpisode,
             targetEpisodeOverride = targetEpisode,
+            blueprintEpisodeContext = blueprintCtx,
             temperature = 1.15
         )
         val (generatedProfile, script) = dramaResult.getOrElse { return Result.failure(it) }
@@ -163,6 +218,25 @@ class KaryaFlowRepository(
         preferencesStore.selectedSceneCount = 6
         preferencesStore.dramaSeriesProfile = lockedProfile
 
+        if (activeBlueprint != null && targetEpisode in 1..activeBlueprint.totalEpisodes) {
+            val updatedEpList = activeBlueprint.episodes.map { ep ->
+                if (ep.episodeNumber == targetEpisode) {
+                    ep.copy(
+                        status = if (ep.status == EpisodeProductionStatus.SELESAI) {
+                            EpisodeProductionStatus.SELESAI
+                        } else {
+                            EpisodeProductionStatus.NASKAH_SIAP
+                        },
+                        generatedScript = script,
+                        cliffhanger = scene6Cliff.ifBlank { ep.cliffhanger }
+                    )
+                } else {
+                    ep
+                }
+            }
+            preferencesStore.masterStoryBlueprint = activeBlueprint.copy(episodes = updatedEpList)
+        }
+
         val episodeIdea = VideoIdea(
             id = "drama_ep_${lockedProfile.episodeNumber}",
             title = "${lockedProfile.seriesTitle} — Episode ${lockedProfile.episodeNumber}",
@@ -184,6 +258,297 @@ class KaryaFlowRepository(
         )
         val id = projectDao.insertProject(entity)
         return Result.success(lockedProfile to entity.copy(id = id))
+    }
+
+    suspend fun generateMasterStoryBlueprint90(
+        niche: String,
+        customIdeaInput: String = "",
+        trendingTopics: List<TrendingTopic> = emptyList()
+    ): Result<Pair<MasterStoryBlueprint, ContentProjectEntity>> {
+        val includeExtras = preferencesStore.dramaSeriesProfile.includeBackgroundExtras
+        val previousExclusionHint = preferencesStore.buildPreviousDramaExclusionHint()
+        // Kosongkan total state serial/karakter lama sebelum merancang Master Blueprint cerita baru
+        preferencesStore.resetDramaStoryToEpisode1()
+
+        val aspectRatio = AspectRatioOption.fromCode(preferencesStore.selectedAspectRatio)
+        val genre = preferencesStore.selectedGenre
+        val audience = preferencesStore.audienceTarget
+        val isDemo = preferencesStore.isDemoMode
+
+        val blueprintResult = geminiService.generateMasterStoryBlueprint90(
+            niche = niche,
+            storyGenre = genre,
+            audienceTarget = audience,
+            aspectRatio = aspectRatio,
+            customIdeaInput = customIdeaInput,
+            trendingTopics = trendingTopics,
+            existingProfile = DramaSeriesProfile(includeBackgroundExtras = includeExtras),
+            previousCastExclusionHint = previousExclusionHint,
+            useDemoMode = isDemo
+        )
+        val blueprint = blueprintResult.getOrElse { return Result.failure(it) }
+        val ep1 = blueprint.episodes.firstOrNull()
+
+        val initialProfile = DramaSeriesProfile(
+            seriesTitle = blueprint.seriesTitle,
+            episodeNumber = 1,
+            synopsis = ep1?.coreSummary?.ifBlank { blueprint.mainPremise } ?: blueprint.mainPremise,
+            characterBible = blueprint.characterBible,
+            lastCliffhangerSummary = "",
+            mainLocation = blueprint.mainLocation,
+            castMembers = blueprint.castMembers,
+            includeBackgroundExtras = includeExtras
+        )
+
+        preferencesStore.contentGoal = ContentGoal.DRAMA_SERIES
+        preferencesStore.selectedSceneCount = 6
+        preferencesStore.masterStoryBlueprint = blueprint
+        preferencesStore.dramaSeriesProfile = initialProfile
+        preferencesStore.recordDramaCastAndTitleForExclusion(
+            seriesTitle = blueprint.seriesTitle,
+            castMembers = blueprint.castMembers,
+            blueprint = blueprint
+        )
+
+        val ep1Idea = VideoIdea(
+            id = "drama_ep_1",
+            title = "${blueprint.seriesTitle} — Episode 1",
+            hookAngle = ep1?.coreSummary?.ifBlank { blueprint.mainPremise } ?: blueprint.mainPremise,
+            angleTag = "${genre.label} · Ep 1/90",
+            trendSource = "Master Blueprint 90 Menit (${aspectRatio.code})"
+        )
+        preferencesStore.recordRecentIdeas(listOf(ep1Idea))
+
+        val dateLabel = SimpleDateFormat("dd MMM yyyy, HH:mm", Locale("id", "ID")).format(Date())
+        val entity = ContentProjectEntity(
+            cycleDateLabel = dateLabel,
+            niche = niche,
+            currentStep = 3,
+            ideasJson = JsonMapper.ideasToJson(listOf(ep1Idea)),
+            selectedIdeaId = ep1Idea.id,
+            scriptJson = null,
+            scenesJson = "[]",
+            isScriptApproved = false
+        )
+        val id = projectDao.insertProject(entity)
+        return Result.success(blueprint to entity.copy(id = id))
+    }
+
+    suspend fun generateDramaEpisodeFromBlueprint(
+        niche: String,
+        targetEpisode: Int,
+        customDirectionNote: String = ""
+    ): Result<Triple<MasterStoryBlueprint, DramaSeriesProfile, ContentProjectEntity>> {
+        val currentBlueprint = preferencesStore.masterStoryBlueprint
+            ?: return Result.failure(
+                IllegalStateException("Master Blueprint 90 Menit belum dibuat. Buat Master Blueprint di Folder 01/02/03 terlebih dahulu.")
+            )
+        val safeEp = targetEpisode.coerceIn(1, 90)
+        val outline = currentBlueprint.episodes.firstOrNull { it.episodeNumber == safeEp }
+            ?: DramaEpisodeOutline(
+                episodeNumber = safeEp,
+                actLabel = resolveDramaActLabel(safeEp),
+                coreSummary = currentBlueprint.mainPremise
+            )
+        val prevOutline = if (safeEp >= 2) {
+            currentBlueprint.episodes.firstOrNull { it.episodeNumber == safeEp - 1 }
+        } else {
+            null
+        }
+        val prevCliffhanger = if (safeEp >= 2) {
+            prevOutline?.generatedScript?.cliffhangerSummary?.trim()?.ifBlank { null }
+                ?: prevOutline?.cliffhanger?.trim()?.ifBlank { null }
+                ?: preferencesStore.dramaSeriesProfile.lastCliffhangerSummary.trim()
+        } else {
+            ""
+        }
+
+        val aspectRatio = AspectRatioOption.fromCode(preferencesStore.selectedAspectRatio)
+        val genre = preferencesStore.selectedGenre
+        val audience = preferencesStore.audienceTarget
+        val isDemo = preferencesStore.isDemoMode
+        val includeExtras = preferencesStore.dramaSeriesProfile.includeBackgroundExtras
+
+        val profileForGen = DramaSeriesProfile(
+            seriesTitle = currentBlueprint.seriesTitle,
+            episodeNumber = safeEp,
+            synopsis = outline.coreSummary.ifBlank { currentBlueprint.mainPremise },
+            characterBible = currentBlueprint.characterBible,
+            lastCliffhangerSummary = prevCliffhanger,
+            mainLocation = currentBlueprint.mainLocation,
+            castMembers = currentBlueprint.castMembers,
+            includeBackgroundExtras = includeExtras
+        )
+
+        val episodeIdea = VideoIdea(
+            id = "drama_ep_$safeEp",
+            title = "${currentBlueprint.seriesTitle} — Episode $safeEp",
+            hookAngle = outline.coreSummary.ifBlank { currentBlueprint.mainPremise },
+            angleTag = "${genre.label} · Ep $safeEp/90",
+            trendSource = "Master Blueprint 90 Menit (${aspectRatio.code})"
+        )
+
+        val blueprintCtx = buildString {
+            appendLine("Act: ${outline.actLabel}")
+            appendLine("Episode $safeEp Core Story: ${outline.coreSummary}")
+            if (outline.cliffhanger.isNotBlank()) {
+                appendLine("Target Cliffhanger Ending: ${outline.cliffhanger}")
+            }
+            if (safeEp >= 2 && prevOutline != null) {
+                appendLine("Previous Episode ${safeEp - 1} Summary: ${prevOutline.coreSummary}")
+            }
+        }.trim()
+
+        val dramaResult = geminiService.generateDramaScript(
+            niche = niche,
+            audienceTarget = audience,
+            idea = episodeIdea,
+            revisionNote = customDirectionNote.trim().takeIf { it.isNotBlank() },
+            trendingTopics = emptyList(),
+            recentIdeaHistory = preferencesStore.recentIdeaHistory,
+            useDemoMode = isDemo,
+            hasModelPhoto = !preferencesStore.modelPhotoUri.isNullOrBlank(),
+            aspectRatio = aspectRatio,
+            storyGenre = genre,
+            dramaSeriesProfile = profileForGen,
+            previousScriptSummary = "",
+            isNextEpisode = false,
+            targetEpisodeOverride = safeEp,
+            blueprintEpisodeContext = blueprintCtx,
+            temperature = 1.15
+        )
+        val (generatedProfile, script) = dramaResult.getOrElse { return Result.failure(it) }
+        if (script.scenes.size < 6) {
+            return Result.failure(
+                IllegalStateException("Naskah Episode $safeEp belum lengkap (${script.scenes.size}/6 adegan). Silakan coba ulang.")
+            )
+        }
+
+        val scene6Cliff = script.cliffhangerSummary.trim().ifBlank {
+            script.scenes.lastOrNull()?.let {
+                it.dialogAktor.ifBlank { it.narasiVo.ifBlank { it.voiceOverLine } }.trim()
+            }.orEmpty()
+        }
+
+        val lockedProfile = profileForGen.copy(
+            seriesTitle = currentBlueprint.seriesTitle.ifBlank { generatedProfile.seriesTitle },
+            episodeNumber = safeEp,
+            synopsis = outline.coreSummary.ifBlank { generatedProfile.synopsis },
+            characterBible = currentBlueprint.characterBible.ifBlank { generatedProfile.characterBible },
+            mainLocation = currentBlueprint.mainLocation.ifBlank { generatedProfile.mainLocation },
+            castMembers = currentBlueprint.castMembers.ifEmpty { generatedProfile.castMembers },
+            lastCliffhangerSummary = scene6Cliff.ifBlank { outline.cliffhanger }
+        )
+
+        val updatedEpisodes = currentBlueprint.episodes.map { ep ->
+            if (ep.episodeNumber == safeEp) {
+                ep.copy(
+                    status = if (ep.status == EpisodeProductionStatus.SELESAI) {
+                        EpisodeProductionStatus.SELESAI
+                    } else {
+                        EpisodeProductionStatus.NASKAH_SIAP
+                    },
+                    generatedScript = script,
+                    cliffhanger = scene6Cliff.ifBlank { ep.cliffhanger }
+                )
+            } else {
+                ep
+            }
+        }
+        val updatedBlueprint = currentBlueprint.copy(episodes = updatedEpisodes)
+
+        preferencesStore.contentGoal = ContentGoal.DRAMA_SERIES
+        preferencesStore.selectedSceneCount = 6
+        preferencesStore.masterStoryBlueprint = updatedBlueprint
+        preferencesStore.dramaSeriesProfile = lockedProfile
+        preferencesStore.recordRecentIdeas(listOf(episodeIdea))
+
+        val dateLabel = SimpleDateFormat("dd MMM yyyy, HH:mm", Locale("id", "ID")).format(Date())
+        val entity = ContentProjectEntity(
+            cycleDateLabel = dateLabel,
+            niche = niche,
+            currentStep = 3,
+            ideasJson = JsonMapper.ideasToJson(listOf(episodeIdea)),
+            selectedIdeaId = episodeIdea.id,
+            scriptJson = JsonMapper.scriptToJson(script),
+            isScriptApproved = false
+        )
+        val id = projectDao.insertProject(entity)
+        return Result.success(Triple(updatedBlueprint, lockedProfile, entity.copy(id = id)))
+    }
+
+    suspend fun activateBlueprintEpisode(
+        episodeNumber: Int
+    ): Result<Pair<DramaSeriesProfile, ContentProjectEntity>> {
+        val blueprint = preferencesStore.masterStoryBlueprint
+            ?: return Result.failure(IllegalStateException("Master Blueprint belum tersedia."))
+        val safeEp = episodeNumber.coerceIn(1, 90)
+        val outline = blueprint.episodes.firstOrNull { it.episodeNumber == safeEp }
+            ?: return Result.failure(IllegalStateException("Episode $safeEp tidak ditemukan di Blueprint."))
+        val script = outline.generatedScript
+            ?: return Result.failure(IllegalStateException("Naskah Episode $safeEp belum dibuat. Susun terlebih dahulu."))
+
+        val prevCliff = if (safeEp >= 2) {
+            val prevOut = blueprint.episodes.firstOrNull { it.episodeNumber == safeEp - 1 }
+            prevOut?.generatedScript?.cliffhangerSummary?.ifBlank { null }
+                ?: prevOut?.cliffhanger
+                ?: ""
+        } else {
+            ""
+        }
+
+        val activeProfile = DramaSeriesProfile(
+            seriesTitle = blueprint.seriesTitle,
+            episodeNumber = safeEp,
+            synopsis = outline.coreSummary.ifBlank { blueprint.mainPremise },
+            characterBible = blueprint.characterBible,
+            lastCliffhangerSummary = script.cliffhangerSummary.ifBlank { prevCliff },
+            mainLocation = blueprint.mainLocation,
+            castMembers = blueprint.castMembers,
+            includeBackgroundExtras = preferencesStore.dramaSeriesProfile.includeBackgroundExtras
+        )
+
+        preferencesStore.contentGoal = ContentGoal.DRAMA_SERIES
+        preferencesStore.selectedSceneCount = 6
+        preferencesStore.dramaSeriesProfile = activeProfile
+
+        val aspectRatio = AspectRatioOption.fromCode(preferencesStore.selectedAspectRatio)
+        val genre = preferencesStore.selectedGenre
+        val epIdea = VideoIdea(
+            id = "drama_ep_$safeEp",
+            title = "${blueprint.seriesTitle} — Episode $safeEp",
+            hookAngle = outline.coreSummary.ifBlank { blueprint.mainPremise },
+            angleTag = "${genre.label} · Ep $safeEp/90",
+            trendSource = "Master Blueprint 90 Menit (${aspectRatio.code})"
+        )
+
+        val dateLabel = SimpleDateFormat("dd MMM yyyy, HH:mm", Locale("id", "ID")).format(Date())
+        val entity = ContentProjectEntity(
+            cycleDateLabel = dateLabel,
+            niche = preferencesStore.getEffectiveNiche(),
+            currentStep = 3,
+            ideasJson = JsonMapper.ideasToJson(listOf(epIdea)),
+            selectedIdeaId = epIdea.id,
+            scriptJson = JsonMapper.scriptToJson(script),
+            scenesJson = "[]",
+            isScriptApproved = false
+        )
+        val id = projectDao.insertProject(entity)
+        return Result.success(activeProfile to entity.copy(id = id))
+    }
+
+    fun markBlueprintEpisodeStatus(
+        episodeNumber: Int,
+        status: EpisodeProductionStatus
+    ): MasterStoryBlueprint? {
+        val blueprint = preferencesStore.masterStoryBlueprint ?: return null
+        val updated = blueprint.copy(
+            episodes = blueprint.episodes.map { ep ->
+                if (ep.episodeNumber == episodeNumber) ep.copy(status = status) else ep
+            }
+        )
+        preferencesStore.masterStoryBlueprint = updated
+        return updated
     }
 
     suspend fun clearDramaProjectDraftForNewEpisode(project: ContentProjectEntity?): ContentProjectEntity? {

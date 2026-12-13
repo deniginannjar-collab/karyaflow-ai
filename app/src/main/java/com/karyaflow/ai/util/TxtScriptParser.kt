@@ -35,6 +35,8 @@ object TxtScriptParser {
         val extractedBible = if (bibleStartIdx >= 0) {
             val afterBible = trimmed.substring(bibleStartIdx + "[CHARACTER BIBLE]".length)
             val nextSection = listOf(
+                afterBible.indexOf("[RINGKASAN ALUR", ignoreCase = true),
+                afterBible.indexOf("[MASTER STORY BLUEPRINT", ignoreCase = true),
                 afterBible.indexOf("[ADEGAN", ignoreCase = true),
                 afterBible.indexOf("[SCENE", ignoreCase = true),
                 afterBible.indexOf("ADEGAN 1", ignoreCase = true),
@@ -74,7 +76,11 @@ object TxtScriptParser {
 
             var sceneIdx = 1
             for (para in paragraphs) {
-                if (para.startsWith("===") || para.startsWith("[CHARACTER BIBLE]", ignoreCase = true)) {
+                if (para.startsWith("===") ||
+                    para.startsWith("[CHARACTER BIBLE]", ignoreCase = true) ||
+                    para.startsWith("[MASTER STORY BLUEPRINT", ignoreCase = true) ||
+                    para.startsWith("[RINGKASAN ALUR", ignoreCase = true)
+                ) {
                     continue
                 }
                 rawSceneBlocks.add(sceneIdx to para)

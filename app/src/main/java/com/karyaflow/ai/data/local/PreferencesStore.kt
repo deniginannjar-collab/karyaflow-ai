@@ -9,6 +9,7 @@ import com.karyaflow.ai.domain.model.AudienceTarget
 import com.karyaflow.ai.domain.model.ContentGoal
 import com.karyaflow.ai.domain.model.DramaSeriesProfile
 import com.karyaflow.ai.domain.model.GeminiVoiceOption
+import com.karyaflow.ai.domain.model.MasterStoryBlueprint
 import com.karyaflow.ai.domain.model.NichePreset
 import com.karyaflow.ai.domain.model.SCENE_COUNT_OPTIONS
 import com.karyaflow.ai.domain.model.SalesProductBrief
@@ -17,6 +18,7 @@ import com.karyaflow.ai.domain.model.ScheduleSlotStatus
 import com.karyaflow.ai.domain.model.StoryGenre
 import com.karyaflow.ai.domain.model.VideoIdea
 import org.json.JSONArray
+import java.io.File
 
 class PreferencesStore(context: Context) {
     private val appContext = context.applicationContext
@@ -91,6 +93,35 @@ class PreferencesStore(context: Context) {
                 .apply()
         }
 
+    private val blueprintFile: File
+        get() = File(appContext.filesDir, "master_story_blueprint.json")
+
+    var masterStoryBlueprint: MasterStoryBlueprint?
+        get() = runCatching {
+            if (!blueprintFile.exists()) return@runCatching null
+            val raw = blueprintFile.readText(Charsets.UTF_8)
+            JsonMapper.jsonToMasterBlueprint(raw)
+        }.getOrNull()
+        set(value) {
+            runCatching {
+                if (value == null) {
+                    if (blueprintFile.exists()) blueprintFile.delete()
+                } else {
+                    val json = JsonMapper.masterBlueprintToJson(value)
+                    if (json.isBlank()) {
+                        if (blueprintFile.exists()) blueprintFile.delete()
+                    } else {
+                        val tmp = File(appContext.filesDir, "master_story_blueprint.tmp")
+                        tmp.writeText(json, Charsets.UTF_8)
+                        if (!tmp.renameTo(blueprintFile)) {
+                            blueprintFile.writeText(json, Charsets.UTF_8)
+                            tmp.delete()
+                        }
+                    }
+                }
+            }
+        }
+
     var burnSubtitleOverlay: Boolean
         get() = prefs.getBoolean(KEY_BURN_SUBTITLE_OVERLAY, false)
         set(value) = prefs.edit().putBoolean(KEY_BURN_SUBTITLE_OVERLAY, value).apply()
@@ -160,6 +191,57 @@ class PreferencesStore(context: Context) {
         }
         val merged = (newEntries + recentIdeaHistory).distinct().take(15)
         recentIdeaHistory = merged
+    }
+
+    var recentUsedDramaNames: List<String>
+        get() {
+            val raw = prefs.getString(KEY_RECENT_DRAMA_NAMES, null) ?: return emptyList()
+            return runCatching {
+                val arr = JSONArray(raw)
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val item = arr.optString(i).trim()
+                        if (item.isNotBlank()) add(item)
+                    }
+                }.take(24)
+            }.getOrDefault(emptyList())
+        }
+        set(value) {
+            val arr = JSONArray()
+            value.filter { it.isNotBlank() }.distinct().take(24).forEach { arr.put(it) }
+            prefs.edit().putString(KEY_RECENT_DRAMA_NAMES, arr.toString()).apply()
+        }
+
+    fun recordDramaCastAndTitleForExclusion(
+        seriesTitle: String,
+        castMembers: List<String>,
+        blueprint: MasterStoryBlueprint? = null
+    ) {
+        val extracted = buildList {
+            seriesTitle.trim().takeIf { it.isNotBlank() }?.let { add(it) }
+            blueprint?.seriesTitle?.trim()?.takeIf { it.isNotBlank() }?.let { add(it) }
+            (castMembers + (blueprint?.castMembers ?: emptyList())).forEach { entry ->
+                val cleanName = entry.substringBefore("(").substringBefore(":").trim()
+                if (cleanName.isNotBlank()) add(cleanName)
+            }
+        }
+        if (extracted.isEmpty()) return
+        recentUsedDramaNames = (extracted + recentUsedDramaNames).distinct().take(24)
+    }
+
+    fun buildPreviousDramaExclusionHint(): String {
+        val current = dramaSeriesProfile
+        val bp = masterStoryBlueprint
+        val combined = buildList {
+            current.seriesTitle.trim().takeIf { it.isNotBlank() }?.let { add(it) }
+            bp?.seriesTitle?.trim()?.takeIf { it.isNotBlank() }?.let { add(it) }
+            (current.castMembers + (bp?.castMembers ?: emptyList())).forEach { entry ->
+                val cleanName = entry.substringBefore("(").substringBefore(":").trim()
+                if (cleanName.isNotBlank()) add(cleanName)
+            }
+            addAll(recentUsedDramaNames)
+        }.map { it.trim() }.filter { it.isNotBlank() }.distinct().take(24)
+        return combined.joinToString(", ")
     }
 
     var selectedNichePreset: String
@@ -324,6 +406,14 @@ class PreferencesStore(context: Context) {
     }
 
     fun clearActiveProjectDraft() {
+        val current = dramaSeriesProfile
+        val activeBp = masterStoryBlueprint
+        recordDramaCastAndTitleForExclusion(
+            seriesTitle = current.seriesTitle,
+            castMembers = current.castMembers,
+            blueprint = activeBp
+        )
+        masterStoryBlueprint = null
         prefs.edit()
             .remove(KEY_DRAMA_SERIES_TITLE)
             .putInt(KEY_DRAMA_EPISODE_NUMBER, 1)
@@ -352,6 +442,14 @@ class PreferencesStore(context: Context) {
     }
 
     fun resetDramaStoryToEpisode1() {
+        val current = dramaSeriesProfile
+        val activeBp = masterStoryBlueprint
+        recordDramaCastAndTitleForExclusion(
+            seriesTitle = current.seriesTitle,
+            castMembers = current.castMembers,
+            blueprint = activeBp
+        )
+        masterStoryBlueprint = null
         prefs.edit()
             .putInt(KEY_DRAMA_EPISODE_NUMBER, 1)
             .remove(KEY_DRAMA_SERIES_TITLE)
@@ -374,6 +472,7 @@ class PreferencesStore(context: Context) {
         private const val KEY_DRAMA_MAIN_LOCATION = "drama_main_location"
         private const val KEY_DRAMA_CAST_MEMBERS = "drama_cast_members"
         private const val KEY_DRAMA_INCLUDE_EXTRAS = "drama_include_extras"
+        private const val KEY_RECENT_DRAMA_NAMES = "recent_used_drama_names"
         private const val KEY_BURN_SUBTITLE_OVERLAY = "burn_subtitle_overlay"
         private const val KEY_AUDIENCE_TARGET = "audience_target"
         private const val KEY_SELECTED_SCENE_COUNT = "selected_scene_count"

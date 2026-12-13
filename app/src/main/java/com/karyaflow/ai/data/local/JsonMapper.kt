@@ -2,9 +2,14 @@ package com.karyaflow.ai.data.local
 
 import com.karyaflow.ai.domain.model.CaptionOption
 import com.karyaflow.ai.domain.model.DownloadedClip
+import com.karyaflow.ai.domain.model.DramaEpisodeOutline
+import com.karyaflow.ai.domain.model.EpisodeProductionStatus
+import com.karyaflow.ai.domain.model.MasterStoryBlueprint
 import com.karyaflow.ai.domain.model.ScenePrompt
+import com.karyaflow.ai.domain.model.StoryGenre
 import com.karyaflow.ai.domain.model.VideoIdea
 import com.karyaflow.ai.domain.model.VideoScript
+import com.karyaflow.ai.domain.model.resolveDramaActLabel
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -242,5 +247,97 @@ object JsonMapper {
                 }
             }
         }.getOrDefault(emptyList())
+    }
+
+    fun masterBlueprintToJson(blueprint: MasterStoryBlueprint?): String {
+        if (blueprint == null) return ""
+        val castArr = JSONArray().apply {
+            blueprint.castMembers.filter { it.isNotBlank() }.forEach { put(it.trim()) }
+        }
+        val episodesArr = JSONArray()
+        blueprint.episodes.forEach { ep ->
+            episodesArr.put(
+                JSONObject().apply {
+                    put("episodeNumber", ep.episodeNumber)
+                    put("actLabel", ep.actLabel.ifBlank { resolveDramaActLabel(ep.episodeNumber) })
+                    put("coreSummary", ep.coreSummary)
+                    put("cliffhanger", ep.cliffhanger)
+                    put("status", ep.status.name)
+                    val scriptStr = scriptToJson(ep.generatedScript)
+                    if (!scriptStr.isNullOrBlank()) {
+                        put("generatedScript", JSONObject(scriptStr))
+                    }
+                }
+            )
+        }
+        return JSONObject().apply {
+            put("seriesTitle", blueprint.seriesTitle)
+            put("mainPremise", blueprint.mainPremise)
+            put("characterBible", blueprint.characterBible)
+            put("mainLocation", blueprint.mainLocation)
+            put("castMembers", castArr)
+            put("genreName", blueprint.genreName)
+            put("totalEpisodes", blueprint.totalEpisodes)
+            put("createdAtMillis", blueprint.createdAtMillis)
+            put("episodes", episodesArr)
+        }.toString()
+    }
+
+    fun jsonToMasterBlueprint(json: String?): MasterStoryBlueprint? {
+        if (json.isNullOrBlank()) return null
+        return runCatching {
+            val obj = JSONObject(json)
+            val castArr = obj.optJSONArray("castMembers")
+            val castList = if (castArr != null) {
+                buildList {
+                    for (i in 0 until castArr.length()) {
+                        val c = castArr.optString(i).trim()
+                        if (c.isNotBlank()) add(c)
+                    }
+                }
+            } else {
+                emptyList()
+            }
+            val episodesArr = obj.optJSONArray("episodes")
+            val parsedEpisodes = if (episodesArr != null) {
+                buildList {
+                    for (i in 0 until episodesArr.length()) {
+                        val epObj = episodesArr.getJSONObject(i)
+                        val epNum = epObj.optInt("episodeNumber", i + 1).coerceAtLeast(1)
+                        val scriptObj = epObj.optJSONObject("generatedScript")
+                        val parsedScript = scriptObj?.let { jsonToScript(it.toString()) }
+                        val rawStatus = epObj.optString("status", EpisodeProductionStatus.BELUM_DIBUAT.name)
+                        val resolvedStatus = EpisodeProductionStatus.fromName(rawStatus)
+                        add(
+                            DramaEpisodeOutline(
+                                episodeNumber = epNum,
+                                actLabel = epObj.optString("actLabel", "").ifBlank { resolveDramaActLabel(epNum) },
+                                coreSummary = epObj.optString("coreSummary", ""),
+                                cliffhanger = epObj.optString("cliffhanger", ""),
+                                status = if (parsedScript != null && resolvedStatus == EpisodeProductionStatus.BELUM_DIBUAT) {
+                                    EpisodeProductionStatus.NASKAH_SIAP
+                                } else {
+                                    resolvedStatus
+                                },
+                                generatedScript = parsedScript
+                            )
+                        )
+                    }
+                }.sortedBy { it.episodeNumber }
+            } else {
+                emptyList()
+            }
+            MasterStoryBlueprint(
+                seriesTitle = obj.optString("seriesTitle", ""),
+                mainPremise = obj.optString("mainPremise", ""),
+                characterBible = obj.optString("characterBible", ""),
+                mainLocation = obj.optString("mainLocation", ""),
+                castMembers = castList,
+                genreName = obj.optString("genreName", StoryGenre.DRAMA_ID.name),
+                totalEpisodes = obj.optInt("totalEpisodes", 90).coerceAtLeast(1),
+                episodes = parsedEpisodes,
+                createdAtMillis = obj.optLong("createdAtMillis", 0L)
+            )
+        }.getOrNull()
     }
 }

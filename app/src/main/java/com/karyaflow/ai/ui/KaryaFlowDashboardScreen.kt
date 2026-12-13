@@ -137,6 +137,9 @@ fun KaryaFlowDashboardScreen(
     onStartNewDramaStory: () -> Unit = {},
     onPrepareNextDramaEpisode: () -> Unit = {},
     onGenerateActiveDramaEpisode: () -> Unit = {},
+    onGenerateMasterBlueprint90: () -> Unit = {},
+    onGenerateBatchDramaEpisodes: (Int, Int) -> Unit = { _, _ -> },
+    onActivateBlueprintEpisode: (Int) -> Unit = {},
     onSelectAudienceTarget: (AudienceTarget) -> Unit,
     onSelectSceneCount: (Int) -> Unit,
     onSelectVoiceOption: (GeminiVoiceOption) -> Unit,
@@ -460,6 +463,10 @@ fun KaryaFlowDashboardScreen(
                                 returnToLiveOfficeOnProcess(1)
                                 onGenerateDramaEpisode(isNext)
                             },
+                            onGenerateMasterBlueprint90 = {
+                                returnToLiveOfficeOnProcess(1)
+                                onGenerateMasterBlueprint90()
+                            },
                             onSelectAudienceTarget = onSelectAudienceTarget,
                             onSelectSceneCount = onSelectSceneCount,
                             onSelectVoiceOption = onSelectVoiceOption,
@@ -483,7 +490,7 @@ fun KaryaFlowDashboardScreen(
                     Button(
                         onClick = {
                             returnToLiveOfficeOnProcess(1)
-                            if (isDramaMode) onGenerateDramaEpisode(false) else onStartDailyCycle()
+                            if (isDramaMode) onGenerateMasterBlueprint90() else onStartDailyCycle()
                         },
                         enabled = !state.isLoading,
                         modifier = Modifier
@@ -503,7 +510,11 @@ fun KaryaFlowDashboardScreen(
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = if (isDramaMode) {
-                                "Generate Konsep & Episode ${state.dramaSeriesProfile.episodeNumber} (60s)"
+                                if (state.masterStoryBlueprint == null) {
+                                    "Buat Master Blueprint 90 Menit (90 Ep)"
+                                } else {
+                                    "Buat Ulang Master Blueprint 90 Menit (90 Ep)"
+                                }
                             } else {
                                 "Generate Ide & Konsep Cerita"
                             },
@@ -551,6 +562,10 @@ fun KaryaFlowDashboardScreen(
                                 returnToLiveOfficeOnProcess(2)
                                 onGenerateDramaEpisode(isNext)
                             },
+                            onGenerateMasterBlueprint90 = {
+                                returnToLiveOfficeOnProcess(2)
+                                onGenerateMasterBlueprint90()
+                            },
                             onSelectIdea = { idea ->
                                 returnToLiveOfficeOnProcess(3)
                                 onSelectIdea(idea)
@@ -579,6 +594,15 @@ fun KaryaFlowDashboardScreen(
                                 returnToLiveOfficeOnProcess(3)
                                 onGenerateActiveDramaEpisode()
                             },
+                            onGenerateMasterBlueprint90 = {
+                                returnToLiveOfficeOnProcess(1)
+                                onGenerateMasterBlueprint90()
+                            },
+                            onGenerateBatchDramaEpisodes = { startEp, count ->
+                                returnToLiveOfficeOnProcess(3)
+                                onGenerateBatchDramaEpisodes(startEp, count)
+                            },
+                            onActivateBlueprintEpisode = onActivateBlueprintEpisode,
                             onCopyPromptText = onCopyPromptText,
                             onOpenConceptFolder = {
                                 onSelectWorkflowStep(WorkflowStep.IDE)
@@ -1338,6 +1362,7 @@ private fun StudioSetupCard(
     onUpdateDramaCastAndLocation: (String, String, String, List<String>, String) -> Unit,
     onToggleIncludeBackgroundExtras: (Boolean) -> Unit,
     onGenerateDramaEpisode: (Boolean) -> Unit,
+    onGenerateMasterBlueprint90: () -> Unit = {},
     onSelectAudienceTarget: (AudienceTarget) -> Unit,
     onSelectSceneCount: (Int) -> Unit,
     onSelectVoiceOption: (GeminiVoiceOption) -> Unit,
@@ -1935,21 +1960,43 @@ private fun StudioSetupCard(
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     Button(
-                                        onClick = { onGenerateDramaEpisode(false) },
+                                        onClick = onGenerateMasterBlueprint90,
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .defaultMinSize(minHeight = 46.dp),
                                         enabled = !state.isLoading,
                                         shape = RoundedCornerShape(12.dp),
                                         colors = ButtonDefaults.buttonColors(
-                                            containerColor = ElectricIndigo,
-                                            contentColor = CrispWhite
+                                            containerColor = CyanGlow,
+                                            contentColor = ObsidianBg
                                         )
                                     ) {
                                         Text(
-                                            text = "Buat Otomatis Judul & Episode 1",
+                                            text = if (state.masterStoryBlueprint == null) {
+                                                "Buat Master Blueprint 90 Menit (90 Ep)"
+                                            } else {
+                                                "Buat Ulang Master Blueprint 90 Menit"
+                                            },
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.Bold,
+                                            maxLines = 1
+                                        )
+                                    }
+
+                                    OutlinedButton(
+                                        onClick = { onGenerateDramaEpisode(false) },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .defaultMinSize(minHeight = 44.dp),
+                                        enabled = !state.isLoading,
+                                        shape = RoundedCornerShape(12.dp),
+                                        border = BorderStroke(1.dp, ElectricIndigo)
+                                    ) {
+                                        Text(
+                                            text = "Buat Cepat Judul & Episode 1 Langsung",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = CrispWhite,
                                             maxLines = 1
                                         )
                                     }

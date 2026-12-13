@@ -9,14 +9,18 @@ import com.karyaflow.ai.domain.model.AspectRatioOption
 import com.karyaflow.ai.domain.model.AudienceTarget
 import com.karyaflow.ai.domain.model.CaptionOption
 import com.karyaflow.ai.domain.model.ContentGoal
+import com.karyaflow.ai.domain.model.DramaEpisodeOutline
 import com.karyaflow.ai.domain.model.DramaSeriesProfile
+import com.karyaflow.ai.domain.model.EpisodeProductionStatus
 import com.karyaflow.ai.domain.model.GeminiVoiceOption
+import com.karyaflow.ai.domain.model.MasterStoryBlueprint
 import com.karyaflow.ai.domain.model.SalesProductBrief
 import com.karyaflow.ai.domain.model.ScenePrompt
 import com.karyaflow.ai.domain.model.StoryGenre
 import com.karyaflow.ai.domain.model.TrendingTopic
 import com.karyaflow.ai.domain.model.VideoIdea
 import com.karyaflow.ai.domain.model.VideoScript
+import com.karyaflow.ai.domain.model.resolveDramaActLabel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -259,23 +263,24 @@ class GeminiService(
         storyGenre: StoryGenre,
         isEnglish: Boolean
     ): String {
+        val freshDirective = "Generate completely fresh, realistic, and varied character names, ages, outfits, and settings tailored strictly to this specific story premise. NEVER reuse generic placeholder names or character names from previous projects."
         return if (isEnglish) {
             when (storyGenre) {
                 StoryGenre.KDRAMA ->
-                    "Match 100% of all character names to genre [Drama Korea / K-Drama]: MUST use authentic Korean names for every character (e.g., Ji-hoon, Seo-yeon, Tae-oh, Hye-jin, Do-hyun, Eun-bi)."
+                    "Match 100% of all character names to genre [Drama Korea / K-Drama]: MUST invent authentic varied Korean names matching the story mood. $freshDirective"
                 StoryGenre.DRAMA_ID ->
-                    "Match 100% of all character names to genre [Drama Indonesia]: MUST use authentic natural Indonesian names for every character (e.g., Raka, Laras, Bagas, Nadira, Hendra, Sari)."
+                    "Match 100% of all character names to genre [Drama Indonesia]: MUST invent authentic natural Indonesian names matching the story mood. $freshDirective"
                 StoryGenre.ACTION ->
-                    "Match 100% of all character names to genre [Film Action / Laga]: use grounded action-thriller names fitting the cast."
+                    "Match 100% of all character names to genre [Film Action / Laga]: invent grounded action-thriller names fitting the premise. $freshDirective"
                 StoryGenre.HORROR ->
-                    "Match 100% of all character names to genre [Horor / Misteri]: use realistic local atmospheric names fitting suspense horror."
+                    "Match 100% of all character names to genre [Horor / Misteri]: invent realistic atmospheric names fitting suspense horror. $freshDirective"
                 StoryGenre.ANIMATION_3D ->
-                    "Match 100% of all character names to genre [Animasi 3D Sinematik]: use memorable expressive animated story names."
+                    "Match 100% of all character names to genre [Animasi 3D Sinematik]: invent memorable expressive animated story names. $freshDirective"
                 StoryGenre.COMEDY ->
-                    "Match 100% of all character names to genre [Komedi / Sketsa]: use relatable everyday names fitting comedy."
+                    "Match 100% of all character names to genre [Komedi / Sketsa]: invent relatable everyday names fitting comedy. $freshDirective"
             }
         } else {
-            "Sesuaikan 100% nama seluruh pemeran dengan genre [${storyGenre.label}]: jika Drama Korea wajib memakai nama Korea asli untuk seluruh tokoh; jika Drama Indonesia wajib memakai nama Indonesia."
+            "Sesuaikan 100% nama seluruh pemeran dengan genre [${storyGenre.label}]: jika Drama Korea wajib memakai nama Korea asli; jika Drama Indonesia wajib memakai nama Indonesia. $freshDirective"
         }
     }
 
@@ -762,6 +767,309 @@ class GeminiService(
         }
     }
 
+    suspend fun generateMasterStoryBlueprint90(
+        niche: String,
+        storyGenre: StoryGenre,
+        audienceTarget: AudienceTarget,
+        aspectRatio: AspectRatioOption,
+        customIdeaInput: String = "",
+        trendingTopics: List<TrendingTopic> = emptyList(),
+        existingProfile: DramaSeriesProfile = DramaSeriesProfile(),
+        previousCastExclusionHint: String = "",
+        useDemoMode: Boolean,
+        requestId: String = UUID.randomUUID().toString(),
+        timestamp: Long = System.currentTimeMillis()
+    ): Result<MasterStoryBlueprint> = withContext(Dispatchers.IO) {
+        if (useDemoMode) {
+            return@withContext Result.success(
+                demoMasterStoryBlueprint(
+                    niche = niche,
+                    storyGenre = storyGenre,
+                    audienceTarget = audienceTarget,
+                    customIdeaInput = customIdeaInput,
+                    existingProfile = DramaSeriesProfile(includeBackgroundExtras = existingProfile.includeBackgroundExtras),
+                    previousCastExclusionHint = previousCastExclusionHint
+                )
+            )
+        }
+        if (!hasApiKey) {
+            return@withContext Result.failure(
+                IllegalStateException("GEMINI_API_KEY belum tersedia. Silakan lengkapi API key atau aktifkan Mode Demo.")
+            )
+        }
+
+        val isEnglish = audienceTarget == AudienceTarget.GLOBAL_ENGLISH
+        val trendsHint = trendingTopics.take(6).joinToString("; ") { it.title }.ifBlank { niche }
+        val customSeed = customIdeaInput.trim()
+        val requestSeed = "$timestamp-${requestId.take(12)}"
+        val genreNamingDirective = genreCharacterNamingRule(storyGenre, isEnglish)
+        val exclusionList = previousCastExclusionHint.trim()
+        val exclusionDirective = if (exclusionList.isNotBlank()) {
+            "STRICTLY FORBIDDEN PREVIOUS PROJECT NAMES/TITLES (NEVER reuse any of these names, characters, or titles): [$exclusionList]"
+        } else {
+            ""
+        }
+
+        runCatching {
+            // Tahap 1 (01 Raka & 02 Nadia): Master Bible + Babak 1 (Ep 1-20) & Babak 2 (Ep 21-45)
+            val part1Prompt = if (isEnglish) {
+                """
+                    [REQUEST_ID: $requestId | SEED: $requestSeed]
+                    You are 01 Raka (Concept Architect) & 02 Nadia (Viral Trend Strategist) designing a BRAND-NEW 90-MINUTE VERTICAL DRAMA SERIES (90 Episodes x 1 Minute each).
+                    Genre: ${storyGenre.label} | Aspect Ratio: ${aspectRatio.label} | Trending Inspiration: "$trendsHint".
+                    ${if (customSeed.isNotBlank()) "USER CORE PREMISE / IDEA: \"$customSeed\"" else ""}
+                    $genreNamingDirective
+                    Generate completely fresh, realistic, and varied character names, ages, outfits, and settings tailored strictly to this specific story premise. NEVER reuse generic placeholder names or character names from previous projects.
+                    $exclusionDirective
+
+                    TASK (PART 1 OF 2):
+                    1. Create a 100% NEW locked series identity for THIS series only (Episodes 1..90):
+                       - "seriesTitle" (punchy addictive drama title in English tailored strictly to this premise)
+                       - "mainPremise" (2-3 gripping sentences summarizing the full 90-episode arc)
+                       - "mainLocation" (detailed English visual description of the recurring main set & lighting)
+                       - "castMembers": 3 to 5 brand-new fixed recurring characters with Name, age, exact hairstyle, and exact outfit & colors in English (locked for Episodes 1..90 of this series only)
+                       - "characterBible": combined locked English character + location sheet
+                    2. Create tightly connected sequential plot outlines for EPISODES 1 to 45 ONLY:
+                       - Act 1 (Ep 1-20): Introduction & Initial Conflict (Ep 1 MUST introduce characters & relationship clearly before first shock)
+                       - Act 2 (Ep 21-45): Escalation & Betrayal (every episode continues directly from the previous cliffhanger)
+                       Each episode item MUST have:
+                       - "ep": integer 1..45
+                       - "core": 1-2 concise plot sentences
+                       - "cliff": 1 concise cliffhanger sentence leading directly into ep+1
+
+                    Reply ONLY with valid JSON object:
+                    {
+                      "seriesTitle": "...",
+                      "mainPremise": "...",
+                      "mainLocation": "...",
+                      "castMembers": ["Fresh Name 1 (...)", "Fresh Name 2 (...)", "Fresh Name 3 (...)"],
+                      "characterBible": "...",
+                      "episodes": [
+                        {"ep": 1, "core": "...", "cliff": "..."}
+                      ]
+                    }
+                """.trimIndent()
+            } else {
+                """
+                    [REQUEST_ID: $requestId | SEED: $requestSeed]
+                    Kamu adalah kolaborasi 01 Raka (Konsep Cerita) & 02 Nadia (Riset Tren Viral) merancang MASTER STORY BLUEPRINT 90 MENIT BARU (90 Episode x 1 Menit) untuk Serial Drama Vertikal.
+                    Genre: ${storyGenre.label} | Orientasi: ${aspectRatio.label} | Inspirasi Tren: "$trendsHint".
+                    ${if (customSeed.isNotBlank()) "PREMIS / IDE UTAMA PENGGUNA: \"$customSeed\"" else ""}
+                    $genreNamingDirective
+                    Generate completely fresh, realistic, and varied character names, ages, outfits, and settings tailored strictly to this specific story premise. NEVER reuse generic placeholder names or character names from previous projects.
+                    $exclusionDirective
+
+                    TUGAS (BAGIAN 1 DARI 2):
+                    1. Ciptakan identitas serial yang 100% BARU khusus untuk proyek serial ini (dikunci untuk Episode 1 sampai 90 judul ini saja):
+                       - "seriesTitle": Judul serial Bahasa Indonesia yang baru, unik, kuat, dan sesuai premis cerita ini
+                       - "mainPremise": 2-3 kalimat premis utama serial 90 episode
+                       - "mainLocation": Deskripsi visual lokasi utama & pencahayaan dalam BAHASA INGGRIS sesuai latar cerita ini
+                       - "castMembers": 3 sampai 5 tokoh tetap yang 100% BARU (Nama baru yang realistis & unik, usia, gaya rambut persis, model & warna pakaian tetap dalam BAHASA INGGRIS) agar konsisten Ep 1–90
+                       - "characterBible": Ringkasan visual [CHARACTER BIBLE] terkunci (tokoh + lokasi)
+                    2. Susun daftar alur berurutan yang saling menyambung ketat untuk EPISODE 1 s/d 45:
+                       - Babak 1 (Ep 1–20): Pengenalan & Konflik Awal (Ep 1 mengenalkan hubungan tokoh & pemicu malam itu)
+                       - Babak 2 (Ep 21–45): Eskalasi & Pengkhianatan (setiap episode menyambung langsung dari cliffhanger episode sebelumnya)
+                       Setiap item WAJIB memuat:
+                       - "ep": angka 1..45
+                       - "core": 1-2 kalimat inti cerita Bahasa Indonesia
+                       - "cliff": 1 kalimat cliffhanger penutup yang langsung bersambung ke episode berikutnya
+
+                    Balas HANYA JSON object valid:
+                    {
+                      "seriesTitle": "...",
+                      "mainPremise": "...",
+                      "mainLocation": "...",
+                      "castMembers": ["Nama Baru 1 (...)", "Nama Baru 2 (...)", "Nama Baru 3 (...)"],
+                      "characterBible": "...",
+                      "episodes": [
+                        {"ep": 1, "core": "...", "cliff": "..."}
+                      ]
+                    }
+                """.trimIndent()
+            }
+
+            val rawPart1 = callGeminiJson(
+                prompt = part1Prompt,
+                useGoogleSearch = false,
+                temperature = 1.05,
+                topP = 0.95,
+                maxOutputTokens = 8192,
+                readTimeoutMs = 60000
+            )
+            val obj1 = JSONObject(extractJsonObject(rawPart1))
+            val fallbackFresh = demoDramaBible(
+                seriesProfile = DramaSeriesProfile(includeBackgroundExtras = existingProfile.includeBackgroundExtras),
+                storyGenre = storyGenre,
+                audienceTarget = audienceTarget,
+                isNextEpisode = false,
+                targetEpisode = 1,
+                seedHint = "$customSeed-$requestSeed",
+                previousCastExclusionHint = exclusionList
+            )
+            val resolvedTitle = obj1.optString("seriesTitle").trim()
+                .ifBlank { fallbackFresh.seriesTitle }
+            val resolvedPremise = obj1.optString("mainPremise").trim()
+                .ifBlank { customSeed.ifBlank { fallbackFresh.synopsis } }
+            val resolvedLoc = obj1.optString("mainLocation").trim()
+                .ifBlank { fallbackFresh.mainLocation }
+
+            val castArr = obj1.optJSONArray("castMembers")
+            val parsedCast = if (castArr != null) {
+                buildList {
+                    for (i in 0 until castArr.length()) {
+                        val c = castArr.optString(i).trim()
+                        if (c.isNotBlank()) add(c)
+                    }
+                }.take(5)
+            } else {
+                emptyList()
+            }
+            val finalCast = parsedCast.ifEmpty { fallbackFresh.castMembers }
+            val resolvedBible = obj1.optString("characterBible").trim().ifBlank {
+                "Cast: ${finalCast.joinToString("; ")}. Main Location: $resolvedLoc"
+            }
+
+            val part1Episodes = parseBlueprintEpisodeArray(
+                arr = obj1.optJSONArray("episodes"),
+                minEp = 1,
+                maxEp = 45
+            )
+            val ep45Ref = part1Episodes.lastOrNull()
+            val ep45Context = ep45Ref?.let {
+                "Ep 45 Core: ${it.coreSummary} | Ep 45 Cliffhanger: ${it.cliffhanger}"
+            } ?: resolvedPremise
+
+            // Tahap 2: Babak 3 (Ep 46-75) & Babak 4 (Ep 76-90) menyambung ketat dari Ep 45 sampai Tamat Ep 90
+            val part2Prompt = if (isEnglish) {
+                """
+                    [REQUEST_ID: $requestId | SEED: $requestSeed-P2]
+                    Continue the 90-MINUTE MASTER STORY BLUEPRINT for "$resolvedTitle".
+                    MAIN PREMISE: "$resolvedPremise"
+                    LOCKED CHARACTER BIBLE (DO NOT CHANGE CHARACTERS): "$resolvedBible"
+                    EXACT ENDING OF EPISODE 45 TO CONTINUE FROM: "$ep45Context"
+
+                    TASK (PART 2 OF 2 — EPISODES 46 TO 90):
+                    Write tightly connected sequential plot outlines for EPISODES 46 to 90:
+                    - Act 3 (Ep 46-75): Plot Twist & Retribution (shocking reversals, hidden truths exposed, power shift)
+                    - Act 4 (Ep 76-90): Final Climax & Grand Finale Ending at Episode 90 (Ep 90 concludes all storylines decisively)
+                    Each item MUST have:
+                    - "ep": integer 46..90
+                    - "core": 1-2 concise plot sentences
+                    - "cliff": 1 concise cliffhanger sentence (or final resolution note for Ep 90)
+
+                    Reply ONLY with valid JSON object:
+                    {
+                      "episodes": [
+                        {"ep": 46, "core": "...", "cliff": "..."}
+                      ]
+                    }
+                """.trimIndent()
+            } else {
+                """
+                    [REQUEST_ID: $requestId | SEED: $requestSeed-P2]
+                    Lanjutkan penyusunan MASTER STORY BLUEPRINT 90 MENIT untuk serial "$resolvedTitle".
+                    PREMIS UTAMA: "$resolvedPremise"
+                    [CHARACTER BIBLE] TERKUNCI (DILARANG MENGUBAH NAMA/TOKOH): "$resolvedBible"
+                    AKHIR EPISODE 45 YANG WAJIB DISAMBUNG LANGSUNG: "$ep45Context"
+
+                    TUGAS (BAGIAN 2 DARI 2 — EPISODE 46 s/d 90):
+                    Susun daftar alur berurutan yang saling menyambung ketat untuk EPISODE 46 s/d 90:
+                    - Babak 3 (Ep 46–75): Plot Twist & Pembalasan (kebenaran terbalik, bukti besar terbuka, posisi berbalik)
+                    - Babak 4 (Ep 76–90): Klimaks Akhir & Tamat di Episode 90 (konflik memuncak dan tuntas memuaskan di Ep 90)
+                    Setiap item WAJIB memuat:
+                    - "ep": angka 46..90
+                    - "core": 1-2 kalimat inti cerita Bahasa Indonesia
+                    - "cliff": 1 kalimat cliffhanger yang langsung bersambung ke episode berikutnya (atau penutup tuntas untuk Ep 90)
+
+                    Balas HANYA JSON object valid:
+                    {
+                      "episodes": [
+                        {"ep": 46, "core": "...", "cliff": "..."}
+                      ]
+                    }
+                """.trimIndent()
+            }
+
+            val rawPart2 = callGeminiJson(
+                prompt = part2Prompt,
+                useGoogleSearch = false,
+                temperature = 1.0,
+                topP = 0.95,
+                maxOutputTokens = 8192,
+                readTimeoutMs = 60000
+            )
+            val obj2 = JSONObject(extractJsonObject(rawPart2))
+            val part2Episodes = parseBlueprintEpisodeArray(
+                arr = obj2.optJSONArray("episodes"),
+                minEp = 46,
+                maxEp = 90
+            )
+
+            val combinedByNum = (part1Episodes + part2Episodes).associateBy { it.episodeNumber }
+            val normalized90 = (1..90).map { epNum ->
+                combinedByNum[epNum]?.let { item ->
+                    item.copy(actLabel = resolveDramaActLabel(epNum))
+                } ?: DramaEpisodeOutline(
+                    episodeNumber = epNum,
+                    actLabel = resolveDramaActLabel(epNum),
+                    coreSummary = if (isEnglish) {
+                        "Episode $epNum escalates the central conflict of \"$resolvedTitle\" directly from Episode ${epNum - 1}."
+                    } else {
+                        "Episode $epNum melanjutkan eskalasi konflik utama \"$resolvedTitle\" tepat setelah kejadian Episode ${epNum - 1}."
+                    },
+                    cliffhanger = if (epNum == 90) {
+                        if (isEnglish) "Final emotional resolution as every secret comes to light."
+                        else "Semua rahasia terbongkar tuntas dan kisah berakhir penuh keadilan."
+                    } else if (isEnglish) {
+                        "A shocking clue forces an immediate confrontation at the start of Episode ${epNum + 1}."
+                    } else {
+                        "Petunjuk mengejutkan memicu konfrontasi langsung di awal Episode ${epNum + 1}."
+                    },
+                    status = EpisodeProductionStatus.BELUM_DIBUAT
+                )
+            }
+
+            MasterStoryBlueprint(
+                seriesTitle = resolvedTitle,
+                mainPremise = resolvedPremise,
+                characterBible = resolvedBible,
+                mainLocation = resolvedLoc,
+                castMembers = finalCast,
+                genreName = storyGenre.name,
+                totalEpisodes = 90,
+                episodes = normalized90,
+                createdAtMillis = System.currentTimeMillis()
+            )
+        }
+    }
+
+    private fun parseBlueprintEpisodeArray(
+        arr: JSONArray?,
+        minEp: Int,
+        maxEp: Int
+    ): List<DramaEpisodeOutline> {
+        if (arr == null) return emptyList()
+        val list = mutableListOf<DramaEpisodeOutline>()
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            val epNum = item.optInt("ep", item.optInt("episodeNumber", minEp + i))
+            if (epNum !in minEp..maxEp) continue
+            val core = item.optString("core", item.optString("coreSummary", "")).trim()
+            val cliff = item.optString("cliff", item.optString("cliffhanger", "")).trim()
+            if (core.isBlank() && cliff.isBlank()) continue
+            list.add(
+                DramaEpisodeOutline(
+                    episodeNumber = epNum,
+                    actLabel = resolveDramaActLabel(epNum),
+                    coreSummary = core.ifBlank { cliff },
+                    cliffhanger = cliff.ifBlank { core },
+                    status = EpisodeProductionStatus.BELUM_DIBUAT
+                )
+            )
+        }
+        return list.distinctBy { it.episodeNumber }.sortedBy { it.episodeNumber }
+    }
+
     suspend fun generateDailyIdeas(
         niche: String,
         contentGoal: ContentGoal,
@@ -999,6 +1307,7 @@ class GeminiService(
         previousScriptSummary: String = "",
         isNextEpisode: Boolean = false,
         targetEpisodeOverride: Int? = null,
+        blueprintEpisodeContext: String = "",
         requestId: String = UUID.randomUUID().toString(),
         timestamp: Long = System.currentTimeMillis(),
         temperature: Double = 1.15
@@ -1089,10 +1398,11 @@ class GeminiService(
         } else {
             "Use consistent photorealistic human characters across all 6 scenes."
         }
-        val lockedTitle = if ((isContinuation || previousScriptSummary.isBlank()) && baseProfile.seriesTitle.isNotBlank()) baseProfile.seriesTitle.trim() else ""
-        val lockedLocation = if ((isContinuation || previousScriptSummary.isBlank()) && baseProfile.mainLocation.isNotBlank()) baseProfile.mainLocation.trim() else ""
-        val lockedCast = if ((isContinuation || previousScriptSummary.isBlank()) && baseProfile.castMembers.isNotEmpty()) baseProfile.castMembers else emptyList()
-        val lockedBible = if (isContinuation || previousScriptSummary.isBlank()) {
+        val shouldLockExistingIdentity = isContinuation || blueprintEpisodeContext.isNotBlank()
+        val lockedTitle = if (shouldLockExistingIdentity && baseProfile.seriesTitle.isNotBlank()) baseProfile.seriesTitle.trim() else ""
+        val lockedLocation = if (shouldLockExistingIdentity && baseProfile.mainLocation.isNotBlank()) baseProfile.mainLocation.trim() else ""
+        val lockedCast = if (shouldLockExistingIdentity && baseProfile.castMembers.isNotEmpty()) baseProfile.castMembers else emptyList()
+        val lockedBible = if (shouldLockExistingIdentity) {
             baseProfile.characterBible.trim().ifBlank {
                 buildString {
                     if (lockedCast.isNotEmpty()) append("Cast: ${lockedCast.joinToString("; ")}. ")
@@ -1104,13 +1414,18 @@ class GeminiService(
         }
         val prevCliff = if (isContinuation) baseProfile.lastCliffhangerSummary.ifBlank { baseProfile.synopsis }.trim() else ""
 
-        val episodeTitle = if (isContinuation && baseProfile.seriesTitle.isNotBlank()) {
+        val episodeTitle = if (shouldLockExistingIdentity && baseProfile.seriesTitle.isNotBlank()) {
             baseProfile.seriesTitle
         } else {
             idea.title.ifBlank { baseProfile.seriesTitle.ifBlank { "Drama Series Episode $targetEpisode" } }
         }
         val storyPremise = idea.hookAngle.ifBlank { baseProfile.synopsis }
         val continuationHardRule = if (isContinuation) buildEpisodeContinuationDirective(targetEpisode) else ""
+        val freshEp1NamingDirective = if (!isContinuation && lockedBible.isBlank()) {
+            "Generate completely fresh, realistic, and varied character names, ages, outfits, and settings tailored strictly to this specific story premise. NEVER reuse generic placeholder names or character names from previous projects."
+        } else {
+            ""
+        }
 
         val prompt = if (isEnglish) {
             val scene1RuleEn = if (isContinuation) {
@@ -1135,8 +1450,10 @@ class GeminiService(
                 ${if (lockedCast.isNotEmpty()) "- Locked Cast: ${lockedCast.joinToString("; ")}" else ""}
                 ${if (lockedBible.isNotBlank()) "- LOCKED [CHARACTER BIBLE] (DO NOT CHANGE NAMES, FACES, OUTFITS, OR HAIRSTYLES):\n$lockedBible" else ""}
                 ${if (prevCliff.isNotBlank()) "- PREVIOUS EPISODE ${targetEpisode - 1} CLIFFHANGER SUMMARY (MUST CONTINUE DIRECTLY FROM THIS): \"$prevCliff\"" else ""}
+                ${if (blueprintEpisodeContext.isNotBlank()) "- EPISODE $targetEpisode PLOT POINT FROM 90-MINUTE MASTER BLUEPRINT (MUST FOLLOW FAITHFULLY):\n$blueprintEpisodeContext" else ""}
                 ${if (continuationHardRule.isNotBlank()) "- CRITICAL CONTINUATION DIRECTIVE: $continuationHardRule" else ""}
                 $genreNamingDirective
+                $freshEp1NamingDirective
                 $antiRepeatDirective
                 $noteSection
                 $modelDirective
@@ -1201,8 +1518,10 @@ class GeminiService(
                 ${if (lockedCast.isNotEmpty()) "- Pemeran Tetap: ${lockedCast.joinToString("; ")}" else ""}
                 ${if (lockedBible.isNotBlank()) "- [CHARACTER BIBLE] TERKUNCI (DILARANG MENGACAK NAMA, WAJAH, BAJU, ATAU RAMBUT):\n$lockedBible" else ""}
                 ${if (prevCliff.isNotBlank()) "- RINGKASAN CLIFFHANGER EPISODE ${targetEpisode - 1} (WAJIB DISAMBUNG LANGSUNG): \"$prevCliff\"" else ""}
+                ${if (blueprintEpisodeContext.isNotBlank()) "- POIN ALUR EPISODE $targetEpisode DARI MASTER BLUEPRINT 90 MENIT (WAJIB DIIKUTI):\n$blueprintEpisodeContext" else ""}
                 ${if (continuationHardRule.isNotBlank()) "- ATURAN WAJIB EPISODE LANJUTAN: $continuationHardRule" else ""}
                 $genreNamingDirective
+                $freshEp1NamingDirective
                 $antiRepeatDirective
                 $noteSection
                 $modelDirective
@@ -1399,7 +1718,8 @@ $scene1FormatId
                 estimatedSeconds = 60,
                 scenes = parsedScenes,
                 masterVisualAnchor = resolvedBible,
-                cliffhangerSummary = cliffhangerText
+                cliffhangerSummary = cliffhangerText,
+                seriesTitle = resolvedTitle
             )
             finalProfile.copy(lastCliffhangerSummary = cliffhangerText) to script
         }
@@ -1451,11 +1771,33 @@ $scene1FormatId
         } ?: "Ruang Tamu Mewah"
 
         val castMatch = Regex("""(?m)^\s*(?:[-*•]|\d+\.)\s*([A-Za-z0-9_ -]+?)\s*[:=]\s*(.+)$""").findAll(characterBibleRaw)
-        val parsedCast = castMatch.map { it.groupValues[1].trim() }
-            .filter { it.isNotBlank() && !it.startsWith("Format", ignoreCase = true) && !it.startsWith("Lokasi", ignoreCase = true) && !it.startsWith("Main", ignoreCase = true) }
-            .toList()
+        val parsedCast = castMatch.mapNotNull { m ->
+            val left = m.groupValues[1].trim()
+            val right = m.groupValues[2].trim()
+            when {
+                left.startsWith("Format", ignoreCase = true) ||
+                    left.startsWith("Lokasi", ignoreCase = true) ||
+                    left.startsWith("Main", ignoreCase = true) ||
+                    left.startsWith("Location", ignoreCase = true) -> null
+                left.startsWith("Karakter", ignoreCase = true) ||
+                    left.startsWith("Character", ignoreCase = true) ||
+                    left.startsWith("Tokoh", ignoreCase = true) -> right.takeIf { it.isNotBlank() }
+                else -> "$left ($right)".trim().takeIf { left.isNotBlank() }
+            }
+        }.toList()
         val finalCast = baseProfile.castMembers.ifEmpty {
-            if (parsedCast.isNotEmpty()) parsedCast.take(5) else listOf("Dewi", "Doni", "Maya")
+            if (parsedCast.isNotEmpty()) {
+                parsedCast.take(5)
+            } else {
+                demoDramaBible(
+                    seriesProfile = baseProfile,
+                    storyGenre = storyGenre,
+                    audienceTarget = audienceTarget,
+                    isNextEpisode = false,
+                    targetEpisode = targetEpisode,
+                    seedHint = resolvedTitle
+                ).castMembers
+            }
         }
 
         val resolvedBible = if (isContinuation && baseProfile.characterBible.isNotBlank()) {
@@ -1585,7 +1927,8 @@ $scene1FormatId
             estimatedSeconds = 60,
             scenes = parsedScenes,
             masterVisualAnchor = resolvedBible,
-            cliffhangerSummary = cliffhangerText
+            cliffhangerSummary = cliffhangerText,
+            seriesTitle = resolvedTitle
         )
 
         return finalProfile to script
@@ -2577,7 +2920,8 @@ $scene1FormatId
         temperature: Double = 1.0,
         topP: Double = 0.95,
         maxOutputTokens: Int = 4096,
-        forceJsonMime: Boolean = true
+        forceJsonMime: Boolean = true,
+        readTimeoutMs: Int = 25000
     ): String {
         val apiKey = resolveApiKey()
         if (apiKey.isBlank()) {
@@ -2618,7 +2962,7 @@ $scene1FormatId
             val connection = (URL(endpoint).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 connectTimeout = 15000
-                readTimeout = 25000
+                readTimeout = readTimeoutMs
                 doInput = true
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json; charset=utf-8")
@@ -2782,67 +3126,95 @@ $scene1FormatId
         storyGenre: StoryGenre,
         audienceTarget: AudienceTarget,
         isNextEpisode: Boolean,
-        targetEpisode: Int
+        targetEpisode: Int,
+        seedHint: String = "",
+        previousCastExclusionHint: String = ""
     ): DramaSeriesProfile {
         val isEnglish = audienceTarget == AudienceTarget.GLOBAL_ENGLISH
-        val seedInt = ((System.currentTimeMillis() xor UUID.randomUUID().mostSignificantBits) and 0x7FFFFFFFL).toInt()
-        val seedIdx = seedInt % 3
-        val defaultTitle = if (isEnglish) {
+        val rawSeed = (System.currentTimeMillis() xor UUID.randomUUID().mostSignificantBits xor seedHint.hashCode().toLong()) and 0x7FFFFFFFL
+        val castPools = when (storyGenre) {
+            StoryGenre.ANIMATION_3D -> listOf(
+                listOf("Koko (Lead 1, animated 3D hero, spiky auburn hair, teal vest over cream knit)", "Mira (Lead 2, bright amber eyes, braided chestnut hair, satchel)", "Kapten Aris (Supporting mentor, silver beard, navy explorer coat)"),
+                listOf("Nino (Lead 1, animated 3D inventor, round goggles, indigo jacket)", "Lili (Lead 2, starry hairpins, coral poncho over denim)", "Guru Toba (Supporting, warm smile, olive coat)"),
+                listOf("Dito (Lead 1, cheerful 3D explorer, messy dark curls, mustard hoodie)", "Zizi (Lead 2, neat bob hair, turquoise scarf)", "Kakek Bima (Supporting, brass monocle, brown vest)"),
+                listOf("Piko (Lead 1, curious young apprentice, copper goggles, forest hoodie)", "Tara (Lead 2, wavy amber hair, sky-blue artisan apron)", "Oma Siska (Supporting clockmaker, silver bun, burgundy shawl)"),
+                listOf("Gala (Lead 1, brave starlight courier, short indigo hair, saffron cape)", "Kiki (Lead 2, braided dark hair, mint pilot jacket)", "Pak Bram (Supporting stationmaster, bushy mustache, slate uniform)")
+            )
+            StoryGenre.ACTION -> listOf(
+                listOf("Kael (Lead 1, mid-20s, sharp jawline, tactical charcoal utility jacket)", "Raya (Lead 2, late 20s, tied-back dark hair, olive field jacket)", "Vance (Antagonist, mid-30s, sleek dark trench coat)"),
+                listOf("Reno (Lead 1, late 20s, cropped dark hair, matte black field vest)", "Kirana (Lead 2, mid-20s, high ponytail, slate grey zip jacket)", "Bram (Antagonist, early 40s, tailored charcoal suit)"),
+                listOf("Zane (Lead 1, mid-20s, short fade, navy tactical bomber)", "Tessa (Lead 2, late 20s, dark jacket over crimson top)", "Viktor (Antagonist, 40s, dark leather coat)"),
+                listOf("Damar (Lead 1, late 20s, buzz cut, olive cargo jacket over grey tee)", "Sena (Lead 2, mid-20s, sleek bun, matte navy windbreaker)", "Arman (Antagonist, late 30s, black double-breasted coat)"),
+                listOf("Gibran (Lead 1, 30yo, rugged stubble, brown leather field jacket)", "Nadia (Lead 2, 27yo, dark bob hair, charcoal tactical parka)", "Reza (Antagonist, 42yo, tailored graphite suit)")
+            )
+            StoryGenre.HORROR -> listOf(
+                listOf("Tari (Lead 1, early 20s, dark ponytail, beige trench coat over burgundy knit)", "Reza (Lead 2, mid-20s, dark denim jacket over grey hoodie)", "Pak Wira (Supporting guard, 50s, dark uniform jacket)"),
+                listOf("Alin (Lead 1, mid-20s, shoulder-length black hair, sage cardigan)", "Faris (Lead 2, late 20s, charcoal windbreaker, flashlight)", "Bu Ningsih (Supporting caretaker, 50s, dark shawl)"),
+                listOf("Vina (Lead 1, early 20s, tied-back hair, cream wool sweater)", "Ilham (Lead 2, mid-20s, dark flannel shirt)", "Pak Herman (Supporting, late 40s, brown utility jacket)"),
+                listOf("Maira (Lead 1, mid-20s, loose dark waves, charcoal cardigan over ivory blouse)", "Yoga (Lead 2, late 20s, olive field coat over black tee)", "Mbah Darso (Supporting custodian, 60s, faded batik vest)"),
+                listOf("Klara (Lead 1, 24yo, sleek dark bob, slate turtleneck)", "Bayu (Lead 2, 28yo, dark corduroy jacket)", "Bu Ratna (Supporting archivist, 52yo, maroon knit shawl)")
+            )
+            StoryGenre.KDRAMA -> listOf(
+                listOf("Min-ho (Lead 1, late 20s, neat parted hair, charcoal blazer over ivory shirt)", "Yoo-jin (Lead 2, mid-20s, layered dark hair, camel trench coat)", "Kang-min (Antagonist, early 30s, tailored navy suit)"),
+                listOf("Do-hyun (Lead 1, late 20s, soft wavy dark hair, slate wool overcoat)", "Hye-jin (Lead 2, mid-20s, sleek low bun, cream silk blouse)", "Min-seo (Antagonist, late 20s, crimson structured blazer)"),
+                listOf("Jae-min (Lead 1, mid-20s, clean side-parted hair, dark espresso coat)", "Eun-bi (Lead 2, mid-20s, soft bangs, pastel ivory cardigan)", "Seok-jin (Antagonist, mid-30s, black turtleneck and grey blazer)"),
+                listOf("Si-woo (Lead 1, 29yo, tousled dark hair, beige double-breasted coat)", "Ha-neul (Lead 2, 26yo, silky long hair, sage tailored blouse)", "Dong-ha (Antagonist, 36yo, pinstripe charcoal suit)"),
+                listOf("Hyun-woo (Lead 1, 31yo, clean undercut, midnight navy suit)", "Soo-ah (Lead 2, 25yo, warm chestnut waves, champagne satin blouse)", "Joon-hyuk (Antagonist, 34yo, black tailored overcoat)")
+            )
+            StoryGenre.COMEDY -> listOf(
+                listOf("Tio (Lead 1, mid-20s, round glasses, mint cardigan over striped shirt)", "Melly (Lead 2, mid-20s, messy bun, yellow blazer over white tee)", "Pak Rudi (Supporting boss, 40s, crisp white shirt with loosened tie)"),
+                listOf("Beni (Lead 1, late 20s, curly hair, sky-blue oxford shirt)", "Cici (Lead 2, mid-20s, short bob, coral knit sweater)", "Bu Asti (Supporting, late 30s, beige blazer)"),
+                listOf("Ojan (Lead 1, mid-20s, neat hair, olive overshirt)", "Nisa (Lead 2, mid-20s, dark ponytail, denim jacket)", "Mas Dodi (Supporting, 30s, striped polo shirt)"),
+                listOf("Panji (Lead 1, 26yo, expressive grin, mustard hoodie under denim vest)", "Sinta (Lead 2, 25yo, twin hair clips, lavender cardigan)", "Koh Anton (Supporting landlord, 48yo, floral batik shirt)"),
+                listOf("Gilang (Lead 1, 28yo, crooked tie, sage chino vest)", "Vivi (Lead 2, 24yo, curly ponytail, terracotta blouse)", "Ibu Linda (Supporting HR, 41yo, crisp teal blazer)")
+            )
+            StoryGenre.DRAMA_ID -> listOf(
+                listOf("Ardi (Lead 1, late 20s, short neat hair, dark navy linen shirt)", "Sekar (Lead 2, mid-20s, sleek low bun, sage blouse over cream trousers)", "Prasetyo (Antagonist, late 40s, tailored charcoal batik outer)"),
+                listOf("Bagas (Lead 1, late 20s, clean textured hair, slate grey button-down)", "Cinta (Lead 2, mid-20s, shoulder-length dark hair, ivory blazer)", "Bu Widya (Antagonist, late 40s, maroon kebaya modern outer)"),
+                listOf("Fajar (Lead 1, mid-20s, neat side-parted hair, espresso overshirt)", "Ayu (Lead 2, mid-20s, neat dark hair, olive tunic)", "Pak Suryo (Antagonist, 50s, crisp white shirt and dark vest)"),
+                listOf("Galih (Lead 1, 30yo, clean fade, camel overshirt over white tee)", "Nadia (Lead 2, 27yo, wavy dark hair, dusty rose tailored blouse)", "Pak Gunawan (Antagonist, 52yo, dark bronze batik blazer)"),
+                listOf("Davin (Lead 1, 29yo, neat parted hair, forest green collar shirt)", "Mawar (Lead 2, 26yo, low ponytail, pearl-white silk blouse)", "Ibu Ratih (Antagonist, 49yo, emerald structured outer)")
+            )
+        }
+        val titlePools = if (isEnglish) {
             when (storyGenre) {
-                StoryGenre.KDRAMA -> listOf("Rain Over Hangang Bridge", "The Second Contract", "After Last Train")[seedIdx]
-                StoryGenre.ACTION -> listOf("Redline Protocol", "Midnight Extraction", "Zero Hour Signal")[seedIdx]
-                StoryGenre.HORROR -> listOf("Basement Ward 9", "The Unanswered Knock", "Dead Frequency")[seedIdx]
-                StoryGenre.ANIMATION_3D -> listOf("The Brass Compass Guild", "Skyport Lanterns", "Orbit Workshop")[seedIdx]
-                StoryGenre.COMEDY -> listOf("Wrong Desk, Right Boss", "Office Espresso War", "Roommate NDA")[seedIdx]
-                StoryGenre.DRAMA_ID -> listOf("Surat dari Ruang Rapat", "Saksi Meja Nomor Tiga", "Tanda Tangan Tengah Malam")[seedIdx]
+                StoryGenre.KDRAMA -> listOf("Rain Over Hangang Bridge", "The Second Contract", "After Last Train", "The Penthouse Ledger", "Midnight Alibi")
+                StoryGenre.ACTION -> listOf("Redline Protocol", "Midnight Extraction", "Zero Hour Signal", "Iron Vault Breach", "Ghost Courier")
+                StoryGenre.HORROR -> listOf("Basement Ward 9", "The Unanswered Knock", "Dead Frequency", "Room 404 Mirror", "The Silent Watchman")
+                StoryGenre.ANIMATION_3D -> listOf("The Brass Compass Guild", "Skyport Lanterns", "Orbit Workshop", "Cloudmill Inventors", "Starlight Post")
+                StoryGenre.COMEDY -> listOf("Wrong Desk, Right Boss", "Office Espresso War", "Roommate NDA", "Intern Takes Charge", "Budget Wedding Chaos")
+                StoryGenre.DRAMA_ID -> listOf("The Boardroom Letter", "Witness at Table Three", "Midnight Power of Attorney", "The Unsent Envelope", "Price of Loyalty")
             }
         } else {
             when (storyGenre) {
-                StoryGenre.KDRAMA -> listOf("Hujan di Atas Jembatan", "Kontrak Kedua Malam Ini", "Kereta Terakhir Jam Dua Belas")[seedIdx]
-                StoryGenre.ACTION -> listOf("Protokol Garis Merah", "Evakuasi Tengah Malam", "Sandi Nol Jam")[seedIdx]
-                StoryGenre.HORROR -> listOf("Bangsal Bawah Sembilan", "Ketukan Tanpa Nama", "Frekuensi Mati")[seedIdx]
-                StoryGenre.ANIMATION_3D -> listOf("Kompas Kuningan Ajaib", "Lentera Pelabuhan Langit", "Bengkel Bintang")[seedIdx]
-                StoryGenre.COMEDY -> listOf("Salah Meja Bos Baru", "Perang Kopi Kantor", "Kontrakan Dua Aturan")[seedIdx]
-                StoryGenre.DRAMA_ID -> listOf("Rahasia di Balik Undangan", "Saksi Meja Nomor Tiga", "Surat Kuasa Malam Itu")[seedIdx]
+                StoryGenre.KDRAMA -> listOf("Hujan di Atas Jembatan", "Kontrak Kedua Malam Ini", "Kereta Terakhir Jam Dua Belas", "Catatan Lantai Penthouse", "Alibi Tengah Malam")
+                StoryGenre.ACTION -> listOf("Protokol Garis Merah", "Evakuasi Tengah Malam", "Sandi Nol Jam", "Celah Brankas Besi", "Kurir Bayangan")
+                StoryGenre.HORROR -> listOf("Bangsal Bawah Sembilan", "Ketukan Tanpa Nama", "Frekuensi Mati", "Cermin Kamar 404", "Penjaga Shift Malam")
+                StoryGenre.ANIMATION_3D -> listOf("Kompas Kuningan Ajaib", "Lentera Pelabuhan Langit", "Bengkel Bintang", "Penjaga Kincir Awan", "Pos Cahaya Bintang")
+                StoryGenre.COMEDY -> listOf("Salah Meja Bos Baru", "Perang Kopi Kantor", "Kontrakan Dua Aturan", "Magang Rasa Direktur", "Panik Catering Dadakan")
+                StoryGenre.DRAMA_ID -> listOf("Rahasia di Balik Undangan", "Saksi Meja Nomor Tiga", "Surat Kuasa Malam Itu", "Amplop Tanpa Pengirim", "Harga Sebuah Janji")
             }
         }
+
+        val excludedLower = previousCastExclusionHint.lowercase()
+        val nonCollidingIndices = castPools.indices.filter { idx ->
+            val namesInPool = castPools[idx].map { it.substringBefore("(").trim().lowercase() }
+            val titleInPool = titlePools.getOrElse(idx) { "" }.lowercase()
+            namesInPool.none { n -> n.length >= 3 && excludedLower.contains(n) } &&
+                (titleInPool.isBlank() || !excludedLower.contains(titleInPool))
+        }
+        val chosenIdx = if (nonCollidingIndices.isNotEmpty()) {
+            nonCollidingIndices[(rawSeed % nonCollidingIndices.size).toInt()]
+        } else {
+            (rawSeed % castPools.size).toInt()
+        }
+        val defaultTitle = titlePools.getOrElse(chosenIdx) { titlePools.first() }
         val title = if (isNextEpisode && seriesProfile.seriesTitle.isNotBlank()) {
             seriesProfile.seriesTitle
         } else {
             defaultTitle
         }
-        val defaultCast = when (storyGenre) {
-            StoryGenre.ANIMATION_3D -> listOf(
-                listOf("Koko (Lead 1, animated 3D hero, spiky auburn hair, teal vest over cream knit)", "Mira (Lead 2, bright amber eyes, braided chestnut hair, satchel)", "Kapten Aris (Supporting mentor, silver beard, navy explorer coat)"),
-                listOf("Nino (Lead 1, animated 3D inventor, round goggles, indigo jacket)", "Lili (Lead 2, starry hairpins, coral poncho over denim)", "Guru Toba (Supporting, warm smile, olive coat)"),
-                listOf("Dito (Lead 1, cheerful 3D explorer, messy dark curls, mustard hoodie)", "Zizi (Lead 2, neat bob hair, turquoise scarf)", "Kakek Bima (Supporting, brass monocle, brown vest)")
-            )[seedIdx]
-            StoryGenre.ACTION -> listOf(
-                listOf("Kael (Lead 1, mid-20s, sharp jawline, tactical charcoal utility jacket)", "Raya (Lead 2, late 20s, tied-back dark hair, olive field jacket)", "Vance (Antagonist, mid-30s, sleek dark trench coat)"),
-                listOf("Reno (Lead 1, late 20s, cropped dark hair, matte black field vest)", "Kirana (Lead 2, mid-20s, high ponytail, slate grey zip jacket)", "Bram (Antagonist, early 40s, tailored charcoal suit)"),
-                listOf("Zane (Lead 1, mid-20s, short fade, navy tactical bomber)", "Tessa (Lead 2, late 20s, dark jacket over crimson top)", "Viktor (Antagonist, 40s, dark leather coat)")
-            )[seedIdx]
-            StoryGenre.HORROR -> listOf(
-                listOf("Tari (Lead 1, early 20s, dark ponytail, beige trench coat over burgundy knit)", "Reza (Lead 2, mid-20s, dark denim jacket over grey hoodie)", "Pak Wira (Supporting guard, 50s, dark uniform jacket)"),
-                listOf("Alin (Lead 1, mid-20s, shoulder-length black hair, sage cardigan)", "Faris (Lead 2, late 20s, charcoal windbreaker, flashlight)", "Bu Ningsih (Supporting caretaker, 50s, dark shawl)"),
-                listOf("Vina (Lead 1, early 20s, tied-back hair, cream wool sweater)", "Ilham (Lead 2, mid-20s, dark flannel shirt)", "Pak Herman (Supporting, late 40s, brown utility jacket)")
-            )[seedIdx]
-            StoryGenre.KDRAMA -> listOf(
-                listOf("Ji-hoon (Lead 1, late 20s, neat parted hair, charcoal blazer over ivory shirt)", "Seo-yeon (Lead 2, mid-20s, layered dark hair, camel trench coat)", "Tae-oh (Antagonist, early 30s, tailored navy suit)"),
-                listOf("Do-hyun (Lead 1, late 20s, soft wavy dark hair, slate wool overcoat)", "Hye-jin (Lead 2, mid-20s, sleek low bun, cream silk blouse)", "Min-seo (Antagonist, late 20s, crimson structured blazer)"),
-                listOf("Jae-min (Lead 1, mid-20s, clean side-parted hair, dark espresso coat)", "Eun-bi (Lead 2, mid-20s, soft bangs, pastel ivory cardigan)", "Seok-jin (Antagonist, mid-30s, black turtleneck and grey blazer)")
-            )[seedIdx]
-            StoryGenre.COMEDY -> listOf(
-                listOf("Tio (Lead 1, mid-20s, round glasses, mint cardigan over striped shirt)", "Melly (Lead 2, mid-20s, messy bun, yellow blazer over white tee)", "Pak Rudi (Supporting boss, 40s, crisp white shirt with loosened tie)"),
-                listOf("Beni (Lead 1, late 20s, curly hair, sky-blue oxford shirt)", "Cici (Lead 2, mid-20s, short bob, coral knit sweater)", "Bu Dewi (Supporting, late 30s, beige blazer)"),
-                listOf("Ojan (Lead 1, mid-20s, neat hair, olive overshirt)", "Nisa (Lead 2, mid-20s, dark ponytail, denim jacket)", "Mas Dodi (Supporting, 30s, striped polo shirt)")
-            )[seedIdx]
-            StoryGenre.DRAMA_ID -> listOf(
-                listOf("Raka (Lead 1, late 20s, short neat hair, dark navy linen shirt)", "Laras (Lead 2, mid-20s, sleek low bun, sage blouse over cream trousers)", "Hendra (Antagonist, late 40s, tailored charcoal batik outer)"),
-                listOf("Bagas (Lead 1, late 20s, clean textured hair, slate grey button-down)", "Nadira (Lead 2, mid-20s, shoulder-length dark hair, ivory blazer)", "Bu Widya (Antagonist, late 40s, maroon kebaya modern outer)"),
-                listOf("Bima (Lead 1, mid-20s, neat side-parted hair, espresso overshirt)", "Ayu (Lead 2, mid-20s, neat dark hair, olive tunic)", "Pak Suryo (Antagonist, 50s, crisp white shirt and dark vest)")
-            )[seedIdx]
-        }
+        val defaultCast = castPools[chosenIdx]
         val defaultLocation = when (storyGenre) {
             StoryGenre.ANIMATION_3D -> "glowing skyport clocktower workshop with floating golden dust and brass gears"
             StoryGenre.ACTION -> "rain-slicked underground parking deck lit by flickering cyan and amber fluorescent tubes"
@@ -2891,6 +3263,94 @@ $scene1FormatId
             mainLocation = finalLocation,
             castMembers = finalCast,
             includeBackgroundExtras = seriesProfile.includeBackgroundExtras
+        )
+    }
+
+    private fun demoMasterStoryBlueprint(
+        niche: String,
+        storyGenre: StoryGenre,
+        audienceTarget: AudienceTarget,
+        customIdeaInput: String,
+        existingProfile: DramaSeriesProfile,
+        previousCastExclusionHint: String = ""
+    ): MasterStoryBlueprint {
+        val baseBible = demoDramaBible(
+            seriesProfile = DramaSeriesProfile(includeBackgroundExtras = existingProfile.includeBackgroundExtras),
+            storyGenre = storyGenre,
+            audienceTarget = audienceTarget,
+            isNextEpisode = false,
+            targetEpisode = 1,
+            seedHint = customIdeaInput,
+            previousCastExclusionHint = previousCastExclusionHint
+        )
+        val isEnglish = audienceTarget == AudienceTarget.GLOBAL_ENGLISH
+        val resolvedTitle = baseBible.seriesTitle
+        val resolvedLoc = baseBible.mainLocation
+        val resolvedCast = baseBible.castMembers
+        val resolvedBible = "Cast: ${resolvedCast.joinToString("; ")}. Location: $resolvedLoc"
+        val mainPremise = customIdeaInput.trim().ifBlank {
+            if (isEnglish) {
+                "A 90-minute vertical drama chronicling betrayal, hidden identity, and hard-won justice in \"$resolvedTitle\" ($niche)."
+            } else {
+                "Serial drama 90 menit tentang pengkhianatan, bukti rahasia, dan pembalasan elegan dalam \"$resolvedTitle\"."
+            }
+        }
+        val lead1 = resolvedCast.firstOrNull()?.substringBefore("(")?.trim().orEmpty().ifBlank { "Tokoh Utama 1" }
+        val lead2 = resolvedCast.getOrNull(1)?.substringBefore("(")?.trim().orEmpty().ifBlank { "Tokoh Utama 2" }
+        val antagonist = resolvedCast.getOrNull(2)?.substringBefore("(")?.trim().orEmpty().ifBlank { "Antagonis" }
+
+        val episodes = (1..90).map { ep ->
+            val actLabel = resolveDramaActLabel(ep)
+            val (core, cliff) = if (isEnglish) {
+                when (ep) {
+                    1 -> "Introduces $lead1 and $lead2's long-standing bond before a hidden contract exposes $antagonist's secret plot." to
+                        "$lead2 drops the folder as footsteps echo outside the locked door."
+                    in 2..20 -> "Episode $ep deepens the early conflict as $lead1 and $lead2 trace missing records while $antagonist sets a trap." to
+                        "$antagonist smiles from the doorway holding a forged receipt."
+                    in 21..45 -> "Episode $ep escalates the betrayal when a trusted ally flips sides and puts $lead1's family at risk." to
+                        "A midnight voice note reveals who really signed the transfer."
+                    in 46..75 -> "Episode $ep delivers a major reversal as $lead2 turns $antagonist's own evidence against him in public." to
+                        "$antagonist frantically tries to delete the backup drive too late."
+                    in 76..89 -> "Episode $ep races toward final reckoning as allies close every escape route around $antagonist." to
+                        "The final witness steps into the main room with original documents."
+                    else -> "Episode 90 delivers complete closure: all hidden truths are exposed, justice is restored, and $lead1 and $lead2 begin anew." to
+                        "FINALE (TAMAT): Peace returns as the door opens to morning sunlight."
+                }
+            } else {
+                when (ep) {
+                    1 -> "Memperkenalkan hubungan dekat $lead1 dan $lead2 sebelum sebuah amplop rahasia membongkar rencana $antagonist malam itu." to
+                        "$lead2 tertegun menatap bukti saat langkah kaki $antagonist terdengar di depan pintu."
+                    in 2..20 -> "Episode $ep menelusuri awal konflik ketika $lead1 dan $lead2 menemukan kejanggalan dokumen yang sengaja disembunyikan $antagonist." to
+                        "$antagonist muncul membawa surat kuasa palsu yang membuat semua orang terdiam."
+                    in 21..45 -> "Episode $ep memicu eskalasi pengkhianatan saat orang kepercayaan berbalik menekan posisi $lead1 dan $lead2." to
+                        "Sebuah rekaman suara tengah malam membongkar siapa dalang sebenarnya di balik tanda tangan itu."
+                    in 46..75 -> "Episode $ep menghadirkan plot twist pembalasan ketika $lead2 membalikkan bukti milik $antagonist di hadapan saksi penting." to
+                        "$antagonist panik melihat salinan dokumen asli justru tampil di layar utama."
+                    in 76..89 -> "Episode $ep memasuki babak klimaks saat semua jalur pelarian $antagonist tertutup dan saksi kunci hadir memberi kesaksian." to
+                        "Berkas terakhir diletakkan di atas meja tepat sebelum keputusan final dibacakan."
+                    else -> "Episode 90 menjadi penutup tuntas: seluruh kebenaran terbongkar, $antagonist menerima akibatnya, dan $lead1 serta $lead2 melangkah ke babak hidup baru." to
+                        "TAMAT: Cahaya pagi masuk ke ruangan saat lembaran baru dimulai dengan tenang."
+                }
+            }
+            DramaEpisodeOutline(
+                episodeNumber = ep,
+                actLabel = actLabel,
+                coreSummary = core,
+                cliffhanger = cliff,
+                status = EpisodeProductionStatus.BELUM_DIBUAT
+            )
+        }
+
+        return MasterStoryBlueprint(
+            seriesTitle = resolvedTitle,
+            mainPremise = mainPremise,
+            characterBible = resolvedBible,
+            mainLocation = resolvedLoc,
+            castMembers = resolvedCast,
+            genreName = storyGenre.name,
+            totalEpisodes = 90,
+            episodes = episodes,
+            createdAtMillis = System.currentTimeMillis()
         )
     }
 
