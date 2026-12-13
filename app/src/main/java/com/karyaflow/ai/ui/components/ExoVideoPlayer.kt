@@ -37,7 +37,8 @@ import com.karyaflow.ai.ui.theme.StudioInputBg
 fun ExoVideoPlayer(
     videoUriString: String,
     aspectRatio: Float = 9f / 16f,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    refreshKey: Int = 0
 ) {
     val context = LocalContext.current
 
@@ -53,7 +54,7 @@ fun ExoVideoPlayer(
             contentAlignment = Alignment.Center
         ) {
             Text(
-                text = "Belum ada video di Movies/KARYAFLOW_AI/",
+                text = "Belum ada video final. Selesaikan render & penggabungan klip di 05 Bima terlebih dahulu.",
                 color = CoolGray,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,
@@ -63,7 +64,7 @@ fun ExoVideoPlayer(
         return
     }
 
-    val exoPlayer = remember(videoUriString) {
+    val exoPlayer = remember(videoUriString, refreshKey) {
         ExoPlayer.Builder(context).build().apply {
             setMediaItem(MediaItem.fromUri(Uri.parse(videoUriString)))
             prepare()
@@ -73,6 +74,10 @@ fun ExoVideoPlayer(
 
     DisposableEffect(exoPlayer) {
         onDispose {
+            runCatching {
+                exoPlayer.stop()
+                exoPlayer.clearMediaItems()
+            }
             exoPlayer.release()
         }
     }

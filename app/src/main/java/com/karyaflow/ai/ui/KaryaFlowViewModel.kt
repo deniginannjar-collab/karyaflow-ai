@@ -44,6 +44,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.UUID
 
 data class KaryaFlowUiState(
@@ -101,6 +102,9 @@ data class KaryaFlowUiState(
     val productPhotoUris: List<String> = emptyList(),
     val finalVideoUri: String? = null,
     val finalVideoFileName: String? = null,
+    val exportedVideoFile: File? = null,
+    val scanStatusMessage: String? = null,
+    val localMediaRefreshTick: Int = 0,
     val isMergingVideo: Boolean = false,
     val scheduleAutoUploadEnabled: Boolean = true,
     val canScheduleExactAlarms: Boolean = true,
@@ -179,6 +183,18 @@ class KaryaFlowViewModel(
         val activeStep = local.manualStepOverride
             ?: WorkflowStep.fromNumber(project?.currentStep ?: 1)
 
+        val effectiveClips = if (local.isFinalClearedByReset) {
+            emptyList()
+        } else {
+            (clips + local.scannedSceneClips)
+                .filter { it.sceneIndex in 1..12 && it.localUri.isNotBlank() }
+                .distinctBy { it.sceneIndex }
+                .sortedBy { it.sceneIndex }
+        }
+        val effectiveFinalUri = if (local.isFinalClearedByReset) null else (project?.finalVideoUri ?: local.scannedFinalVideoUri)
+        val effectiveFinalFileName = if (local.isFinalClearedByReset) null else (project?.finalVideoFileName ?: local.scannedFinalVideoFileName)
+        val effectiveExportedFile = if (local.isFinalClearedByReset) null else local.exportedVideoFile
+
         KaryaFlowUiState(
             selectedAspectRatio = local.selectedAspectRatio,
             selectedGenre = local.selectedGenre,
@@ -214,8 +230,8 @@ class KaryaFlowViewModel(
             scenes = scenes,
             voiceOverText = project?.voiceOverText.orEmpty(),
             srtContent = project?.srtContent.orEmpty(),
-            downloadedClips = clips,
-            scannedLocalClips = local.scannedLocalClips,
+            downloadedClips = effectiveClips,
+            scannedLocalClips = if (local.isFinalClearedByReset) emptyList() else local.scannedLocalClips,
             captions = captions,
             recentInsights = insights,
             autoDriveBackup = local.autoDriveBackup,
@@ -232,8 +248,11 @@ class KaryaFlowViewModel(
             isMetaAiFullScreen = local.isMetaAiFullScreen,
             modelPhotoUri = local.modelPhotoUri,
             productPhotoUris = local.productPhotoUris,
-            finalVideoUri = project?.finalVideoUri,
-            finalVideoFileName = project?.finalVideoFileName,
+            finalVideoUri = effectiveFinalUri,
+            finalVideoFileName = effectiveFinalFileName,
+            exportedVideoFile = effectiveExportedFile,
+            scanStatusMessage = local.scanStatusMessage,
+            localMediaRefreshTick = local.localMediaRefreshTick,
             isMergingVideo = local.isMergingVideo,
             scheduleAutoUploadEnabled = local.scheduleAutoUploadEnabled,
             canScheduleExactAlarms = local.canScheduleExactAlarms,
@@ -460,6 +479,14 @@ class KaryaFlowViewModel(
                 masterStoryBlueprint = null,
                 dramaStoryIdeaInput = "",
                 lastFrameUri = null,
+                scannedLocalClips = emptyList(),
+                scannedSceneClips = emptyList(),
+                scannedFinalVideoUri = null,
+                scannedFinalVideoFileName = null,
+                exportedVideoFile = null,
+                isFinalClearedByReset = true,
+                scanStatusMessage = null,
+                localMediaRefreshTick = it.localMediaRefreshTick + 1,
                 isLoading = false,
                 loadingMessage = "",
                 errorMessage = null,
@@ -470,9 +497,8 @@ class KaryaFlowViewModel(
         viewModelScope.launch {
             repository.clearDramaProjectDraftForNewEpisode(uiState.value.currentProject)
             withContext(Dispatchers.IO) {
-                videoManager.resetProductionFiles(includeFinalOutputs = false)
+                videoManager.resetProductionFiles(includeFinalOutputs = true)
             }
-            refreshLocalVideos()
         }
     }
 
@@ -2077,6 +2103,8 @@ class KaryaFlowViewModel(
 
                     localControlState.update {
                         it.copy(
+                            isFinalClearedByReset = false,
+                            scanStatusMessage = null,
                             lastFrameUri = frameUriStr ?: it.lastFrameUri,
                             statusBanner = "Scene ${downloadedClip.sceneIndex} tersimpan: Movies/KARYAFLOW_AI/${downloadedClip.fileName}" +
                                 if (downloadedClip.driveBackedUp) " + Backup Google Drive" else ""
@@ -2188,9 +2216,99 @@ class KaryaFlowViewModel(
         }
     }
 
-    fun refreshLocalVideos() {
-        val clips = videoManager.scanMoviesFolderClips()
-        localControlState.update { it.copy(scannedLocalClips = clips) }
+    private val lastScannedFileMtimes = mutableMapOf<String, Long>()
+
+    fun refreshLocalVideos(fromUserScan: Boolean = false) {
+        viewModelScope.launch {
+            val prevState = uiState.value
+            val prevLocal = localControlState.value
+            val allScanned = withContext(Dispatchers.IO) {
+                videoManager.scanMoviesFolderClips()
+            }
+            val validClips = allScanned.filter { clip ->
+                clip.localUri.isNotBlank() && (
+                    clip.localPath.isBlank() ||
+                        File(clip.localPath).let { f -> !f.exists() || f.length() > 0L }
+                    )
+            }
+            val latestFinal = validClips.firstOrNull { it.sceneIndex == 0 || it.fileName.startsWith("FINAL_", ignoreCase = true) }
+            val scannedScenes = validClips
+                .filter { it.sceneIndex in 1..12 }
+                .distinctBy { it.sceneIndex }
+                .sortedBy { it.sceneIndex }
+
+            val currentMtimes = validClips.associate { clip ->
+                val mtime = clip.localPath.takeIf { it.isNotBlank() }?.let { p ->
+                    runCatching { File(p).lastModified() }.getOrDefault(0L)
+                } ?: 0L
+                "${clip.sceneIndex}:${clip.fileName}:${clip.localUri}" to mtime
+            }
+            val hasTimestampChanges = currentMtimes.any { (key, mtime) ->
+                val prev = lastScannedFileMtimes[key]
+                prev == null || (mtime > 0L && prev != mtime)
+            }
+            lastScannedFileMtimes.clear()
+            lastScannedFileMtimes.putAll(currentMtimes)
+
+            val prevSceneMap = prevState.downloadedClips.associateBy { it.sceneIndex }
+            val hasNewFinal = latestFinal != null && (
+                prevState.finalVideoUri.isNullOrBlank() ||
+                    latestFinal.localUri != prevState.finalVideoUri ||
+                    latestFinal.fileName != prevState.finalVideoFileName
+                )
+            val hasNewScenes = scannedScenes.any { sc ->
+                val old = prevSceneMap[sc.sceneIndex]
+                old == null || old.localUri != sc.localUri || old.fileName != sc.fileName
+            }
+            val foundValidUpdates = validClips.isNotEmpty() &&
+                (hasNewFinal || hasNewScenes || hasTimestampChanges || prevLocal.isFinalClearedByReset)
+
+            if (!fromUserScan && prevLocal.isFinalClearedByReset) {
+                return@launch
+            }
+
+            if (fromUserScan && !foundValidUpdates) {
+                localControlState.update {
+                    it.copy(
+                        scanStatusMessage = "Tidak ada video baru ditemukan di penyimpanan",
+                        statusBanner = "Tidak ada video baru ditemukan di penyimpanan"
+                    )
+                }
+                return@launch
+            }
+
+            val activeProject = prevState.currentProject
+            if (fromUserScan && activeProject != null) {
+                if (latestFinal != null && (hasNewFinal || prevState.finalVideoUri.isNullOrBlank())) {
+                    repository.saveFinalMergedVideo(activeProject.id, latestFinal)
+                }
+                scannedScenes.forEach { sc ->
+                    val old = prevSceneMap[sc.sceneIndex]
+                    if (old == null || old.localUri != sc.localUri) {
+                        repository.addDownloadedClip(activeProject.id, sc)
+                    }
+                }
+            }
+
+            val resolvedExportedFile = latestFinal?.localPath
+                ?.takeIf { it.isNotBlank() }
+                ?.let { File(it) }
+                ?.takeIf { it.exists() && it.length() > 0L }
+
+            localControlState.update {
+                it.copy(
+                    isFinalClearedByReset = false,
+                    scannedLocalClips = validClips,
+                    scannedSceneClips = scannedScenes,
+                    scannedFinalVideoUri = latestFinal?.localUri,
+                    scannedFinalVideoFileName = latestFinal?.fileName,
+                    exportedVideoFile = resolvedExportedFile ?: it.exportedVideoFile,
+                    localMediaRefreshTick = if (fromUserScan) it.localMediaRefreshTick + 1 else it.localMediaRefreshTick,
+                    scanStatusMessage = if (fromUserScan) "Pemindaian selesai: video terbaru dimuat" else it.scanStatusMessage,
+                    statusBanner = if (fromUserScan) "Pemindaian selesai: video terbaru dimuat" else it.statusBanner
+                )
+            }
+        }
     }
 
     fun mergeFinal30sVideo() {
@@ -2273,9 +2391,15 @@ class KaryaFlowViewModel(
                         } else {
                             prefs.masterStoryBlueprint
                         }
-                        refreshLocalVideos()
+                        val exportedFile = finalClip.localPath.takeIf { it.isNotBlank() }?.let { File(it) }
                         localControlState.update {
                             it.copy(
+                                isFinalClearedByReset = false,
+                                exportedVideoFile = exportedFile,
+                                scannedFinalVideoUri = finalClip.localUri,
+                                scannedFinalVideoFileName = finalClip.fileName,
+                                scanStatusMessage = null,
+                                localMediaRefreshTick = it.localMediaRefreshTick + 1,
                                 isMergingVideo = false,
                                 isLoading = false,
                                 masterStoryBlueprint = updatedBp,
@@ -2284,6 +2408,7 @@ class KaryaFlowViewModel(
                                     if (finalClip.driveBackedUp) " + Backup Google Drive" else ""
                             )
                         }
+                        refreshLocalVideos()
                     },
                     onFailure = { err ->
                         localControlState.update {
@@ -2337,6 +2462,14 @@ class KaryaFlowViewModel(
                 isMergingVideo = false,
                 errorMessage = null,
                 lastFrameUri = null,
+                scannedLocalClips = emptyList(),
+                scannedSceneClips = emptyList(),
+                scannedFinalVideoUri = null,
+                scannedFinalVideoFileName = null,
+                exportedVideoFile = null,
+                isFinalClearedByReset = true,
+                scanStatusMessage = null,
+                localMediaRefreshTick = it.localMediaRefreshTick + 1,
                 manualStepOverride = WorkflowStep.IDE
             )
         }
@@ -2347,9 +2480,9 @@ class KaryaFlowViewModel(
                     videoManager.resetProductionFiles(includeFinalOutputs = true)
                 }
             }
+            lastScannedFileMtimes.clear()
             repository.deleteAllActiveProjects()
             prefs.clearActiveProjectDraft()
-            refreshLocalVideos()
             localControlState.update {
                 it.copy(
                     dramaSeriesProfile = prefs.dramaSeriesProfile,
@@ -2366,6 +2499,14 @@ class KaryaFlowViewModel(
                     isLoading = false,
                     isMergingVideo = false,
                     lastFrameUri = null,
+                    scannedLocalClips = emptyList(),
+                    scannedSceneClips = emptyList(),
+                    scannedFinalVideoUri = null,
+                    scannedFinalVideoFileName = null,
+                    exportedVideoFile = null,
+                    isFinalClearedByReset = true,
+                    scanStatusMessage = null,
+                    localMediaRefreshTick = it.localMediaRefreshTick + 1,
                     manualStepOverride = WorkflowStep.IDE,
                     statusBanner = "Proyek berhasil dihapus & studio direset."
                 )
@@ -2664,6 +2805,13 @@ class KaryaFlowViewModel(
         val lastDriveCleanupTimestamp: Long = 0L,
         val lastDriveCleanupDeletedCount: Int = 0,
         val scannedLocalClips: List<DownloadedClip> = emptyList(),
+        val scannedSceneClips: List<DownloadedClip> = emptyList(),
+        val scannedFinalVideoUri: String? = null,
+        val scannedFinalVideoFileName: String? = null,
+        val exportedVideoFile: File? = null,
+        val isFinalClearedByReset: Boolean = false,
+        val scanStatusMessage: String? = null,
+        val localMediaRefreshTick: Int = 0,
         val manualStepOverride: WorkflowStep? = null,
         val isLoading: Boolean = false,
         val loadingMessage: String = "",

@@ -667,7 +667,8 @@ fun KaryaFlowDashboardScreen(
                                 onProceedToVideoCheck()
                                 activeFolderIndex = 6
                             },
-                            onToggleAutoHybridMode = onToggleAutoHybridMode
+                            onToggleAutoHybridMode = onToggleAutoHybridMode,
+                            onSelectVoiceOption = onSelectVoiceOption
                         )
                     }
                 }
@@ -1033,8 +1034,7 @@ private fun LiveOfficeStatusAndPreviewBar(
 ) {
     val isBusy = state.isLoading || state.isMergingVideo || state.isLoadingTrends || state.autoPromptRunning
     val hasFinalResult = !state.finalVideoFileName.isNullOrBlank() ||
-        !state.finalVideoUri.isNullOrBlank() ||
-        state.scannedLocalClips.any { it.fileName.startsWith("FINAL_", ignoreCase = true) }
+        !state.finalVideoUri.isNullOrBlank()
     val activeEmployeeLabel = when (activeDivisionNumber) {
         1 -> "01 Raka • Konsep"
         2 -> "02 Nadia • Tren"
@@ -1734,41 +1734,41 @@ private fun StudioSetupCard(
                         }
                     }
 
-                    // 6. Suara Narasi Gemini TTS (HANYA untuk Konten Biasa & Konten Jualan)
-                    androidx.compose.animation.AnimatedVisibility(visible = !isDramaMode) {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            SectionMiniLabel("SUARA VOICE-OVER GEMINI")
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                GeminiVoiceOption.entries.forEach { voice ->
-                                    val isSelected = state.selectedVoiceOption == voice
-                                    Surface(
-                                        modifier = Modifier
-                                            .defaultMinSize(minHeight = 44.dp)
-                                            .clickable { onSelectVoiceOption(voice) },
-                                        shape = RoundedCornerShape(12.dp),
-                                        color = if (isSelected) ElevatedIndigo else StudioInputBg,
-                                        border = BorderStroke(
-                                            width = if (isSelected) 1.5.dp else 1.dp,
-                                            color = if (isSelected) CyanGlow else CardBorder
-                                        )
+                    // 6. Suara Narator & Voice-Over Gemini TTS (Aktif untuk Drama Series Ep 1 Hook, Konten Biasa & Jualan)
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SectionMiniLabel(
+                            if (isDramaMode) "SUARA NARATOR DRAMA & VOICE-OVER GEMINI" else "SUARA VOICE-OVER GEMINI"
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            GeminiVoiceOption.entries.forEach { voice ->
+                                val isSelected = state.selectedVoiceOption == voice
+                                Surface(
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 44.dp)
+                                        .clickable { onSelectVoiceOption(voice) },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (isSelected) ElevatedIndigo else StudioInputBg,
+                                    border = BorderStroke(
+                                        width = if (isSelected) 1.5.dp else 1.dp,
+                                        color = if (isSelected) CyanGlow else CardBorder
+                                    )
+                                ) {
+                                    Box(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
+                                        contentAlignment = Alignment.Center
                                     ) {
-                                        Box(
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Text(
-                                                text = voice.label,
-                                                fontSize = 12.sp,
-                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
-                                                color = if (isSelected) CrispWhite else CoolGray,
-                                                maxLines = 1
-                                            )
-                                        }
+                                        Text(
+                                            text = voice.label,
+                                            fontSize = 12.sp,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
+                                            color = if (isSelected) CrispWhite else CoolGray,
+                                            maxLines = 1
+                                        )
                                     }
                                 }
                             }

@@ -28,6 +28,7 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.speech.tts.Voice
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
@@ -201,13 +202,18 @@ class VideoProductionManager(private val context: Context) {
 
         val request = DownloadManager.Request(parsed)
             .setTitle("KARYAFLOW AI • Scene $safeIndex (${sceneDurationSec}s)")
-            .setDescription("Mengunduh klip asli $sceneDurationSec detik ($aspectRatioCode) dari Meta AI")
+            .setDescription("Mengunduh klip asli $sceneDurationSec detik ($aspectRatioCode)")
             .setMimeType("video/mp4")
             .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
             .setDestinationInExternalPublicDir(
                 Environment.DIRECTORY_MOVIES,
                 "KARYAFLOW_AI/$fileName"
             )
+        runCatching {
+            android.webkit.CookieManager.getInstance().getCookie(videoUrl)
+                ?.takeIf { it.isNotBlank() }
+                ?.let { request.addRequestHeader("Cookie", it) }
+        }
 
         val downloadId = downloadManager.enqueue(request)
         pendingDownloads[downloadId] = PendingDownload(
@@ -294,32 +300,58 @@ class VideoProductionManager(private val context: Context) {
             runCatching { downloadManager.remove(dlId) }
         }
         var deletedCount = 0
-        runCatching {
-            val publicDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
-            val folder = File(publicDir, "KARYAFLOW_AI")
-            if (folder.exists() && folder.isDirectory) {
-                folder.listFiles()?.forEach { file ->
-                    val name = file.name
-                    val isSceneClip = name.startsWith("karyaflow_scene_") && name.endsWith(".mp4")
-                    val isLastFrame = name == "last_frame.jpg"
-                    val isFinalOutput = includeFinalOutputs &&
-                        name.startsWith("FINAL_", ignoreCase = true) &&
-                        name.endsWith(".mp4", ignoreCase = true)
-                    val isTempAudio = includeFinalOutputs &&
-                        (name.endsWith(".wav", ignoreCase = true) || name.endsWith(".m4a", ignoreCase = true))
-                    if (isSceneClip || isLastFrame || isFinalOutput || isTempAudio) {
-                        if (file.delete()) {
-                            deletedCount++
-                        }
+
+        fun shouldDeleteMediaFile(fileName: String, allowFinalAndAllTemp: Boolean): Boolean {
+            val lower = fileName.lowercase(Locale.US)
+            val isSceneClip = (lower.startsWith("karyaflow_scene_") || lower.startsWith("scene_")) &&
+                lower.endsWith(".mp4")
+            val isLastFrame = lower == "last_frame.jpg"
+            val isFinalOutput = allowFinalAndAllTemp &&
+                lower.startsWith("final_") &&
+                lower.endsWith(".mp4")
+            val isTempAudio = allowFinalAndAllTemp &&
+                (lower.endsWith(".wav") || lower.endsWith(".m4a"))
+            val isAppTempMedia = allowFinalAndAllTemp &&
+                (lower.startsWith("karyaflow_") || lower.startsWith("tts_")) &&
+                (lower.endsWith(".mp4") || lower.endsWith(".wav") || lower.endsWith(".m4a"))
+            return isSceneClip || isLastFrame || isFinalOutput || isTempAudio || isAppTempMedia
+        }
+
+        fun deleteMatchingMediaRecursive(dir: File, allowFinalAndAllTemp: Boolean, isAppPrivateDir: Boolean): Int {
+            if (!dir.exists() || !dir.isDirectory) return 0
+            var removed = 0
+            val skippedPrivateSubdirs = setOf("databases", "shared_prefs", "no_backup", "code_cache", "app_webview", "webview")
+            dir.listFiles()?.forEach { child ->
+                if (child.isDirectory) {
+                    val dirLower = child.name.lowercase(Locale.US)
+                    if (!isAppPrivateDir || !skippedPrivateSubdirs.any { dirLower.contains(it) }) {
+                        removed += deleteMatchingMediaRecursive(child, allowFinalAndAllTemp, isAppPrivateDir)
+                    }
+                } else if (child.isFile) {
+                    val name = child.name
+                    val matchesPrivateMp4 = isAppPrivateDir && allowFinalAndAllTemp && name.endsWith(".mp4", ignoreCase = true)
+                    if ((matchesPrivateMp4 || shouldDeleteMediaFile(name, allowFinalAndAllTemp)) && child.delete()) {
+                        removed++
                     }
                 }
             }
+            return removed
+        }
 
-            val sceneSelection = "${MediaStore.Video.Media.DISPLAY_NAME} LIKE ?"
+        runCatching {
+            val publicDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
+            listOf(
+                File(publicDir, "KARYAFLOW_AI"),
+                File(publicDir, "KaryaFlow")
+            ).forEach { folder ->
+                deletedCount += deleteMatchingMediaRecursive(folder, includeFinalOutputs, isAppPrivateDir = false)
+            }
+
+            val sceneSelection = "${MediaStore.Video.Media.DISPLAY_NAME} LIKE ? OR ${MediaStore.Video.Media.DISPLAY_NAME} LIKE ?"
             deletedCount += context.contentResolver.delete(
                 MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
                 sceneSelection,
-                arrayOf("karyaflow_scene_%")
+                arrayOf("karyaflow_scene_%", "scene_%")
             )
             if (includeFinalOutputs) {
                 val finalSelection = "${MediaStore.Video.Media.DISPLAY_NAME} LIKE ? OR ${MediaStore.Video.Media.DISPLAY_NAME} LIKE ?"
@@ -330,24 +362,10 @@ class VideoProductionManager(private val context: Context) {
                 )
             }
         }
-        if (includeFinalOutputs) {
-            runCatching {
-                listOf(context.cacheDir, context.filesDir).forEach { dir ->
-                    dir.listFiles()?.forEach { file ->
-                        if (file.isFile) {
-                            val name = file.name
-                            val isTempMedia = name.endsWith(".wav", ignoreCase = true) ||
-                                name.endsWith(".mp4", ignoreCase = true) ||
-                                name.startsWith("karyaflow_", ignoreCase = true) ||
-                                name.startsWith("FINAL_", ignoreCase = true) ||
-                                name.startsWith("tts_", ignoreCase = true)
-                            if (isTempMedia && file.delete()) {
-                                deletedCount++
-                            }
-                        }
-                    }
-                }
-            }
+
+        runCatching {
+            deletedCount += deleteMatchingMediaRecursive(context.cacheDir, includeFinalOutputs, isAppPrivateDir = true)
+            deletedCount += deleteMatchingMediaRecursive(context.filesDir, includeFinalOutputs, isAppPrivateDir = true)
         }
         return deletedCount
     }
@@ -436,13 +454,17 @@ class VideoProductionManager(private val context: Context) {
             runCatching { if (outFile.exists()) outFile.delete() }
         }
 
-        val targetLocale = if (audienceTarget == AudienceTarget.GLOBAL_ENGLISH) {
-            Locale.US
+        val clauses = splitNarrationClausesWithPauses(voiceOverText)
+        if (clauses.isEmpty()) return null
+
+        val segPrefix = "karyaflow_tts_seg_${System.currentTimeMillis()}"
+        val tempClauseFiles = if (clauses.size > 1) {
+            clauses.indices.map { idx -> File(context.cacheDir, "${segPrefix}_$idx.wav") }
         } else {
-            Locale("id", "ID")
+            emptyList()
         }
 
-        val success = withTimeoutOrNull(25_000L) {
+        val success = withTimeoutOrNull(35_000L) {
             withContext(Dispatchers.Main) {
                 suspendCancellableCoroutine { cont ->
                     var ttsInstance: TextToSpeech? = null
@@ -454,44 +476,81 @@ class VideoProductionManager(private val context: Context) {
                             return@TextToSpeech
                         }
 
-                        val langResult = engine.setLanguage(targetLocale)
-                        if (langResult == TextToSpeech.LANG_MISSING_DATA ||
-                            langResult == TextToSpeech.LANG_NOT_SUPPORTED
-                        ) {
-                            engine.language = Locale.getDefault()
-                        }
+                        configureNaturalTtsEngine(engine, audienceTarget, voiceOption)
 
-                        val utteranceId = "karyaflow_tts_export_${System.currentTimeMillis()}"
-                        engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                            override fun onStart(id: String?) = Unit
+                        if (clauses.size <= 1) {
+                            val utteranceId = "karyaflow_tts_export_${System.currentTimeMillis()}"
+                            engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                                override fun onStart(id: String?) = Unit
 
-                            override fun onDone(id: String?) {
-                                if (id == utteranceId) {
-                                    runCatching { engine.shutdown() }
-                                    if (cont.isActive) {
-                                        cont.resume(outFile.exists() && outFile.length() > 0L)
+                                override fun onDone(id: String?) {
+                                    if (id == utteranceId) {
+                                        runCatching { engine.shutdown() }
+                                        if (cont.isActive) {
+                                            cont.resume(outFile.exists() && outFile.length() > 0L)
+                                        }
                                     }
                                 }
-                            }
 
-                            @Deprecated("Deprecated in Java")
-                            override fun onError(id: String?) {
-                                if (id == utteranceId) {
+                                @Deprecated("Deprecated in Java")
+                                override fun onError(id: String?) {
+                                    if (id == utteranceId) {
+                                        runCatching { engine.shutdown() }
+                                        if (cont.isActive) cont.resume(false)
+                                    }
+                                }
+                            })
+
+                            val synthStatus = engine.synthesizeToFile(
+                                clauses.first().first,
+                                Bundle(),
+                                outFile,
+                                utteranceId
+                            )
+                            if (synthStatus != TextToSpeech.SUCCESS) {
+                                runCatching { engine.shutdown() }
+                                if (cont.isActive) cont.resume(false)
+                            }
+                        } else {
+                            fun synthClauseAt(idx: Int) {
+                                val targetFile = tempClauseFiles[idx]
+                                if (targetFile.exists()) targetFile.delete()
+                                val uId = "${segPrefix}_$idx"
+                                val synthStatus = engine.synthesizeToFile(
+                                    clauses[idx].first,
+                                    Bundle(),
+                                    targetFile,
+                                    uId
+                                )
+                                if (synthStatus != TextToSpeech.SUCCESS) {
                                     runCatching { engine.shutdown() }
                                     if (cont.isActive) cont.resume(false)
                                 }
                             }
-                        })
 
-                        val synthStatus = engine.synthesizeToFile(
-                            voiceOverText,
-                            Bundle(),
-                            outFile,
-                            utteranceId
-                        )
-                        if (synthStatus != TextToSpeech.SUCCESS) {
-                            runCatching { engine.shutdown() }
-                            if (cont.isActive) cont.resume(false)
+                            engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                                override fun onStart(id: String?) = Unit
+
+                                override fun onDone(id: String?) {
+                                    val idx = id?.removePrefix("${segPrefix}_")?.toIntOrNull() ?: return
+                                    if (idx + 1 < clauses.size) {
+                                        synthClauseAt(idx + 1)
+                                    } else {
+                                        runCatching { engine.shutdown() }
+                                        if (cont.isActive) {
+                                            cont.resume(tempClauseFiles.all { it.exists() && it.length() > 44L })
+                                        }
+                                    }
+                                }
+
+                                @Deprecated("Deprecated in Java")
+                                override fun onError(id: String?) {
+                                    runCatching { engine.shutdown() }
+                                    if (cont.isActive) cont.resume(false)
+                                }
+                            })
+
+                            synthClauseAt(0)
                         }
                     }
 
@@ -504,6 +563,37 @@ class VideoProductionManager(private val context: Context) {
                 }
             }
         } ?: false
+
+        if (clauses.size > 1) {
+            return try {
+                if (!success) {
+                    null
+                } else {
+                    withContext(Dispatchers.IO) {
+                        val pcmChunks = mutableListOf<ByteArray>()
+                        clauses.forEachIndexed { idx, (_, pauseMs) ->
+                            val pcm = extractPcm16Mono24k(tempClauseFiles[idx])
+                            if (pcm.isNotEmpty()) {
+                                pcmChunks.add(pcm)
+                                if (pauseMs > 0L && idx < clauses.lastIndex) {
+                                    val silenceBytes = (((pauseMs * 24000L) / 1000L) * 2L).toInt().coerceAtLeast(2)
+                                    pcmChunks.add(ByteArray(silenceBytes))
+                                }
+                            }
+                        }
+                        val totalDataSize = pcmChunks.sumOf { it.size }
+                        if (totalDataSize <= 0) return@withContext null
+                        FileOutputStream(outFile).use { fos ->
+                            fos.write(buildWavHeader(totalDataSize = totalDataSize, sampleRate = 24000, channels = 1, bitsPerSample = 16))
+                            pcmChunks.forEach { chunk -> fos.write(chunk) }
+                        }
+                        if (outFile.exists() && outFile.length() > 44L) outFile else null
+                    }
+                }
+            } finally {
+                tempClauseFiles.forEach { f -> runCatching { if (f.exists()) f.delete() } }
+            }
+        }
 
         return if (success && outFile.exists() && outFile.length() > 0L) outFile else null
     }
@@ -1042,19 +1132,70 @@ class VideoProductionManager(private val context: Context) {
         }.getOrDefault(false)
     }
 
+    private data class ScannedClipCandidate(
+        val clip: DownloadedClip,
+        val modifiedAtMs: Long
+    )
+
+    private fun parseClipSceneIndex(fileName: String): Int? {
+        if (!fileName.endsWith(".mp4", ignoreCase = true)) return null
+        if (fileName.startsWith("FINAL_", ignoreCase = true)) return 0
+        val sceneMatch = Regex("""^(?:karyaflow_)?scene_(\d+)(?:-\d+)?\.mp4$""", RegexOption.IGNORE_CASE)
+            .find(fileName.trim())
+        return sceneMatch?.groupValues?.getOrNull(1)?.toIntOrNull()?.takeIf { it in 1..12 }
+    }
+
     fun scanMoviesFolderClips(): List<DownloadedClip> {
-        val results = mutableListOf<DownloadedClip>()
+        val candidates = mutableListOf<ScannedClipCandidate>()
+
+        fun scanDirectory(dir: File, isAppPrivateDir: Boolean) {
+            if (!dir.exists() || !dir.isDirectory) return
+            val skippedPrivateSubdirs = setOf("databases", "shared_prefs", "no_backup", "code_cache", "app_webview", "webview")
+            dir.listFiles()?.forEach { file ->
+                if (file.isDirectory) {
+                    val lower = file.name.lowercase(Locale.US)
+                    if (!isAppPrivateDir || !skippedPrivateSubdirs.any { lower.contains(it) }) {
+                        scanDirectory(file, isAppPrivateDir)
+                    }
+                } else if (file.isFile && file.exists() && file.length() > 0L) {
+                    val sceneIndex = parseClipSceneIndex(file.name) ?: return@forEach
+                    candidates.add(
+                        ScannedClipCandidate(
+                            clip = DownloadedClip(
+                                sceneIndex = sceneIndex,
+                                fileName = file.name,
+                                localUri = Uri.fromFile(file).toString(),
+                                localPath = file.absolutePath
+                            ),
+                            modifiedAtMs = file.lastModified()
+                        )
+                    )
+                }
+            }
+        }
+
+        runCatching {
+            scanDirectory(context.filesDir, isAppPrivateDir = true)
+            scanDirectory(context.cacheDir, isAppPrivateDir = true)
+            val publicDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
+            scanDirectory(File(publicDir, "KARYAFLOW_AI"), isAppPrivateDir = false)
+            scanDirectory(File(publicDir, "KaryaFlow"), isAppPrivateDir = false)
+        }
+
         val projection = arrayOf(
             MediaStore.Video.Media._ID,
             MediaStore.Video.Media.DISPLAY_NAME,
-            MediaStore.Video.Media.DATA
+            MediaStore.Video.Media.DATA,
+            MediaStore.Video.Media.SIZE,
+            MediaStore.Video.Media.DATE_MODIFIED,
+            MediaStore.Video.Media.DATE_ADDED
         )
         val selection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            "${MediaStore.Video.Media.RELATIVE_PATH} LIKE ?"
+            "(${MediaStore.Video.Media.RELATIVE_PATH} LIKE ? OR ${MediaStore.Video.Media.RELATIVE_PATH} LIKE ?)"
         } else {
-            "${MediaStore.Video.Media.DATA} LIKE ?"
+            "(${MediaStore.Video.Media.DATA} LIKE ? OR ${MediaStore.Video.Media.DATA} LIKE ?)"
         }
-        val selectionArgs = arrayOf("%KARYAFLOW_AI%")
+        val selectionArgs = arrayOf("%KARYAFLOW_AI%", "%KaryaFlow%")
 
         runCatching {
             context.contentResolver.query(
@@ -1062,34 +1203,61 @@ class VideoProductionManager(private val context: Context) {
                 projection,
                 selection,
                 selectionArgs,
-                "${MediaStore.Video.Media.DATE_ADDED} DESC"
+                "${MediaStore.Video.Media.DATE_MODIFIED} DESC, ${MediaStore.Video.Media.DATE_ADDED} DESC"
             )?.use { cursor ->
                 val idCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media._ID)
                 val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DISPLAY_NAME)
                 val dataCol = cursor.getColumnIndex(MediaStore.Video.Media.DATA)
+                val sizeCol = cursor.getColumnIndex(MediaStore.Video.Media.SIZE)
+                val modCol = cursor.getColumnIndex(MediaStore.Video.Media.DATE_MODIFIED)
+                val addedCol = cursor.getColumnIndex(MediaStore.Video.Media.DATE_ADDED)
                 while (cursor.moveToNext()) {
                     val id = cursor.getLong(idCol)
                     val name = cursor.getString(nameCol) ?: continue
-                    if (!name.startsWith("FINAL_", ignoreCase = true)) {
-                        continue
-                    }
+                    val sceneIndex = parseClipSceneIndex(name) ?: continue
+                    val size = if (sizeCol >= 0) cursor.getLong(sizeCol) else 1L
+                    if (size <= 0L) continue
                     val path = if (dataCol >= 0) cursor.getString(dataCol) ?: "" else ""
+                    if (path.isNotBlank()) {
+                        val backing = File(path)
+                        if (backing.exists() && backing.length() <= 0L) continue
+                    }
                     val contentUri = ContentUris.withAppendedId(
                         MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
                         id
                     )
-                    results.add(
-                        DownloadedClip(
-                            sceneIndex = 0,
-                            fileName = name,
-                            localUri = contentUri.toString(),
-                            localPath = path
+                    val modSec = when {
+                        modCol >= 0 && cursor.getLong(modCol) > 0L -> cursor.getLong(modCol)
+                        addedCol >= 0 -> cursor.getLong(addedCol)
+                        else -> 0L
+                    }
+                    candidates.add(
+                        ScannedClipCandidate(
+                            clip = DownloadedClip(
+                                sceneIndex = sceneIndex,
+                                fileName = name,
+                                localUri = contentUri.toString(),
+                                localPath = path
+                            ),
+                            modifiedAtMs = modSec * 1000L
                         )
                     )
                 }
             }
         }
-        return results
+
+        val sortedNewestFirst = candidates.sortedByDescending { it.modifiedAtMs }
+        val finalClips = sortedNewestFirst
+            .filter { it.clip.sceneIndex == 0 }
+            .distinctBy { it.clip.fileName.lowercase(Locale.US) }
+            .map { it.clip }
+        val sceneClips = sortedNewestFirst
+            .filter { it.clip.sceneIndex in 1..12 }
+            .distinctBy { it.clip.sceneIndex }
+            .sortedBy { it.clip.sceneIndex }
+            .map { it.clip }
+
+        return finalClips + sceneClips
     }
 
     fun shareSrtSubtitle(srtContent: String, fileName: String = "karyaflow_subtitle.srt") {
@@ -1201,6 +1369,88 @@ class VideoProductionManager(private val context: Context) {
     }
 }
 
+private fun configureNaturalTtsEngine(
+    engine: TextToSpeech,
+    audienceTarget: AudienceTarget,
+    voiceOption: GeminiVoiceOption = GeminiVoiceOption.AOEDE
+) {
+    val targetLocale = if (audienceTarget == AudienceTarget.GLOBAL_ENGLISH) {
+        Locale.US
+    } else {
+        Locale("id", "ID")
+    }
+    val langResult = engine.setLanguage(targetLocale)
+    if (langResult == TextToSpeech.LANG_MISSING_DATA ||
+        langResult == TextToSpeech.LANG_NOT_SUPPORTED
+    ) {
+        engine.language = Locale.getDefault()
+    }
+
+    val bestVoice = runCatching {
+        val candidates = engine.voices.orEmpty().filter { voice ->
+            val vLang = voice.locale?.language.orEmpty()
+            vLang.equals(targetLocale.language, ignoreCase = true)
+        }
+        candidates.maxByOrNull { voice ->
+            var score = 0
+            val vName = voice.name.orEmpty().lowercase(Locale.US)
+            val vCountry = voice.locale?.country.orEmpty()
+            if (targetLocale.language.equals("id", ignoreCase = true) &&
+                (vCountry.equals("ID", ignoreCase = true) || vCountry.isBlank())
+            ) {
+                score += 40
+            } else if (targetLocale.country.isNotBlank() &&
+                vCountry.equals(targetLocale.country, ignoreCase = true)
+            ) {
+                score += 30
+            }
+            if (vName.contains("wavenet")) score += 120
+            if (vName.contains("network")) score += 95
+            if (voice.quality >= Voice.QUALITY_VERY_HIGH) {
+                score += 45
+            } else if (voice.quality >= Voice.QUALITY_HIGH) {
+                score += 25
+            }
+            if (voiceOption.genderTag.equals("Pria", ignoreCase = true) && vName.contains("male") && !vName.contains("female")) {
+                score += 10
+            } else if (voiceOption.genderTag.equals("Wanita", ignoreCase = true) && vName.contains("female")) {
+                score += 10
+            }
+            score
+        }
+    }.getOrNull()
+
+    if (bestVoice != null) {
+        runCatching { engine.voice = bestVoice }
+    }
+    engine.setPitch(0.93f)
+    engine.setSpeechRate(0.92f)
+}
+
+private fun splitNarrationClausesWithPauses(text: String): List<Pair<String, Long>> {
+    val normalized = text.trim().replace(Regex("\\s+"), " ")
+    if (normalized.isBlank()) return emptyList()
+
+    val rawParts = Regex("""[^,.;?!…]+(?:\.\.\.|…|[,.;?!]+)?""")
+        .findAll(normalized)
+        .map { it.value.trim() }
+        .filter { part -> part.any { it.isLetterOrDigit() } }
+        .toList()
+
+    if (rawParts.isEmpty()) return listOf(normalized to 0L)
+
+    return rawParts.mapIndexed { index, clause ->
+        val pauseMs = when {
+            index == rawParts.lastIndex -> 0L
+            clause.endsWith("...") || clause.endsWith("…") -> 360L
+            clause.endsWith(".") || clause.endsWith("!") || clause.endsWith("?") -> 250L
+            clause.endsWith(",") || clause.endsWith(";") -> 170L
+            else -> 140L
+        }
+        clause to pauseMs
+    }
+}
+
 class VoiceOverPlayer(
     private val context: Context,
     private val geminiService: GeminiService? = null
@@ -1211,6 +1461,7 @@ class VoiceOverPlayer(
     private var activeVoiceFile: File? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var playbackJob: Job? = null
+    private var activeFinalUtteranceId: String? = null
 
     private val _isSpeaking = MutableStateFlow(false)
     val isSpeaking: StateFlow<Boolean> = _isSpeaking.asStateFlow()
@@ -1218,18 +1469,16 @@ class VoiceOverPlayer(
     init {
         tts = TextToSpeech(context.applicationContext) { status ->
             if (status == TextToSpeech.SUCCESS) {
-                val idLocale = Locale("id", "ID")
-                val result = tts?.setLanguage(idLocale)
-                if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
-                    tts?.language = Locale.getDefault()
-                }
+                tts?.let { configureNaturalTtsEngine(it, AudienceTarget.INDONESIA, GeminiVoiceOption.AOEDE) }
                 tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {
                         _isSpeaking.value = true
                     }
 
                     override fun onDone(utteranceId: String?) {
-                        _isSpeaking.value = false
+                        if (activeFinalUtteranceId == null || utteranceId == activeFinalUtteranceId) {
+                            _isSpeaking.value = false
+                        }
                     }
 
                     @Deprecated("Deprecated in Java")
@@ -1254,7 +1503,7 @@ class VoiceOverPlayer(
 
         val canUseGeminiTts = !useDemoMode && geminiService != null && geminiService.hasApiKey
         if (!canUseGeminiTts) {
-            speakWithAndroidTts(text, audienceTarget)
+            speakWithAndroidTts(text, audienceTarget, voiceOption)
             return
         }
 
@@ -1274,7 +1523,7 @@ class VoiceOverPlayer(
                 playWavFile(outFile)
             } else {
                 runCatching { if (outFile.exists()) outFile.delete() }
-                speakWithAndroidTts(text, audienceTarget)
+                speakWithAndroidTts(text, audienceTarget, voiceOption)
             }
         }
     }
@@ -1309,27 +1558,38 @@ class VoiceOverPlayer(
         }
     }
 
-    private fun speakWithAndroidTts(text: String, audienceTarget: AudienceTarget) {
-        if (!isReady || text.isBlank()) {
+    private fun speakWithAndroidTts(
+        text: String,
+        audienceTarget: AudienceTarget,
+        voiceOption: GeminiVoiceOption = GeminiVoiceOption.AOEDE
+    ) {
+        val engine = tts
+        if (!isReady || engine == null || text.isBlank()) {
             _isSpeaking.value = false
             return
         }
-        val locale = if (audienceTarget == AudienceTarget.GLOBAL_ENGLISH) {
-            Locale.US
-        } else {
-            Locale("id", "ID")
+        configureNaturalTtsEngine(engine, audienceTarget, voiceOption)
+        val clauses = splitNarrationClausesWithPauses(text)
+        if (clauses.isEmpty()) {
+            _isSpeaking.value = false
+            return
         }
-        val res = tts?.setLanguage(locale)
-        if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
-            tts?.language = Locale.getDefault()
-        }
+        val ts = System.currentTimeMillis()
+        activeFinalUtteranceId = "karyaflow_vo_${ts}_${clauses.lastIndex}"
         _isSpeaking.value = true
-        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "karyaflow_vo_${System.currentTimeMillis()}")
+        clauses.forEachIndexed { index, (clause, pauseMs) ->
+            val mode = if (index == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+            engine.speak(clause, mode, null, "karyaflow_vo_${ts}_$index")
+            if (pauseMs > 0L && index < clauses.lastIndex) {
+                engine.playSilentUtterance(pauseMs, TextToSpeech.QUEUE_ADD, "karyaflow_vo_pause_${ts}_$index")
+            }
+        }
     }
 
     fun stop() {
         playbackJob?.cancel()
         playbackJob = null
+        activeFinalUtteranceId = null
         runCatching {
             mediaPlayer?.stop()
             mediaPlayer?.release()

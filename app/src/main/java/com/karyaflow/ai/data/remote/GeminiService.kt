@@ -83,6 +83,8 @@ class GeminiService(
             "No English narration, no sudden outfit changes, keep exact same outfit and hairstyle for every character across all 6 scenes"
         const val SILENT_VO_ACTING_INSTRUCTION =
             "cinematic silent acting, natural lip movement without speaking aloud, no background voice, no narrator"
+        const val GOOGLE_FLOW_NARRATOR_VOCAL_DIRECTIVE =
+            "expressive human Indonesian drama narrator voice-over with natural breath pauses, emotional warmth, and cinematic storytelling pacing, no robotic TTS tone"
         const val DEFAULT_MASTER_VISUAL_ANCHOR_ID =
             "Indonesian young person in early 20s, short textured black hair, wearing a clean navy blue crewneck t-shirt and dark grey chinos, seated in a warm sunlit modern minimalist Indonesian workspace with light wooden desk and indoor green plant, natural warm daylight from side window, 35mm lens, candid angle"
         const val DEFAULT_MASTER_VISUAL_ANCHOR_GLOBAL =
@@ -380,7 +382,7 @@ class GeminiService(
             cleanAction = if (sceneIndex == 1 && dramaProfile.episodeNumber >= 2) {
                 "direct continuation from Episode ${dramaProfile.episodeNumber - 1} cliffhanger without any character re-introduction or backstory, immediately resuming the physical action and tense reaction in the exact same outfits and room"
             } else if (sceneIndex == 1) {
-                "seconds 0-5 emotional Indonesian Narrator Hook introducing both characters, their relationship, and the incident triggering tonight over a warm establishing shot (no shouting or raw confrontation at second 0); seconds 5-10 visual action of opening and revealing the physical evidence with stunned reaction"
+                "seconds 0-5 emotional Indonesian Narrator Hook introducing both characters, their relationship, and the incident triggering tonight over a warm establishing shot with $GOOGLE_FLOW_NARRATOR_VOCAL_DIRECTIVE (no shouting or raw confrontation at second 0); seconds 5-10 visual action of opening and revealing the physical evidence with stunned reaction"
             } else {
                 "all characters in the same room visibly reacting with continuous blocking and physical prop retrieval before speaking"
             }
@@ -421,7 +423,7 @@ class GeminiService(
             1 -> if (dramaProfile.episodeNumber >= 2) {
                 "10-second continuous video, ${buildEpisodeContinuationDirective(dramaProfile.episodeNumber)} Keep exact same outfit colors, sleeve cuts, hairstyles, and room lighting from Episode ${dramaProfile.episodeNumber - 1}"
             } else {
-                "10-second continuous video, strictly NO angry shouting or raw conflict at second 0: seconds 0-5 establishing intro with clear Indonesian Narrator Hook introducing both characters, their friendship/business relationship, and what triggered tonight; seconds 5-10 smooth visual action opening and revealing the evidence, establishing exact outfit colors, sleeve cuts, positions, and room lighting"
+                "10-second continuous video, strictly NO angry shouting or raw conflict at second 0: seconds 0-5 establishing intro with $GOOGLE_FLOW_NARRATOR_VOCAL_DIRECTIVE introducing both characters, their friendship/business relationship, and what triggered tonight; seconds 5-10 smooth visual action opening and revealing the evidence, establishing exact outfit colors, sleeve cuts, positions, and room lighting"
             }
             6 -> "10-second continuous video, continuing directly from previous scene in the exact same room with every character from previous scene still present and visibly reacting, wearing exact same outfit colors, showing physical retrieval action first before holding any evidence prop (such as ultrasound photo, will, or ring) matching climax dialogue"
             else -> "10-second continuous video, continuing directly from previous scene in the exact same room with every character from previous scene still present and visibly reacting, wearing exact same outfit colors, showing physical retrieval action first before holding any new prop"
@@ -433,13 +435,19 @@ class GeminiService(
             dramaProfile = dramaProfile,
             audienceTarget = audienceTarget
         )
+        val isEp1NarratorScene = sceneIndex == 1 && dramaProfile.episodeNumber <= 1 && voEnabled
         val useSilentActing = voEnabled || dialogDirectiveBlock.isBlank()
         val visualCore = "${aspectRatio.promptPrefix}10-second continuous cinematic video, slow realistic pacing. Exactly 3 people in the room, no background extras, no duplicate reflections: $castDescriptions. Location: $locationClause. $styleClause. $transitionNote: $cleanAction$extrasClause"
 
-        val assembled = if (useSilentActing) {
-            "$visualCore, $SILENT_VO_ACTING_INSTRUCTION, $CLEAN_FRAME_NEGATIVE_REGULAR"
-        } else {
-            "$visualCore, $CLEAN_FRAME_NEGATIVE_REGULAR\n$dialogDirectiveBlock"
+        val assembled = when {
+            isEp1NarratorScene && dialogDirectiveBlock.isNotBlank() ->
+                "$visualCore, $GOOGLE_FLOW_NARRATOR_VOCAL_DIRECTIVE, $CLEAN_FRAME_NEGATIVE_REGULAR\n$dialogDirectiveBlock"
+            isEp1NarratorScene ->
+                "$visualCore, $GOOGLE_FLOW_NARRATOR_VOCAL_DIRECTIVE, $CLEAN_FRAME_NEGATIVE_REGULAR"
+            useSilentActing ->
+                "$visualCore, $SILENT_VO_ACTING_INSTRUCTION, $CLEAN_FRAME_NEGATIVE_REGULAR"
+            else ->
+                "$visualCore, $CLEAN_FRAME_NEGATIVE_REGULAR\n$dialogDirectiveBlock"
         }
         return appendDramaConsistencyLock(assembled)
     }
@@ -1431,12 +1439,12 @@ class GeminiService(
             val scene1RuleEn = if (isContinuation) {
                 "- MANDATORY EPISODE CONTINUATION RULE: $continuationHardRule"
             } else {
-                "- MANDATORY Story Intro / Context Hook in Scene 1 (0-10s): Scene 1 MUST NOT open with raw angry shouting or unexplained confrontation at second 0. Seconds 0-5 MUST begin with an emotional Indonesian Narrator Hook / Establishing Intro (10-14 words in clear Indonesian) introducing who both characters are, their relationship (best friends, business partners, or couple), and the event that triggered tonight. Seconds 5-10 transition into the visual action of opening/revealing the physical evidence with stunned reaction."
+                "- MANDATORY Story Intro / Context Hook in Scene 1 (0-10s): Scene 1 MUST NOT open with raw angry shouting or unexplained confrontation at second 0. Seconds 0-5 MUST begin with an emotional Indonesian Narrator Hook / Establishing Intro (MAX 12-15 words in natural conversational Indonesian drama storytelling, NOT stiff bookish prose) using commas (,) and dramatic ellipsis pauses (...) at emotional tension points, introducing who both characters are, their relationship, and the event triggering tonight. Seconds 5-10 transition into the visual action of opening/revealing the physical evidence with stunned reaction."
             }
             val scene1FormatEn = if (isContinuation) {
                 "9:16 vertical cinematic drama, photorealistic 4K. Exactly [COUNT] people in [LOCATION], no background extras, no duplicate reflections: [EXACT LOCKED CLOTHING & HAIR FROM CHARACTER BIBLE]. Seconds 0-5 (Immediate Direct Continuation of Episode ${targetEpisode - 1} — NO character re-introduction or Episode 1 backstory): Start immediately at the exact physical action and emotional cliffhanger where Episode ${targetEpisode - 1} ended, keeping identical character names, outfits, hairstyles, and setting while [SPEAKER NAME] reacts immediately and speaks briefly: \"[BRIEF LINE]\". Seconds 5-10 (Immediate Consequence): Visual escalation of the confrontation in the exact same room with stunned reactions. Smooth handheld drama camera, consistent lighting, 10-second continuous take. $DRAMA_CONSISTENCY_LOCK."
             } else {
-                "9:16 vertical cinematic drama, photorealistic 4K. Exactly [COUNT] people in [LOCATION], no background extras, no duplicate reflections: [FULL DESCRIPTION OF CLOTHING & HAIR OF ALL CHARACTERS]. Seconds 0-5 (Establishing Intro & Narrator Hook — strictly NO raw angry dialogue at second 0): Warm moody establishing shot introducing both characters together while a calm emotional Indonesian narrator introduces their names, their relationship (sahabat lama / rekan bisnis / pasangan), and the event triggering tonight: \"[EMOTIONAL INDONESIAN NARRATOR HOOK 10-14 WORDS]\". Seconds 5-10 (Visual Evidence Reveal): [SPEAKER NAME] opens/reveals the proof prop with stunned expression and speaks briefly: \"[BRIEF LINE]\". Smooth handheld drama camera, consistent lighting, 10-second continuous take. $DRAMA_CONSISTENCY_LOCK."
+                "9:16 vertical cinematic drama, photorealistic 4K. Exactly [COUNT] people in [LOCATION], no background extras, no duplicate reflections: [FULL DESCRIPTION OF CLOTHING & HAIR OF ALL CHARACTERS]. Seconds 0-5 (Establishing Intro & Narrator Hook — strictly NO raw angry dialogue at second 0): Warm moody establishing shot introducing both characters together with $GOOGLE_FLOW_NARRATOR_VOCAL_DIRECTIVE as an Indonesian drama narrator introduces their names, relationship, and tonight's trigger in flowing conversational Indonesian (MAX 12-15 words with commas and '...' dramatic pauses, e.g. \"[CONVERSATIONAL INDONESIAN NARRATOR HOOK WITH , AND ... PAUSES]\"). Seconds 5-10 (Visual Evidence Reveal): [SPEAKER NAME] opens/reveals the proof prop with stunned expression and speaks briefly: \"[BRIEF LINE]\". Smooth handheld drama camera, consistent lighting, 10-second continuous take. $DRAMA_CONSISTENCY_LOCK."
             }
             """
                 [REQUEST_ID: $requestId | SEED: $requestSeed]
@@ -1499,12 +1507,12 @@ class GeminiService(
             val scene1RuleId = if (isContinuation) {
                 "- ATURAN KERAS LANJUTAN EPISODE $targetEpisode: $continuationHardRule"
             } else {
-                "- WAJIB Pengenalan Cerita / Hook Konteks di Awal Adegan 1 (Detik 0–10): Adegan 1 DILARANG KERAS langsung dibuka dengan dialog marah atau konflik mentah tanpa konteks di detik 0! Detik 0–5 WAJIB dimulai dengan Narrator Hook / Establishing Intro berbahasa Indonesia yang jelas, singkat, dan emosional (memperkenalkan siapa kedua tokoh, hubungan sahabat/rekan bisnis/pasangan mereka, serta kejadian awal yang memicu malam itu), baru disambung detik 5–10 berisi aksi visual membuka/memperlihatkan bukti dan reaksi terkejut."
+                "- WAJIB Pengenalan Cerita / Hook Konteks di Awal Adegan 1 (Detik 0–10): Adegan 1 DILARANG KERAS langsung dibuka dengan dialog marah atau konflik mentah tanpa konteks di detik 0! Detik 0–5 WAJIB dimulai dengan Narrator Hook berbahasa tutur drama Indonesia yang mengalir hangat & emosional (BUKAN bahasa buku kaku), singkat MAKSIMAL 12–15 kata, serta WAJIB memakai tanda koma (,) dan jeda dramatis (...) di titik ketegangan emosi (contoh: \"Lima tahun mereka membangun mimpi bersama... tapi malam ini, satu rahasia menghancurkan segalanya.\"), baru disambung detik 5–10 berisi aksi visual membuka/memperlihatkan bukti dan reaksi terkejut."
             }
             val scene1FormatId = if (isContinuation) {
                 "9:16 vertical cinematic drama, photorealistic 4K. Exactly [JUMLAH] people in [LOKASI], no background extras, no duplicate reflections: [DESKRIPSI PAKAIAN & RAMBUT IDENTIK DARI CHARACTER BIBLE TERKUNCI]. Seconds 0-5 (Direct Continuation of Episode ${targetEpisode - 1} — NO character re-introduction or Episode 1 backstory): Start immediately from the exact physical action and emotional cliffhanger where Episode ${targetEpisode - 1} ended, keeping identical character names, outfits, hairstyles, and setting while [NAMA PEMBICARA] speaks immediately in Indonesian: \"[DIALOG SINGKAT LANJUTAN INDONESIA]\". Seconds 5-10 (Immediate Escalation): [AKSI VISUAL LANJUTAN LANGSUNG] with all characters reacting in the exact same room. Smooth handheld drama camera, consistent lighting, 10-second continuous take. $DRAMA_CONSISTENCY_LOCK."
             } else {
-                "9:16 vertical cinematic drama, photorealistic 4K. Exactly [JUMLAH] people in [LOKASI], no background extras, no duplicate reflections: [DESKRIPSI LENGKAP PAKAIAN & RAMBUT SEMUA KARAKTER]. Seconds 0-5 (Establishing Intro & Narrator Hook — strictly NO raw angry confrontation at second 0): Warm moody establishing shot introducing both characters together while clear emotional Indonesian narrator introduces who they are, their relationship (sahabat lama / rekan bisnis / pasangan), and the initial incident tonight: \"[NARASI HOOK INDONESIA SINGKAT & EMOSIONAL 10-14 KATA]\". Seconds 5-10 (Visual Evidence Action): [AKSI VISUAL MEMBUKA/MELIHAT BUKTI] while [NAMA PEMBICARA] reacts with shock and speaks briefly in Indonesian: \"[DIALOG SINGKAT INDONESIA]\". [KARAKTER LAIN] remains completely silent with mouth tightly closed, reacting emotionally. Smooth handheld drama camera, consistent lighting, 10-second continuous take. $DRAMA_CONSISTENCY_LOCK."
+                "9:16 vertical cinematic drama, photorealistic 4K. Exactly [JUMLAH] people in [LOKASI], no background extras, no duplicate reflections: [DESKRIPSI LENGKAP PAKAIAN & RAMBUT SEMUA KARAKTER]. Seconds 0-5 (Establishing Intro & Narrator Hook — strictly NO raw angry confrontation at second 0): Warm moody establishing shot introducing both characters together with $GOOGLE_FLOW_NARRATOR_VOCAL_DIRECTIVE as Indonesian narrator introduces them in flowing conversational drama Indonesian (MAX 12-15 words with commas and '...' dramatic pauses): \"[NARASI TUTUR INDONESIA BERJEDA ', / ...' MAKS 12-15 KATA]\". Seconds 5-10 (Visual Evidence Action): [AKSI VISUAL MEMBUKA/MELIHAT BUKTI] while [NAMA PEMBICARA] reacts with shock and speaks briefly in Indonesian: \"[DIALOG SINGKAT INDONESIA]\". [KARAKTER LAIN] remains completely silent with mouth tightly closed, reacting emotionally. Smooth handheld drama camera, consistent lighting, 10-second continuous take. $DRAMA_CONSISTENCY_LOCK."
             }
             """
                 [REQUEST_ID: $requestId | SEED: $requestSeed]
@@ -1837,35 +1845,62 @@ $scene1FormatId
 
             if (segment.isNotBlank()) {
                 val fullVisualPrompt = appendDramaConsistencyLock(segment)
+                val allQuotedLines = Regex("""["“]([^"”]{4,240})["”]""")
+                    .findAll(segment)
+                    .map { it.groupValues[1].trim() }
+                    .filter { it.isNotBlank() }
+                    .toList()
+                val explicitNarratorQuote = Regex(
+                    """(?i)(?:narrator|narator)[^"”\n]{0,120}["“]([^"”]{4,240})["”]"""
+                ).find(segment)?.groupValues?.get(1)?.trim()
 
                 val dialogQuoteMatch = Regex("""(?i)(?:says in Indonesian|speaks(?: briefly)? in Indonesian|berkata|bilang|mengatakan|says|dialog|ucapan)\s*[:=]?\s*["“]([^"”]+)["”]""").find(segment)
                     ?: Regex("""["“]([^"”]{4,240})["”]""").findAll(segment).lastOrNull()
 
-                val dialogText = dialogQuoteMatch?.groupValues?.get(1)?.trim()
-                    ?.ifBlank { null }
-                    ?: when {
-                        idx == 1 && isContinuation -> "Jangan diam saja—jelaskan sekarang juga apa maksud semua ini!"
-                        idx == 1 -> "Malam itu dua sahabat lama tak menyangka sepucuk bukti rahasia akan mengubah segalanya."
-                        idx == 6 -> "Kebenaran ini tidak bisa kamu tutupi lagi!"
-                        else -> "Kamu tidak bisa lari dari kenyataan ini!"
-                    }
+                val extractedNarratorVo = if (idx == 1 && !isContinuation) {
+                    explicitNarratorQuote
+                        ?.takeIf { it.isNotBlank() }
+                        ?: if (allQuotedLines.size >= 2) {
+                            allQuotedLines.first()
+                        } else if (allQuotedLines.size == 1 && segment.contains("Seconds 0-5", ignoreCase = true)) {
+                            allQuotedLines.first()
+                        } else {
+                            "Bertahun-tahun mereka saling percaya... tapi malam ini, sepucuk rahasia mengubah segalanya."
+                        }
+                } else {
+                    ""
+                }
+
+                val dialogText = if (idx == 1 && !isContinuation && allQuotedLines.size >= 2) {
+                    allQuotedLines.last()
+                } else {
+                    dialogQuoteMatch?.groupValues?.get(1)?.trim()
+                        ?.ifBlank { null }
+                        ?: when {
+                            idx == 1 && isContinuation -> "Jangan diam saja—jelaskan sekarang juga apa maksud semua ini!"
+                            idx == 1 -> "Apa maksud semua ini... kenapa nama kamu ada di sini?!"
+                            idx == 6 -> "Kebenaran ini tidak bisa kamu tutupi lagi!"
+                            else -> "Kamu tidak bisa lari dari kenyataan ini!"
+                        }
+                }
 
                 val castInScene = finalCast.filter { cName ->
                     segment.contains(cName, ignoreCase = true)
                 }.ifEmpty { finalCast.take(3) }
 
+                val hasNarratorVo = extractedNarratorVo.isNotBlank()
                 parsedScenes.add(
                     ScenePrompt(
                         sceneIndex = idx,
                         timeWindow = defaultTimeWindow(idx, 10),
                         roleLabel = "Adegan $idx",
-                        voiceOverLine = dialogText,
+                        voiceOverLine = if (hasNarratorVo) extractedNarratorVo else dialogText,
                         visualPrompt = fullVisualPrompt,
                         durationSec = 10,
                         referenceType = resolveSceneReferenceType(idx, ContentGoal.DRAMA_SERIES, hasModelPhoto, 0),
                         dialogAktor = dialogText,
-                        narasiVo = "",
-                        voEnabled = false,
+                        narasiVo = extractedNarratorVo,
+                        voEnabled = hasNarratorVo,
                         castInScene = castInScene,
                         backgroundExtras = ""
                     )
@@ -1884,21 +1919,26 @@ $scene1FormatId
             )
             val fallbackDialog = when {
                 idx == 1 && isContinuation -> "Jangan mengelak lagi—katakan yang sebenarnya sekarang!"
-                idx == 1 -> "Malam itu dua sahabat lama dipertemukan oleh rahasia yang baru saja terbuka."
+                idx == 1 -> "Kenapa baru sekarang kamu jujur soal surat ini?!"
                 else -> "Aku tidak akan membiarkan ini berlanjut!"
+            }
+            val fallbackNarrator = if (idx == 1 && !isContinuation) {
+                "Bertahun-tahun mereka saling percaya... tapi malam ini, sepucuk rahasia mengubah segalanya."
+            } else {
+                ""
             }
             parsedScenes.add(
                 ScenePrompt(
                     sceneIndex = idx,
                     timeWindow = defaultTimeWindow(idx, 10),
                     roleLabel = "Adegan $idx",
-                    voiceOverLine = fallbackDialog,
+                    voiceOverLine = fallbackNarrator.ifBlank { fallbackDialog },
                     visualPrompt = fallbackVp,
                     durationSec = 10,
                     referenceType = resolveSceneReferenceType(idx, ContentGoal.DRAMA_SERIES, hasModelPhoto, 0),
                     dialogAktor = fallbackDialog,
-                    narasiVo = "",
-                    voEnabled = false,
+                    narasiVo = fallbackNarrator,
+                    voEnabled = fallbackNarrator.isNotBlank(),
                     castInScene = finalCast.take(3),
                     backgroundExtras = ""
                 )
@@ -2078,17 +2118,17 @@ $scene1FormatId
                 val scene1ArcEn = if (isContinuation) {
                     "- Scene 1 (MANDATORY DIRECT CONTINUATION): $continuationDirective"
                 } else {
-                    "- Scene 1 (MANDATORY Story Intro & Context Hook — NO angry shouting at second 0): Seconds 0-5 MUST open with a brief, emotional Indonesian Narrator Hook / Establishing Intro introducing both characters, their relationship (friendship/business partners/couple), and the event that triggered tonight. Seconds 5-10 transition to visual action opening/revealing the physical evidence with stunned emotion."
+                    "- Scene 1 (MANDATORY Story Intro & Context Hook — NO angry shouting at second 0): Seconds 0-5 MUST open with a brief, emotional Indonesian Narrator Hook (MAX 12-15 words in flowing conversational Indonesian drama storytelling, NOT stiff bookish Indonesian) with commas (,) and dramatic pauses (...) at emotional tension points, introducing both characters, their relationship, and tonight's trigger. Seconds 5-10 transition to visual action opening/revealing the physical evidence with stunned emotion."
                 }
                 val narasiVoRuleEn = if (isContinuation) {
                     "- \"narasiVo\": Keep EMPTY \"\" for Scene 1 (NO Episode 1 recap/narrator intro!) and keep EMPTY \"\" for Scenes 2-6 when direct actor dialogue carries the scene."
                 } else {
-                    "- \"narasiVo\": For Scene 1 seconds 0-5, set to the brief emotional Indonesian/English Narrator Hook; for Scenes 2-6 keep EMPTY \"\" if direct actor dialogue carries the scene!"
+                    "- \"narasiVo\": For Scene 1 seconds 0-5, write a brief flowing conversational Narrator Hook (MAX 12-15 words, with commas ',' and dramatic pauses '...' at emotional tension points, NOT stiff bookish wording); for Scenes 2-6 keep EMPTY \"\" if direct actor dialogue carries the scene!"
                 }
                 val visualPromptRuleEn = if (isContinuation) {
                     "- \"visualPrompt\": Dense English cinematic direction starting with \"${aspectRatio.promptPrefix}10-second continuous cinematic video, slow realistic pacing\", repeating EVERY character's FULL exact locked outfit & hairstyle from [CHARACTER BIBLE] across ALL 6 scenes, explicitly describing Scene 1 starting immediately from the physical action & emotional cliffhanger of Episode ${epNum - 1} (NO Episode 1 re-introduction), always describing physical prop retrieval before holding any new object, and ALWAYS ending with: \"$DRAMA_CONSISTENCY_LOCK.\" (no text/subtitles/captions)."
                 } else {
-                    "- \"visualPrompt\": Dense English cinematic direction starting with \"${aspectRatio.promptPrefix}10-second continuous cinematic video, slow realistic pacing\", repeating EVERY character's FULL exact outfit & color description across ALL 6 scenes, explicitly describing Scene 1's 0-5s establishing intro/narrator hook vs 5-10s evidence reveal action, always describing physical prop retrieval before holding any new object, and ALWAYS ending with: \"$DRAMA_CONSISTENCY_LOCK.\" (no text/subtitles/captions)."
+                    "- \"visualPrompt\": Dense English cinematic direction starting with \"${aspectRatio.promptPrefix}10-second continuous cinematic video, slow realistic pacing\", repeating EVERY character's FULL exact outfit & color description across ALL 6 scenes, explicitly describing Scene 1's 0-5s establishing intro with $GOOGLE_FLOW_NARRATOR_VOCAL_DIRECTIVE vs 5-10s evidence reveal action, always describing physical prop retrieval before holding any new object, and ALWAYS ending with: \"$DRAMA_CONSISTENCY_LOCK.\" (no text/subtitles/captions)."
                 }
                 """
                     $freshRewriteDirective
@@ -2146,17 +2186,17 @@ $scene1FormatId
                 val scene1ArcId = if (isContinuation) {
                     "- Adegan 1 (ATURAN KERAS LANJUTAN LANGSUNG EPISODE $epNum): $continuationDirective"
                 } else {
-                    "- Adegan 1 (WAJIB Pengenalan Cerita / Narrator Hook — Dilarang Marah Mentah di Detik 0): Detik 0–5 WAJIB dimulai dengan pengenalan situasi & hubungan tokoh secara singkat dan emosional (Narrator Hook / Establishing Intro Bahasa Indonesia yang jelas: siapa kedua tokoh, hubungan sahabat/rekan bisnis/pasangan mereka, dan kejadian pemicu malam itu). Baru disambung Detik 5–10 aksi visual membuka/memperlihatkan bukti dengan ekspresi terkejut."
+                    "- Adegan 1 (WAJIB Pengenalan Cerita / Narrator Hook — Dilarang Marah Mentah di Detik 0): Detik 0–5 WAJIB dimulai dengan narasi tutur drama Indonesia yang mengalir hangat & emosional (BUKAN bahasa buku kaku), singkat MAKSIMAL 12–15 kata dengan tanda koma (,) dan jeda dramatis (...) di titik ketegangan emosi (contoh: \"Lima tahun mereka membangun usaha bersama... tapi malam ini, satu amplop membongkar segalanya.\"). Baru disambung Detik 5–10 aksi visual membuka/memperlihatkan bukti dengan ekspresi terkejut."
                 }
                 val narasiVoRuleId = if (isContinuation) {
                     "- \"narasiVo\": KOSONGKAN \"\" di Adegan 1 (DILARANG mengulang narasi perkenalan Episode 1!) dan kosongkan \"\" di Adegan 2–6 jika adegan cukup kuat dengan dialog langsung!"
                 } else {
-                    "- \"narasiVo\": Khusus Adegan 1 detik 0–5 isi dengan Narrator Hook singkat Bahasa Indonesia yang memperkenalkan kedua tokoh & pemicu malam itu; untuk Adegan 2–6 kosongkan \"\" jika adegan cukup kuat dengan dialog langsung!"
+                    "- \"narasiVo\": Khusus Adegan 1 detik 0–5 isi dengan Narrator Hook Bahasa Indonesia bergaya tutur drama yang mengalir & emosional (MAKSIMAL 12–15 kata, BUKAN bahasa buku kaku, WAJIB pakai koma ',' dan jeda dramatis '...' di titik ketegangan emosi); untuk Adegan 2–6 kosongkan \"\" jika adegan cukup kuat dengan dialog langsung!"
                 }
                 val visualPromptRuleId = if (isContinuation) {
                     "- \"visualPrompt\": Arahan sinematik Bahasa Inggris padat diawali \"${aspectRatio.promptPrefix}10-second continuous cinematic video, slow realistic pacing\", WAJIB mengulang deskripsi nama, wajah, gaya rambut & warna baju TERKUNCI dari [CHARACTER BIBLE] di seluruh adegan 1–6, memulai Adegan 1 detik 0–5 langsung dari aksi fisik & cliffhanger Episode ${epNum - 1} (TANPA perkenalan ulang), menuliskan aksi fisik mengambil properti sebelum benda dipegang, dan WAJIB diakhiri: \"$DRAMA_CONSISTENCY_LOCK.\" (tanpa teks/subtitle di layar)."
                 } else {
-                    "- \"visualPrompt\": Arahan sinematik Bahasa Inggris padat diawali \"${aspectRatio.promptPrefix}10-second continuous cinematic video, slow realistic pacing\", WAJIB mengulang deskripsi warna baju lengkap setiap karakter di seluruh adegan 1–6, membagi fase 0-5s Establishing Intro/Narrator Hook & 5-10s membuka bukti di Adegan 1, menuliskan aksi fisik mengambil properti sebelum benda dipegang, dan WAJIB diakhiri: \"$DRAMA_CONSISTENCY_LOCK.\" (tanpa teks/subtitle di layar)."
+                    "- \"visualPrompt\": Arahan sinematik Bahasa Inggris padat diawali \"${aspectRatio.promptPrefix}10-second continuous cinematic video, slow realistic pacing\", WAJIB mengulang deskripsi warna baju lengkap setiap karakter di seluruh adegan 1–6, membagi fase 0-5s Establishing Intro/Narrator Hook (sertakan \"$GOOGLE_FLOW_NARRATOR_VOCAL_DIRECTIVE\") & 5-10s membuka bukti di Adegan 1, menuliskan aksi fisik mengambil properti sebelum benda dipegang, dan WAJIB diakhiri: \"$DRAMA_CONSISTENCY_LOCK.\" (tanpa teks/subtitle di layar)."
                 }
                 """
                     $freshRewriteDirective
@@ -2751,9 +2791,9 @@ $scene1FormatId
             if (cleanScript.isBlank()) throw IllegalArgumentException("Teks Voice Over kosong.")
 
             val deliveryDirection = if (audienceTarget == AudienceTarget.GLOBAL_ENGLISH) {
-                "Speak in a natural, expressive NATIVE ENGLISH storytelling voice (${storyGenre.ttsMoodEn}) with crisp pacing:\n\n$cleanScript"
+                "Read the following English drama narration with a warm, deep, natural human storyteller voice, rich emotion, dramatic breath pauses, and absolutely no robotic tone (${storyGenre.ttsMoodEn}):\n\n$cleanScript"
             } else {
-                "Ucapkan dalam Bahasa Indonesia natural (${storyGenre.ttsMoodId}) yang jernih, penuh penghayatan, dan berkarakter:\n\n$cleanScript"
+                "Bacakan narasi Bahasa Indonesia berikut dengan suara pencerita drama yang hangat, dalam, natural, penuh emosi, berjeda dramatis (${storyGenre.ttsMoodId}), dan sama sekali tidak terdengar seperti robot:\n\n$cleanScript"
             }
 
             val bodyJson = JSONObject().apply {
@@ -3686,14 +3726,14 @@ $scene1FormatId
             val narasiDrama = when {
                 isDrama && idx == 1 && epNum >= 2 -> ""
                 isDrama && idx == 1 -> if (isEnglish) {
-                    "$n1 and $n2 were trusted business partners for years, until one late-night message exposed a secret."
+                    "$n1 and $n2 built their dream together for years... yet tonight, one message shatters everything."
                 } else {
-                    "$n1 dan $n2 adalah sahabat sekaligus rekan bisnis tepercaya, hingga pesan tengah malam itu membongkar sebuah pengkhianatan."
+                    "$n1 dan $n2 bertahun-tahun membangun mimpi bersama... tapi malam ini, satu pesan membongkar segalanya."
                 }
                 isDrama && idx == 4 -> if (isEnglish) {
-                    "Only then did everyone realize the second copy was hidden in plain sight all week."
+                    "Only then did everyone realize... the original copy was hidden in plain sight, all along."
                 } else {
-                    "Di detik itulah ia sadar salinan asli perjanjian memang sengaja disembunyikan sejak minggu lalu."
+                    "Saat itulah ia sadar... salinan aslinya memang sengaja disembunyikan, sejak awal."
                 }
                 else -> ""
             }
@@ -3702,7 +3742,7 @@ $scene1FormatId
                 isDrama && idx == 1 && epNum >= 2 ->
                     "${modelIdentityLock}direct continuation starting immediately from the exact physical action and emotional cliffhanger where Episode ${epNum - 1} ended (NO character re-introduction or backstory): $n1 grips the drawer handle as the second key lies exposed while $n2 and $n3 freeze beside the doorway in the exact same outfits and room"
                 isDrama && idx == 1 ->
-                    "${modelIdentityLock}0-5s warm moody establishing shot introducing $n1 and $n2 as close friends and business partners at their desk while calm emotional Indonesian narrator explains the backstory triggering tonight (strictly NO shouting or raw confrontation at second 0); 5-10s $n1 slowly opens a wooden evidence box on the table to reveal a missing document while $n2 and $n3 react in stunned silence"
+                    "${modelIdentityLock}0-5s warm moody establishing shot introducing $n1 and $n2 as close friends and business partners at their desk with $GOOGLE_FLOW_NARRATOR_VOCAL_DIRECTIVE explaining the backstory triggering tonight (strictly NO shouting or raw confrontation at second 0); 5-10s $n1 slowly opens a wooden evidence box on the table to reveal a missing document while $n2 and $n3 react in stunned silence"
                 isDrama && idx == 2 ->
                     "${modelIdentityLock}over-the-shoulder shot in the same room as $n2 reacts defensively while $n1 and $n3 stay visible beside the table"
                 isDrama && idx == 3 ->

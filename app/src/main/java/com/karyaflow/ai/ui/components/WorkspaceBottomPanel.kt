@@ -100,6 +100,7 @@ import com.karyaflow.ai.domain.model.ContentGoal
 import com.karyaflow.ai.domain.model.DramaEpisodeOutline
 import com.karyaflow.ai.domain.model.DramaSeriesProfile
 import com.karyaflow.ai.domain.model.EpisodeProductionStatus
+import com.karyaflow.ai.domain.model.GeminiVoiceOption
 import com.karyaflow.ai.domain.model.MasterStoryBlueprint
 import com.karyaflow.ai.domain.model.NichePreset
 import com.karyaflow.ai.domain.model.ScheduleSlot
@@ -1272,7 +1273,8 @@ fun ProductionWorkspaceSection(
     onToggleBurnSubtitleOverlay: (Boolean) -> Unit,
     onMergeFinal30sVideo: () -> Unit,
     onProceedToVideoCheck: () -> Unit,
-    onToggleAutoHybridMode: (Boolean) -> Unit = {}
+    onToggleAutoHybridMode: (Boolean) -> Unit = {},
+    onSelectVoiceOption: (GeminiVoiceOption) -> Unit = {}
 ) {
     val context = LocalContext.current
     val isDrama = state.contentGoal == ContentGoal.DRAMA_SERIES
@@ -1637,12 +1639,47 @@ fun ProductionWorkspaceSection(
 
     // Voice Over & Subtitle Controls
     Text(
-        text = "AUDIO NARASI (${state.selectedVoiceOption.voiceName.uppercase()}) & SUBTITLE",
+        text = "AUDIO NARASI GEMINI (${state.selectedVoiceOption.label}) & SUBTITLE",
         fontSize = 11.sp,
         fontWeight = FontWeight.Bold,
         letterSpacing = 0.6.sp,
         color = CoolGray
     )
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        GeminiVoiceOption.entries.forEach { voice ->
+            val isSelected = state.selectedVoiceOption == voice
+            Surface(
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 40.dp)
+                    .clickable { onSelectVoiceOption(voice) },
+                shape = RoundedCornerShape(10.dp),
+                color = if (isSelected) ElevatedIndigo else StudioInputBg,
+                border = BorderStroke(
+                    width = if (isSelected) 1.5.dp else 1.dp,
+                    color = if (isSelected) CyanGlow else CardBorder
+                )
+            ) {
+                Box(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = voice.label,
+                        fontSize = 11.sp,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
+                        color = if (isSelected) CrispWhite else CoolGray,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
 
     val speakableVoPreview = remember(state.voiceOverText, state.scenes, isDrama) {
         if (!isDrama) {
@@ -1720,6 +1757,7 @@ fun ProductionWorkspaceSection(
                     val endSec = scene.sceneIndex * durSec
                     val timeLabel = String.format("%02d:%02d - %02d:%02d", startSec / 60, startSec % 60, endSec / 60, endSec % 60)
                     val roleText = if (scene.roleLabel.isNotBlank()) " — ${scene.roleLabel}" else ""
+                    val engine = resolveRenderEngineForScene(scene.sceneIndex, state.autoHybridMode)
                     val formattedPrompt = buildFinalMetaAiPrompt(
                         scene = scene,
                         refPrefix = "",
@@ -1727,9 +1765,9 @@ fun ProductionWorkspaceSection(
                         storyGenre = state.selectedGenre,
                         contentGoal = state.contentGoal,
                         audienceTarget = state.audienceTarget,
-                        episodeNumber = state.dramaSeriesProfile.episodeNumber
+                        episodeNumber = state.dramaSeriesProfile.episodeNumber,
+                        engine = engine
                     )
-                    val engine = resolveRenderEngineForScene(scene.sceneIndex, state.autoHybridMode)
                     if (isDrama) {
                         val dlg = scene.dialogAktor.ifBlank { scene.voiceOverLine }
                         val voPart = if (scene.voEnabled && scene.narasiVo.isNotBlank()) "\n[Narasi VO]: ${scene.narasiVo}" else "\n[Narasi VO]: (Tanpa VO — Fokus Dialog Aktor)"
@@ -1767,7 +1805,8 @@ fun ProductionWorkspaceSection(
                 storyGenre = state.selectedGenre,
                 contentGoal = state.contentGoal,
                 audienceTarget = state.audienceTarget,
-                episodeNumber = state.dramaSeriesProfile.episodeNumber
+                episodeNumber = state.dramaSeriesProfile.episodeNumber,
+                engine = sceneEngine
             )
             Surface(
                 shape = RoundedCornerShape(12.dp),
@@ -2235,15 +2274,16 @@ private fun VideoCheckWorkspaceSection(
             .sortedBy { it.sceneIndex }
             .distinctBy { it.sceneIndex }
     }
-    val finalVideoClip = remember(state.finalVideoUri, state.finalVideoFileName, state.scannedLocalClips, totalSeconds) {
-        if (!state.finalVideoUri.isNullOrBlank()) {
+    val finalVideoClip = remember(state.finalVideoUri, state.finalVideoFileName, totalSeconds) {
+        val uri = state.finalVideoUri
+        if (!uri.isNullOrBlank()) {
             com.karyaflow.ai.domain.model.DownloadedClip(
                 sceneIndex = 0,
                 fileName = state.finalVideoFileName ?: "FINAL_${totalSeconds}s.mp4",
-                localUri = state.finalVideoUri
+                localUri = uri
             )
         } else {
-            state.scannedLocalClips.firstOrNull { it.fileName.startsWith("FINAL_", ignoreCase = true) }
+            null
         }
     }
     val previewItems = remember(finalVideoClip, sceneClips) {
@@ -2253,7 +2293,7 @@ private fun VideoCheckWorkspaceSection(
         }
     }
 
-    var selectedClipIdx by remember(previewItems.size) { mutableIntStateOf(0) }
+    var selectedClipIdx by remember(previewItems.size, state.localMediaRefreshTick) { mutableIntStateOf(0) }
     val activeClip = previewItems.getOrNull(selectedClipIdx)
 
     Row(
@@ -2270,7 +2310,7 @@ private fun VideoCheckWorkspaceSection(
                 color = CyanGlow
             )
             Text(
-                text = activeClip?.fileName ?: "Movies/KARYAFLOW_AI/",
+                text = activeClip?.fileName ?: "Belum ada file video aktif",
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,
                 color = CrispWhite,
@@ -2284,13 +2324,20 @@ private fun VideoCheckWorkspaceSection(
             shape = RoundedCornerShape(10.dp),
             border = BorderStroke(1.dp, CardBorder)
         ) {
-            Icon(Icons.Rounded.Refresh, contentDescription = null, tint = CyanGlow, modifier = Modifier.size(14.dp))
-            Spacer(modifier = Modifier.width(4.dp))
-            Text("Scan", fontSize = 11.sp, color = CrispWhite)
+            Text("↻ Scan", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = CrispWhite)
         }
     }
 
-    // Timeline Clip Strip
+    state.scanStatusMessage?.takeIf { it.isNotBlank() }?.let { scanMsg ->
+        Text(
+            text = scanMsg,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+            color = if (scanMsg.contains("dimuat", ignoreCase = true)) StudioEmerald else StudioAmber
+        )
+    }
+
+    // Timeline Clip Strip (Chip Final hanya tampil jika finalVideoUri != null)
     if (previewItems.isNotEmpty()) {
         Row(
             modifier = Modifier
@@ -2347,10 +2394,30 @@ private fun VideoCheckWorkspaceSection(
         }
     }
 
-    ExoVideoPlayer(
-        videoUriString = activeClip?.localUri.orEmpty(),
-        aspectRatio = aspectOption.ratioFloat
-    )
+    if (finalVideoClip == null) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            color = StudioInputBg,
+            border = BorderStroke(1.dp, CardBorder)
+        ) {
+            Text(
+                text = "Belum ada video final. Selesaikan render & penggabungan klip di 05 Bima terlebih dahulu.",
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 22.dp),
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                color = CoolGray
+            )
+        }
+    }
+
+    if (activeClip != null) {
+        ExoVideoPlayer(
+            videoUriString = activeClip.localUri,
+            aspectRatio = aspectOption.ratioFloat,
+            refreshKey = state.localMediaRefreshTick
+        )
+    }
 
     if (sceneClips.size >= scCount) {
         SubtitleOverlaySwitchCard(
@@ -4406,10 +4473,8 @@ fun FinalExportFolderSection(
             .sortedBy { it.sceneIndex }
             .distinctBy { it.sceneIndex }
     }
-    val hasFinalClip = !state.finalVideoUri.isNullOrBlank() ||
-        state.scannedLocalClips.any { it.fileName.startsWith("FINAL_", ignoreCase = true) }
+    val hasFinalClip = !state.finalVideoUri.isNullOrBlank()
     val finalFileName = state.finalVideoFileName
-        ?: state.scannedLocalClips.firstOrNull { it.fileName.startsWith("FINAL_", ignoreCase = true) }?.fileName
         ?: "FINAL_${totalSeconds}s.mp4"
 
     var showResetDialog by remember { mutableStateOf(false) }

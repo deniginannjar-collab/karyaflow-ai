@@ -223,7 +223,7 @@ class MainActivity : ComponentActivity() {
                     onToggleAutoHybridMode = viewModel::toggleAutoHybridMode,
                     onMergeFinal30sVideo = viewModel::mergeFinal30sVideo,
                     onProceedToVideoCheck = viewModel::proceedToVideoCheck,
-                    onRefreshLocalClips = viewModel::refreshLocalVideos,
+                    onRefreshLocalClips = { viewModel.refreshLocalVideos(fromUserScan = true) },
                     onApproveVideo = viewModel::approveVideoAndGenerateCaptions,
                     onRepeatProduction = viewModel::repeatProduction,
                     onToggleScheduleAutoUpload = viewModel::toggleScheduleAutoUpload,

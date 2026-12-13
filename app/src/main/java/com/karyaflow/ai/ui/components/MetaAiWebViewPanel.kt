@@ -132,6 +132,25 @@ class AndroidVideoBridge(
     }
 
     @JavascriptInterface
+    fun onVideoGenerated(sceneIndex: Int, videoUrl: String) {
+        if (videoUrl.startsWith("https://") || videoUrl.startsWith("http://") || videoUrl.startsWith("data:")) {
+            onVideoReadyCallback(sceneIndex, "", videoUrl)
+        }
+    }
+
+    @JavascriptInterface
+    fun onVideoBlobGenerated(sceneIndex: Int, base64Data: String) {
+        val trimmed = base64Data.trim()
+        if (trimmed.isBlank()) return
+        val normalized = if (trimmed.startsWith("data:", ignoreCase = true)) {
+            trimmed
+        } else {
+            "data:video/mp4;base64,$trimmed"
+        }
+        onVideoReadyCallback(sceneIndex, "", normalized)
+    }
+
+    @JavascriptInterface
     fun onScenePromptError(sceneIndex: Int, token: String, reason: String) {
         onScenePromptErrorCallback(sceneIndex, token, reason)
     }
@@ -361,7 +380,7 @@ fun MetaAiWebViewPanel(
                 isWaitingForVideo = true
                 webViewRef?.let { wv ->
                     wv.evaluateJavascript(
-                        "window.__karyaflowStop = true; window.__karyaflowAutoCheckPending = false; if (window.__karyaflowPrepareTimer) { clearInterval(window.__karyaflowPrepareTimer); window.__karyaflowPrepareTimer = null; } if (window.__karyaflowFlowPrepTimer) { clearInterval(window.__karyaflowFlowPrepTimer); window.__karyaflowFlowPrepTimer = null; } if (window.__karyaflowPollTimer) { clearInterval(window.__karyaflowPollTimer); window.__karyaflowPollTimer = null; }",
+                        "window.__karyaflowStop = true; window.__karyaflowAutoCheckPending = false; if (window.__karyaflowPrepareTimer) { clearInterval(window.__karyaflowPrepareTimer); window.__karyaflowPrepareTimer = null; } if (window.__karyaflowFlowPrepTimer) { clearInterval(window.__karyaflowFlowPrepTimer); window.__karyaflowFlowPrepTimer = null; } if (window.__karyaflowPollTimer) { clearInterval(window.__karyaflowPollTimer); window.__karyaflowPollTimer = null; } if (window.__karyaflowFlowObserver) { try { window.__karyaflowFlowObserver.disconnect(); } catch (e) {} window.__karyaflowFlowObserver = null; }",
                         null
                     )
                     wv.loadUrl(VideoRenderEngine.META_AI.targetUrl)
@@ -443,7 +462,7 @@ fun MetaAiWebViewPanel(
             isWaitingForVideo = true
             currentAutomationStatus = "Mengalihkan WebView ke ${targetEngine.badgeLabel} untuk Scene $sceneIdx/${sceneList.size}..."
             targetWebView.evaluateJavascript(
-                "window.__karyaflowStop = true; window.__karyaflowAutoCheckPending = false; if (window.__karyaflowPrepareTimer) { clearInterval(window.__karyaflowPrepareTimer); window.__karyaflowPrepareTimer = null; } if (window.__karyaflowFlowPrepTimer) { clearInterval(window.__karyaflowFlowPrepTimer); window.__karyaflowFlowPrepTimer = null; } if (window.__karyaflowPollTimer) { clearInterval(window.__karyaflowPollTimer); window.__karyaflowPollTimer = null; }",
+                "window.__karyaflowStop = true; window.__karyaflowAutoCheckPending = false; if (window.__karyaflowPrepareTimer) { clearInterval(window.__karyaflowPrepareTimer); window.__karyaflowPrepareTimer = null; } if (window.__karyaflowFlowPrepTimer) { clearInterval(window.__karyaflowFlowPrepTimer); window.__karyaflowFlowPrepTimer = null; } if (window.__karyaflowPollTimer) { clearInterval(window.__karyaflowPollTimer); window.__karyaflowPollTimer = null; } if (window.__karyaflowFlowObserver) { try { window.__karyaflowFlowObserver.disconnect(); } catch (e) {} window.__karyaflowFlowObserver = null; }",
                 null
             )
             targetWebView.loadUrl(targetEngine.targetUrl)
@@ -523,7 +542,7 @@ fun MetaAiWebViewPanel(
         onToggleAutoPrompt(false)
         currentAutomationStatus = "Antrean produksi dihentikan (Scene $currentQueueIndex)."
         webViewRef?.evaluateJavascript(
-            "window.__karyaflowStop = true; window.__karyaflowActiveSlot = 0; window.__karyaflowToken = ''; if (window.__karyaflowPrepareTimer) { clearInterval(window.__karyaflowPrepareTimer); window.__karyaflowPrepareTimer = null; } if (window.__karyaflowFlowPrepTimer) { clearInterval(window.__karyaflowFlowPrepTimer); window.__karyaflowFlowPrepTimer = null; } if (window.__karyaflowPollTimer) { clearInterval(window.__karyaflowPollTimer); window.__karyaflowPollTimer = null; }",
+            "window.__karyaflowStop = true; window.__karyaflowActiveSlot = 0; window.__karyaflowToken = ''; if (window.__karyaflowPrepareTimer) { clearInterval(window.__karyaflowPrepareTimer); window.__karyaflowPrepareTimer = null; } if (window.__karyaflowFlowPrepTimer) { clearInterval(window.__karyaflowFlowPrepTimer); window.__karyaflowFlowPrepTimer = null; } if (window.__karyaflowPollTimer) { clearInterval(window.__karyaflowPollTimer); window.__karyaflowPollTimer = null; } if (window.__karyaflowFlowObserver) { try { window.__karyaflowFlowObserver.disconnect(); } catch (e) {} window.__karyaflowFlowObserver = null; }",
             null
         )
         Unit
@@ -543,7 +562,7 @@ fun MetaAiWebViewPanel(
         onToggleAutoPrompt(false)
         webViewRef?.stopLoading()
         webViewRef?.evaluateJavascript(
-            "window.__karyaflowStop = true; window.__karyaflowActiveSlot = 0; window.__karyaflowToken = ''; window.__karyaflowAutoCheckPending = false; if (window.__karyaflowPrepareTimer) { clearInterval(window.__karyaflowPrepareTimer); window.__karyaflowPrepareTimer = null; } if (window.__karyaflowFlowPrepTimer) { clearInterval(window.__karyaflowFlowPrepTimer); window.__karyaflowFlowPrepTimer = null; } if (window.__karyaflowPollTimer) { clearInterval(window.__karyaflowPollTimer); window.__karyaflowPollTimer = null; } window.__karyaflowReportedUrls = new Set(); window.__karyaflowSubmittedTokens = new Set();",
+            "window.__karyaflowStop = true; window.__karyaflowActiveSlot = 0; window.__karyaflowToken = ''; window.__karyaflowAutoCheckPending = false; if (window.__karyaflowPrepareTimer) { clearInterval(window.__karyaflowPrepareTimer); window.__karyaflowPrepareTimer = null; } if (window.__karyaflowFlowPrepTimer) { clearInterval(window.__karyaflowFlowPrepTimer); window.__karyaflowFlowPrepTimer = null; } if (window.__karyaflowPollTimer) { clearInterval(window.__karyaflowPollTimer); window.__karyaflowPollTimer = null; } if (window.__karyaflowFlowObserver) { try { window.__karyaflowFlowObserver.disconnect(); } catch (e) {} window.__karyaflowFlowObserver = null; } window.__karyaflowReportedUrls = new Set(); window.__karyaflowSubmittedTokens = new Set();",
             null
         )
         val reloadEngine = resolveRenderEngineForScene(1, latestAutoHybridMode)
@@ -1216,7 +1235,8 @@ fun MetaAiWebViewPanel(
                                                 storyGenre = selectedGenre,
                                                 contentGoal = contentGoal,
                                                 audienceTarget = audienceTarget,
-                                                episodeNumber = episodeNumber
+                                                episodeNumber = episodeNumber,
+                                                engine = targetEngine
                                             )
                                             onCopyPromptText("Prompt Scene ${target.sceneIndex} ${targetEngine.badgeLabel}", composed)
                                             webViewRef?.evaluateJavascript(
@@ -1227,7 +1247,8 @@ fun MetaAiWebViewPanel(
                                                     storyGenre = selectedGenre,
                                                     contentGoal = contentGoal,
                                                     audienceTarget = audienceTarget,
-                                                    episodeNumber = episodeNumber
+                                                    episodeNumber = episodeNumber,
+                                                    engine = targetEngine
                                                 ),
                                                 null
                                             )
@@ -1430,7 +1451,7 @@ fun MetaAiAutoWebView(
         onDispose {
             runCatching {
                 createdWebView?.evaluateJavascript(
-                    "window.__karyaflowStop = true; if (window.__karyaflowPrepareTimer) { clearInterval(window.__karyaflowPrepareTimer); window.__karyaflowPrepareTimer = null; } if (window.__karyaflowFlowPrepTimer) { clearInterval(window.__karyaflowFlowPrepTimer); window.__karyaflowFlowPrepTimer = null; } if (window.__karyaflowPollTimer) { clearInterval(window.__karyaflowPollTimer); window.__karyaflowPollTimer = null; }",
+                    "window.__karyaflowStop = true; if (window.__karyaflowPrepareTimer) { clearInterval(window.__karyaflowPrepareTimer); window.__karyaflowPrepareTimer = null; } if (window.__karyaflowFlowPrepTimer) { clearInterval(window.__karyaflowFlowPrepTimer); window.__karyaflowFlowPrepTimer = null; } if (window.__karyaflowPollTimer) { clearInterval(window.__karyaflowPollTimer); window.__karyaflowPollTimer = null; } if (window.__karyaflowFlowObserver) { try { window.__karyaflowFlowObserver.disconnect(); } catch (e) {} window.__karyaflowFlowObserver = null; }",
                     null
                 )
                 createdWebView?.stopLoading()
@@ -1497,32 +1518,31 @@ fun MetaAiAutoWebView(
                     }
                 settings.userAgentString = chromeUa
 
-                addJavascriptInterface(
-                    AndroidVideoBridge(
-                        onPrepareSceneUploadCallback = { sceneIdx ->
-                            activeSceneRef.set(sceneIdx.coerceIn(1, latestMaxSceneCount))
-                        },
-                        onVideoReadyCallback = { idx, token, url ->
-                            post { latestOnVideoReady(idx, token, url) }
-                        },
-                        onScenePromptErrorCallback = { idx, token, reason ->
-                            post { latestOnScenePromptError(idx, token, reason) }
-                        },
-                        onLoginAutoFilledCallback = {
-                            post { latestOnLoginAutoFilled() }
-                        },
-                        onMetaAiReadyForAutoStartCallback = {
-                            post { latestOnMetaAiReadyForAutoStart() }
-                        },
-                        onMetaAiLoginRequiredCallback = {
-                            post { latestOnMetaAiLoginRequired() }
-                        },
-                        onFlowQuotaExhaustedCallback = {
-                            post { latestOnFlowQuotaExhausted() }
-                        }
-                    ),
-                    "AndroidVideoBridge"
+                val videoBridge = AndroidVideoBridge(
+                    onPrepareSceneUploadCallback = { sceneIdx ->
+                        activeSceneRef.set(sceneIdx.coerceIn(1, latestMaxSceneCount))
+                    },
+                    onVideoReadyCallback = { idx, token, url ->
+                        post { latestOnVideoReady(idx, token, url) }
+                    },
+                    onScenePromptErrorCallback = { idx, token, reason ->
+                        post { latestOnScenePromptError(idx, token, reason) }
+                    },
+                    onLoginAutoFilledCallback = {
+                        post { latestOnLoginAutoFilled() }
+                    },
+                    onMetaAiReadyForAutoStartCallback = {
+                        post { latestOnMetaAiReadyForAutoStart() }
+                    },
+                    onMetaAiLoginRequiredCallback = {
+                        post { latestOnMetaAiLoginRequired() }
+                    },
+                    onFlowQuotaExhaustedCallback = {
+                        post { latestOnFlowQuotaExhausted() }
+                    }
                 )
+                addJavascriptInterface(videoBridge, "AndroidVideoBridge")
+                addJavascriptInterface(videoBridge, "AndroidBridge")
 
                 webChromeClient = object : WebChromeClient() {
                     override fun onProgressChanged(view: WebView?, newProgress: Int) {
@@ -1639,11 +1659,15 @@ internal fun buildFinalMetaAiPrompt(
     storyGenre: StoryGenre,
     contentGoal: ContentGoal,
     audienceTarget: AudienceTarget = AudienceTarget.INDONESIA,
-    episodeNumber: Int = 1
+    episodeNumber: Int = 1,
+    engine: VideoRenderEngine = VideoRenderEngine.META_AI
 ): String {
     val isDrama = contentGoal == ContentGoal.DRAMA_SERIES
     val durSec = if (isDrama) 10 else scene.durationSec.coerceAtLeast(5)
     val safeEpisode = episodeNumber.coerceAtLeast(1)
+    val hasNarratorContent = (isDrama && ((scene.sceneIndex == 1 && safeEpisode == 1) || (scene.voEnabled && scene.narasiVo.isNotBlank()) || scene.narasiVo.isNotBlank())) ||
+        (!isDrama && scene.voiceOverLine.isNotBlank())
+    val needsFlowNarratorVoice = engine == VideoRenderEngine.GOOGLE_FLOW && hasNarratorContent
 
     if (isDrama) {
         val rawVp = scene.visualPrompt.trim()
@@ -1662,10 +1686,18 @@ internal fun buildFinalMetaAiPrompt(
             } else {
                 ""
             }
-            val withRef = if (prefix.isNotBlank() && !rawVp.startsWith(prefix)) {
+            var withRef = if (prefix.isNotBlank() && !rawVp.startsWith(prefix)) {
                 "$prefix$continuationHeader$rawVp"
             } else {
                 "$continuationHeader$rawVp"
+            }
+            if (needsFlowNarratorVoice) {
+                withRef = withRef
+                    .replace(Regex(",?\\s*no background voice,\\s*no narrator", RegexOption.IGNORE_CASE), "")
+                    .trim()
+                if (!withRef.contains("expressive human Indonesian drama narrator voice-over", ignoreCase = true)) {
+                    withRef = "$withRef. ${GeminiService.GOOGLE_FLOW_NARRATOR_VOCAL_DIRECTIVE}"
+                }
             }
             return GeminiService.appendDramaConsistencyLock(withRef)
         }
@@ -1713,14 +1745,22 @@ internal fun buildFinalMetaAiPrompt(
             "Exactly 3 people in the room, no background extras, no duplicate reflections: $body"
         }
         val dramaVisualBase = "${refPrefix}${aspectRatio.promptPrefix}10-second continuous cinematic video, slow realistic pacing. $lockedThreePeople, $continuityDirective"
-        val assembled = if (usesSeparateGeminiVo) {
-            "$dramaVisualBase, ${GeminiService.SILENT_VO_ACTING_INSTRUCTION}, ${GeminiService.CLEAN_FRAME_NEGATIVE_REGULAR}"
-        } else {
-            "$dramaVisualBase, ${GeminiService.CLEAN_FRAME_NEGATIVE_REGULAR}\n$dialogDirectiveBlock"
+        val assembled = when {
+            needsFlowNarratorVoice && dialogDirectiveBlock.isNotBlank() ->
+                "$dramaVisualBase, ${GeminiService.GOOGLE_FLOW_NARRATOR_VOCAL_DIRECTIVE}, ${GeminiService.CLEAN_FRAME_NEGATIVE_REGULAR}\n$dialogDirectiveBlock"
+            needsFlowNarratorVoice ->
+                "$dramaVisualBase, ${GeminiService.GOOGLE_FLOW_NARRATOR_VOCAL_DIRECTIVE}, ${GeminiService.CLEAN_FRAME_NEGATIVE_REGULAR}"
+            usesSeparateGeminiVo ->
+                "$dramaVisualBase, ${GeminiService.SILENT_VO_ACTING_INSTRUCTION}, ${GeminiService.CLEAN_FRAME_NEGATIVE_REGULAR}"
+            else ->
+                "$dramaVisualBase, ${GeminiService.CLEAN_FRAME_NEGATIVE_REGULAR}\n$dialogDirectiveBlock"
         }
         return GeminiService.appendDramaConsistencyLock(assembled)
     }
 
+    if (needsFlowNarratorVoice) {
+        return "${refPrefix}${aspectRatio.promptPrefix}Animate ${aspectRatio.code} video ($durSec seconds real-time clip, no slow motion): $body, ${GeminiService.GOOGLE_FLOW_NARRATOR_VOCAL_DIRECTIVE}, ${GeminiService.CLEAN_FRAME_NEGATIVE_REGULAR}"
+    }
     return "${refPrefix}${aspectRatio.promptPrefix}Animate ${aspectRatio.code} video ($durSec seconds real-time clip, no slow motion): $body, ${GeminiService.SILENT_VO_ACTING_INSTRUCTION}, ${GeminiService.CLEAN_FRAME_NEGATIVE_REGULAR}"
 }
 
@@ -1743,7 +1783,8 @@ private fun buildSequentialSceneAndPollJs(
         storyGenre = storyGenre,
         contentGoal = contentGoal,
         audienceTarget = audienceTarget,
-        episodeNumber = episodeNumber
+        episodeNumber = episodeNumber,
+        engine = engine
     )
     val payload = JSONObject().apply {
         put("sceneIndex", scene.sceneIndex)
@@ -1772,6 +1813,10 @@ private fun buildSequentialSceneAndPollJs(
                 clearInterval(window.__karyaflowPollTimer);
                 window.__karyaflowPollTimer = null;
             }
+            if (window.__karyaflowFlowObserver) {
+                try { window.__karyaflowFlowObserver.disconnect(); } catch (e) {}
+                window.__karyaflowFlowObserver = null;
+            }
             const reportedUrls = window.__karyaflowReportedUrls || new Set();
             window.__karyaflowReportedUrls = reportedUrls;
             const submittedTokens = window.__karyaflowSubmittedTokens || new Set();
@@ -1795,14 +1840,25 @@ private fun buildSequentialSceneAndPollJs(
                 return (src || '').trim();
             }
 
+            function extractDownloadHref(a) {
+                if (!a) return '';
+                return (a.href || a.getAttribute('href') || '').trim();
+            }
+
             let initialVideoCount = 0;
             const initialVideoSrcs = new Set();
+            const initialDownloadSrcs = new Set();
             function snapshotExistingVideos() {
                 const existing = Array.from(document.querySelectorAll('video'));
                 initialVideoCount = existing.length;
                 existing.forEach(function(v) {
                     const s = extractVideoSrc(v);
                     if (s) initialVideoSrcs.add(s);
+                });
+                const dlLinks = Array.from(document.querySelectorAll('a[download], a[href*="storage.googleapis.com"], a[href*="googleusercontent.com"]'));
+                dlLinks.forEach(function(a) {
+                    const h = extractDownloadHref(a);
+                    if (h) initialDownloadSrcs.add(h);
                 });
             }
             snapshotExistingVideos();
@@ -1835,45 +1891,77 @@ private fun buildSequentialSceneAndPollJs(
             }
 
             function setNativeValue(el, value) {
-                if (!el) return;
-                if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
-                    const proto = el.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
-                    const setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
-                    el.focus();
-                    setter.call(el, value);
-                    el.dispatchEvent(new Event('input', { bubbles: true }));
-                    el.dispatchEvent(new Event('change', { bubbles: true }));
-                } else {
-                    el.focus();
-                    try {
-                        const selection = window.getSelection();
-                        const range = document.createRange();
-                        range.selectNodeContents(el);
-                        selection.removeAllRanges();
-                        selection.addRange(range);
-                        document.execCommand('delete', false, null);
-                    } catch (e) {}
-                    let inserted = false;
-                    try {
-                        inserted = document.execCommand('insertText', false, value);
-                    } catch (e) {}
-                    if (!inserted || !(el.textContent || '').trim()) {
-                        el.textContent = value;
+                return fillRichComposerText(el, value);
+            }
+
+            function findPromptContainer(el) {
+                let node = el ? el.parentElement : null;
+                let fallback = el ? el.parentElement : document;
+                const vh = window.innerHeight || 800;
+                for (let depth = 0; depth < 7 && node && node !== document.body; depth++) {
+                    const r = node.getBoundingClientRect();
+                    const btns = node.querySelectorAll('button, [role="button"]');
+                    if (btns.length > 0 && r.height > 0 && r.height < vh * 0.65) {
+                        fallback = node;
+                        if (btns.length >= 2) {
+                            return node;
+                        }
                     }
-                    el.dispatchEvent(new InputEvent('input', {
-                        bubbles: true,
-                        cancelable: true,
-                        data: value,
-                        inputType: 'insertText'
-                    }));
-                    el.dispatchEvent(new Event('change', { bubbles: true }));
+                    node = node.parentElement;
                 }
+                return fallback || document;
+            }
+
+            function isUtilityControlButton(b) {
+                const aria = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (b.innerText || '')).toLowerCase();
+                return aria.indexOf('image') !== -1 ||
+                    aria.indexOf('photo') !== -1 ||
+                    aria.indexOf('attach') !== -1 ||
+                    aria.indexOf('upload') !== -1 ||
+                    aria.indexOf('mic') !== -1 ||
+                    aria.indexOf('voice') !== -1 ||
+                    aria.indexOf('setting') !== -1 ||
+                    aria.indexOf('aspect') !== -1 ||
+                    aria.indexOf('ratio') !== -1 ||
+                    aria.indexOf('close') !== -1 ||
+                    aria.indexOf('dismiss') !== -1 ||
+                    aria.indexOf('download') !== -1 ||
+                    aria.indexOf('9:16') !== -1 ||
+                    aria.indexOf('16:9') !== -1 ||
+                    aria.indexOf('1:1') !== -1 ||
+                    aria.indexOf('video') !== -1 ||
+                    aria.indexOf('frame') !== -1 ||
+                    aria.indexOf('ingredient') !== -1 ||
+                    aria.indexOf('expand') !== -1 ||
+                    aria.indexOf('menu') !== -1 ||
+                    aria.indexOf('help') !== -1 ||
+                    aria.indexOf('add') !== -1 ||
+                    aria.indexOf('mode') !== -1 ||
+                    aria.indexOf('model') !== -1 ||
+                    /\b[1-4]x\b/.test(aria);
+            }
+
+            function isEnabledControl(b) {
+                return b && isVisibleFlowEl(b) && !b.disabled && b.getAttribute('aria-disabled') !== 'true';
+            }
+
+            function activateSubmitButton(btn) {
+                if (!btn) return;
+                try { btn.focus(); } catch (e) {}
+                try { btn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerId: 1, pointerType: 'touch' })); } catch (e) {}
+                try { btn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true })); } catch (e) {}
+                try { btn.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, pointerId: 1, pointerType: 'touch' })); } catch (e) {}
+                try { btn.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true })); } catch (e) {}
+                btn.click();
             }
 
             function submitPrompt(el) {
+                const container = findPromptContainer(el);
+                const elRect = el ? el.getBoundingClientRect() : { left: 0, right: window.innerWidth, top: 0, bottom: window.innerHeight };
                 const sendSelectors = [
                     'button[aria-label*="Generate" i]',
                     'button[aria-label*="Create" i]',
+                    'button[aria-label*="Buat" i]',
                     'button[aria-label*="Send" i]',
                     'button[aria-label*="Submit" i]',
                     'button[aria-label*="Kirim" i]',
@@ -1886,10 +1974,38 @@ private fun buildSequentialSceneAndPollJs(
                 ];
                 let sendBtn = null;
                 for (let i = 0; i < sendSelectors.length; i++) {
-                    const candidate = document.querySelector(sendSelectors[i]);
-                    if (candidate && isVisibleFlowEl(candidate) && !candidate.disabled && candidate.getAttribute('aria-disabled') !== 'true') {
-                        sendBtn = candidate;
+                    const scopedCandidate = container ? container.querySelector(sendSelectors[i]) : null;
+                    if (isEnabledControl(scopedCandidate)) {
+                        sendBtn = scopedCandidate;
                         break;
+                    }
+                    const globalCandidate = document.querySelector(sendSelectors[i]);
+                    if (isEnabledControl(globalCandidate)) {
+                        sendBtn = globalCandidate;
+                        break;
+                    }
+                }
+                if (!sendBtn && container) {
+                    const localBtns = Array.from(container.querySelectorAll('button, [role="button"]'));
+                    let bestScore = -1;
+                    for (let j = 0; j < localBtns.length; j++) {
+                        const b = localBtns[j];
+                        if (!isEnabledControl(b) || isUtilityControlButton(b)) continue;
+                        const txt = (b.innerText || b.textContent || '').trim().toLowerCase();
+                        const hasSvg = b.querySelector('svg') !== null;
+                        const br = b.getBoundingClientRect();
+                        let score = 0;
+                        if (txt === 'generate' || txt === 'create' || txt === 'send' || txt === 'kirim' || txt === 'arrow_forward' || txt === 'arrow_upward') {
+                            score += 100;
+                        }
+                        if (hasSvg) score += 30;
+                        if (br.left >= elRect.left + elRect.width * 0.45) score += 25;
+                        if (br.bottom >= elRect.bottom - 20) score += 20;
+                        if (br.width <= 72 && br.height <= 72) score += 10;
+                        if (score > bestScore) {
+                            bestScore = score;
+                            sendBtn = b;
+                        }
                     }
                 }
                 if (!sendBtn) {
@@ -1898,46 +2014,14 @@ private fun buildSequentialSceneAndPollJs(
                         const b = allButtons[i];
                         const txt = (b.innerText || b.textContent || '').trim().toLowerCase();
                         const isFlowAction = txt === 'generate' || txt === 'create' || txt === 'send' || txt === 'kirim' || txt === 'arrow_forward' || txt === 'arrow_upward';
-                        if (isFlowAction && isVisibleFlowEl(b) && !b.disabled && b.getAttribute('aria-disabled') !== 'true') {
-                            sendBtn = b;
-                            break;
-                        }
-                    }
-                }
-                if (!sendBtn && el) {
-                    const scope = el.closest('form') || el.parentElement?.parentElement || el.parentElement?.parentElement?.parentElement || document;
-                    const btns = scope.querySelectorAll('button, [role="button"]');
-                    for (let j = btns.length - 1; j >= 0; j--) {
-                        const b = btns[j];
-                        const aria = ((b.getAttribute('aria-label') || '') + ' ' + (b.innerText || '')).toLowerCase();
-                        const isUtility = aria.indexOf('image') !== -1 ||
-                            aria.indexOf('photo') !== -1 ||
-                            aria.indexOf('attach') !== -1 ||
-                            aria.indexOf('upload') !== -1 ||
-                            aria.indexOf('mic') !== -1 ||
-                            aria.indexOf('voice') !== -1 ||
-                            aria.indexOf('setting') !== -1 ||
-                            aria.indexOf('aspect') !== -1 ||
-                            aria.indexOf('ratio') !== -1 ||
-                            aria.indexOf('close') !== -1 ||
-                            aria.indexOf('dismiss') !== -1 ||
-                            aria.indexOf('download') !== -1 ||
-                            aria.indexOf('9:16') !== -1 ||
-                            aria.indexOf('16:9') !== -1 ||
-                            aria.indexOf('1:1') !== -1 ||
-                            aria.indexOf('video') !== -1 ||
-                            aria.indexOf('frame') !== -1 ||
-                            aria.indexOf('ingredient') !== -1 ||
-                            aria.indexOf('expand') !== -1 ||
-                            aria.indexOf('menu') !== -1;
-                        if (!isUtility && isVisibleFlowEl(b) && !b.disabled && b.getAttribute('aria-disabled') !== 'true') {
+                        if (isFlowAction && isEnabledControl(b)) {
                             sendBtn = b;
                             break;
                         }
                     }
                 }
                 if (sendBtn) {
-                    sendBtn.click();
+                    activateSubmitButton(sendBtn);
                 } else if (el) {
                     el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
                 }
@@ -1946,18 +2030,42 @@ private fun buildSequentialSceneAndPollJs(
             function isRenderIndicatorActive() {
                 const spinners = document.querySelectorAll('[role="progressbar"], [aria-busy="true"], [aria-label*="Generating" i], [aria-label*="Creating" i], [aria-label*="Loading" i], svg[class*="animate-spin" i]');
                 for (let i = 0; i < spinners.length; i++) {
-                    if (spinners[i].offsetParent !== null) return true;
+                    if (isVisibleFlowEl(spinners[i])) return true;
                 }
                 return false;
+            }
+
+            function stopVideoMonitors() {
+                if (window.__karyaflowPollTimer) {
+                    clearInterval(window.__karyaflowPollTimer);
+                    window.__karyaflowPollTimer = null;
+                }
+                if (window.__karyaflowFlowObserver) {
+                    try { window.__karyaflowFlowObserver.disconnect(); } catch (e) {}
+                    window.__karyaflowFlowObserver = null;
+                }
+            }
+
+            function sendHttpsVideoToAndroid(videoUrl) {
+                if (window.AndroidBridge && window.AndroidBridge.onVideoGenerated) {
+                    window.AndroidBridge.onVideoGenerated(cfg.sceneIndex, videoUrl);
+                } else if (window.AndroidVideoBridge && window.AndroidVideoBridge.onVideoReady) {
+                    window.AndroidVideoBridge.onVideoReady(cfg.sceneIndex, cfg.token, videoUrl);
+                }
+            }
+
+            function sendBlobDataToAndroid(base64DataUrl) {
+                if (window.AndroidBridge && window.AndroidBridge.onVideoBlobGenerated) {
+                    window.AndroidBridge.onVideoBlobGenerated(cfg.sceneIndex, base64DataUrl);
+                } else if (window.AndroidVideoBridge && window.AndroidVideoBridge.onVideoReady) {
+                    window.AndroidVideoBridge.onVideoReady(cfg.sceneIndex, cfg.token, base64DataUrl);
+                }
             }
 
             function notifyVideoCompleted(src) {
                 if (!src || reportedUrls.has(src) || !isTokenStillActive()) return;
                 reportedUrls.add(src);
-                if (window.__karyaflowPollTimer) {
-                    clearInterval(window.__karyaflowPollTimer);
-                    window.__karyaflowPollTimer = null;
-                }
+                stopVideoMonitors();
                 if (src.startsWith('blob:')) {
                     fetch(src)
                         .then(function(resp) { return resp.blob(); })
@@ -1965,8 +2073,8 @@ private fun buildSequentialSceneAndPollJs(
                             if (!isTokenStillActive()) return;
                             const reader = new FileReader();
                             reader.onloadend = function() {
-                                if (isTokenStillActive() && typeof reader.result === 'string' && window.AndroidVideoBridge && window.AndroidVideoBridge.onVideoReady) {
-                                    window.AndroidVideoBridge.onVideoReady(cfg.sceneIndex, cfg.token, reader.result);
+                                if (isTokenStillActive() && typeof reader.result === 'string') {
+                                    sendBlobDataToAndroid(reader.result);
                                 }
                             };
                             reader.readAsDataURL(blob);
@@ -1976,23 +2084,36 @@ private fun buildSequentialSceneAndPollJs(
                                 window.AndroidVideoBridge.onScenePromptError(cfg.sceneIndex, cfg.token, 'Gagal membaca blob video hasil render.');
                             }
                         });
-                } else if (window.AndroidVideoBridge && window.AndroidVideoBridge.onVideoReady) {
-                    window.AndroidVideoBridge.onVideoReady(cfg.sceneIndex, cfg.token, src);
+                } else {
+                    sendHttpsVideoToAndroid(src);
                 }
+            }
+
+            function isSupportedVideoMediaUrl(src) {
+                if (!src) return false;
+                if (src.startsWith('blob:')) return true;
+                if (!src.startsWith('https://') && !src.startsWith('http://')) return false;
+                const lower = src.toLowerCase();
+                if (/\.(png|jpg|jpeg|webp|gif|svg)(\?|$)/.test(lower)) return false;
+                if (isFlowPage()) return true;
+                return lower.indexOf('.mp4') !== -1 ||
+                    lower.indexOf('video') !== -1 ||
+                    lower.indexOf('media') !== -1 ||
+                    lower.indexOf('storage.googleapis.com') !== -1 ||
+                    lower.indexOf('googleusercontent.com') !== -1;
             }
 
             function startPollingForSceneVideo(submittedAt) {
                 let delivered = false;
                 let sawRendering = false;
-                window.__karyaflowPollTimer = setInterval(function() {
+
+                function checkForCompletedVideo() {
                     if (!isTokenStillActive() || delivered) {
-                        clearInterval(window.__karyaflowPollTimer);
-                        window.__karyaflowPollTimer = null;
+                        stopVideoMonitors();
                         return;
                     }
                     if (checkFlowQuotaExhaustion()) {
-                        clearInterval(window.__karyaflowPollTimer);
-                        window.__karyaflowPollTimer = null;
+                        stopVideoMonitors();
                         return;
                     }
                     const elapsed = Date.now() - submittedAt;
@@ -2000,7 +2121,7 @@ private fun buildSequentialSceneAndPollJs(
                     if (renderingNow) {
                         sawRendering = true;
                     }
-                    if (elapsed < 4000) {
+                    if (elapsed < 3500) {
                         return;
                     }
                     const videos = Array.from(document.querySelectorAll('video'));
@@ -2008,18 +2129,47 @@ private fun buildSequentialSceneAndPollJs(
                     for (let i = videos.length - 1; i >= 0; i--) {
                         const v = videos[i];
                         const src = extractVideoSrc(v);
-                        const isValidUrl = src && (src.startsWith('http') || src.startsWith('blob:')) &&
-                            (src.indexOf('.mp4') !== -1 || src.indexOf('video') !== -1 || src.indexOf('media') !== -1 || src.indexOf('storage.googleapis.com') !== -1 || src.indexOf('googleusercontent.com') !== -1 || src.startsWith('blob:'));
-                        const isNewVideo = !initialVideoSrcs.has(src) && !reportedUrls.has(src);
-                        const isReadyMedia = (v.readyState >= 1 || v.videoWidth > 0);
-                        const renderSettled = !renderingNow || (v.readyState >= 2 && v.videoWidth > 0 && elapsed >= 12000);
-                        if ((hasNewCount || isNewVideo) && isValidUrl && isNewVideo && isReadyMedia && (renderSettled || sawRendering && !renderingNow)) {
+                        const isNewSrc = src && !initialVideoSrcs.has(src) && !reportedUrls.has(src);
+                        const isValidUrl = isSupportedVideoMediaUrl(src);
+                        const isReadyMedia = isFlowPage()
+                            ? (v.readyState >= 1 || v.videoWidth > 0 || src.startsWith('https://') || src.startsWith('blob:'))
+                            : (v.readyState >= 1 || v.videoWidth > 0);
+                        const renderSettled = !renderingNow || (v.readyState >= 2 && v.videoWidth > 0 && elapsed >= 10000);
+                        if ((hasNewCount || isNewSrc) && isValidUrl && isNewSrc && isReadyMedia && (renderSettled || (sawRendering && !renderingNow))) {
                             delivered = true;
                             notifyVideoCompleted(src);
-                            break;
+                            return;
                         }
                     }
-                }, 2000);
+
+                    if (isFlowPage()) {
+                        const dlLinks = Array.from(document.querySelectorAll('a[download], a[href*="storage.googleapis.com"], a[href*="googleusercontent.com"]'));
+                        for (let d = dlLinks.length - 1; d >= 0; d--) {
+                            const href = extractDownloadHref(dlLinks[d]);
+                            if (href && !initialDownloadSrcs.has(href) && !reportedUrls.has(href) && isSupportedVideoMediaUrl(href) && !renderingNow) {
+                                delivered = true;
+                                notifyVideoCompleted(href);
+                                return;
+                            }
+                        }
+                    }
+                }
+
+                if (isFlowPage() && typeof MutationObserver !== 'undefined' && document.body) {
+                    try {
+                        window.__karyaflowFlowObserver = new MutationObserver(function() {
+                            checkForCompletedVideo();
+                        });
+                        window.__karyaflowFlowObserver.observe(document.body, {
+                            childList: true,
+                            subtree: true,
+                            attributes: true,
+                            attributeFilter: ['src', 'href']
+                        });
+                    } catch (e) {}
+                }
+
+                window.__karyaflowPollTimer = setInterval(checkForCompletedVideo, 2000);
             }
 
             let uploadTriggered = false;
@@ -2089,7 +2239,7 @@ private fun buildSequentialSceneAndPollJs(
                     const submittedAt = Date.now();
                     submitPrompt(input);
                     startPollingForSceneVideo(submittedAt);
-                }, uploadTriggered ? 1800 : 900);
+                }, uploadTriggered ? 1800 : 1000);
             }
 
             runPrepareAndSubmitTick();
@@ -2105,7 +2255,8 @@ private fun buildPasteSingleSceneJs(
     storyGenre: StoryGenre,
     contentGoal: ContentGoal,
     audienceTarget: AudienceTarget = AudienceTarget.INDONESIA,
-    episodeNumber: Int = 1
+    episodeNumber: Int = 1,
+    engine: VideoRenderEngine = VideoRenderEngine.META_AI
 ): String {
     val fullPrompt = buildFinalMetaAiPrompt(
         scene = scene,
@@ -2114,7 +2265,8 @@ private fun buildPasteSingleSceneJs(
         storyGenre = storyGenre,
         contentGoal = contentGoal,
         audienceTarget = audienceTarget,
-        episodeNumber = episodeNumber
+        episodeNumber = episodeNumber,
+        engine = engine
     )
     val payload = JSONObject().apply {
         put("sceneIndex", scene.sceneIndex)
@@ -2122,6 +2274,7 @@ private fun buildPasteSingleSceneJs(
     }.toString()
         .replace("\u2028", "\\u2028")
         .replace("\u2029", "\\u2029")
+    val flowHelpersJs = buildFlowDomHelpersJs(aspectRatio.code)
 
     return """
         (function() {
@@ -2130,64 +2283,10 @@ private fun buildPasteSingleSceneJs(
             if (window.AndroidVideoBridge && window.AndroidVideoBridge.onPrepareSceneUpload) {
                 window.AndroidVideoBridge.onPrepareSceneUpload(data.sceneIndex);
             }
-            const selectors = [
-                'textarea:not([id*="recaptcha" i]):not([name="g-recaptcha-response"])',
-                '[contenteditable="true"][role="textbox"]',
-                '[contenteditable="true"]',
-                '[role="textbox"]',
-                '[placeholder*="Describe" i]',
-                '[placeholder*="Type" i]',
-                '[placeholder*="prompt" i]',
-                '[aria-label*="prompt" i]',
-                '[aria-label*="Describe" i]',
-                '[aria-label*="Type" i]',
-                '[aria-label*="Meta AI" i]',
-                'input[type="text"]'
-            ];
-            let input = null;
-            for (let i = 0; i < selectors.length && !input; i++) {
-                const list = document.querySelectorAll(selectors[i]);
-                for (let j = 0; j < list.length; j++) {
-                    const cand = list[j];
-                    if (cand && cand.offsetParent !== null && cand.name !== 'g-recaptcha-response' && !(cand.id && cand.id.toLowerCase().indexOf('recaptcha') !== -1)) {
-                        input = cand;
-                        break;
-                    }
-                }
-            }
+            $flowHelpersJs
+            const input = findComposerElement();
             if (!input) return false;
-            if (input.tagName === 'TEXTAREA' || input.tagName === 'INPUT') {
-                const proto = input.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
-                const setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
-                input.focus();
-                setter.call(input, data.prompt);
-                input.dispatchEvent(new Event('input', { bubbles: true }));
-                input.dispatchEvent(new Event('change', { bubbles: true }));
-            } else {
-                input.focus();
-                try {
-                    const selection = window.getSelection();
-                    const range = document.createRange();
-                    range.selectNodeContents(input);
-                    selection.removeAllRanges();
-                    selection.addRange(range);
-                    document.execCommand('delete', false, null);
-                } catch (e) {}
-                let inserted = false;
-                try {
-                    inserted = document.execCommand('insertText', false, data.prompt);
-                } catch (e) {}
-                if (!inserted || !(input.textContent || '').trim()) {
-                    input.textContent = data.prompt;
-                }
-                input.dispatchEvent(new InputEvent('input', {
-                    bubbles: true,
-                    cancelable: true,
-                    data: data.prompt,
-                    inputType: 'insertText'
-                }));
-                input.dispatchEvent(new Event('change', { bubbles: true }));
-            }
+            fillRichComposerText(input, data.prompt);
             input.focus();
             return true;
         })();
@@ -2206,13 +2305,26 @@ private fun buildFlowDomHelpersJs(aspectCode: String = "9:16"): String {
 
         function isVisibleFlowEl(el) {
             if (!el) return false;
-            if (el.offsetParent === null) return false;
             const style = window.getComputedStyle(el);
             if (!style || style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
                 return false;
             }
             const rect = el.getBoundingClientRect();
-            return rect.width > 0 && rect.height > 0;
+            if (rect.width <= 0 || rect.height <= 0) return false;
+            if (el.offsetParent === null && style.position !== 'fixed' && style.position !== 'sticky') {
+                let parent = el.parentElement;
+                let hasPinnedParent = false;
+                while (parent && parent !== document.body) {
+                    const ps = window.getComputedStyle(parent);
+                    if (ps && (ps.position === 'fixed' || ps.position === 'sticky')) {
+                        hasPinnedParent = true;
+                        break;
+                    }
+                    parent = parent.parentElement;
+                }
+                if (!hasPinnedParent) return false;
+            }
+            return true;
         }
 
         function isUsableComposer(el) {
@@ -2220,11 +2332,24 @@ private fun buildFlowDomHelpersJs(aspectCode: String = "9:16"): String {
             if (el.id && el.id.toLowerCase().indexOf('recaptcha') !== -1) return false;
             if (el.name === 'g-recaptcha-response') return false;
             if (el.disabled || el.readOnly) return false;
+            if (el.getAttribute && el.getAttribute('contenteditable') === 'false') return false;
             return isVisibleFlowEl(el);
         }
 
         function findComposerElement() {
-            const selectors = [
+            const selectors = isFlowPage() ? [
+                '[contenteditable="true"][role="textbox"]',
+                '[role="textbox"][contenteditable="true"]',
+                'div[contenteditable="true"]',
+                '[contenteditable="true"]',
+                '[role="textbox"]',
+                '[placeholder*="Apa yang ingin" i]',
+                '[aria-label*="Apa yang ingin" i]',
+                '[data-placeholder*="Apa yang ingin" i]',
+                '[placeholder*="Describe" i]',
+                '[aria-label*="Describe" i]',
+                'textarea:not([id*="recaptcha" i]):not([name="g-recaptcha-response"])'
+            ] : [
                 'textarea:not([id*="recaptcha" i]):not([name="g-recaptcha-response"])',
                 '[contenteditable="true"][role="textbox"]',
                 '[contenteditable="true"]',
@@ -2239,13 +2364,103 @@ private fun buildFlowDomHelpersJs(aspectCode: String = "9:16"): String {
                 '[aria-label*="Meta AI" i]',
                 'input[type="text"]'
             ];
+            const candidates = [];
             for (let i = 0; i < selectors.length; i++) {
                 const list = document.querySelectorAll(selectors[i]);
                 for (let j = 0; j < list.length; j++) {
-                    if (isUsableComposer(list[j])) return list[j];
+                    const el = list[j];
+                    if (isUsableComposer(el) && candidates.indexOf(el) === -1) {
+                        candidates.push(el);
+                    }
                 }
             }
-            return null;
+            if (!candidates.length) return null;
+            const vh = window.innerHeight || 800;
+            let best = candidates[0];
+            for (let k = 0; k < candidates.length; k++) {
+                const cand = candidates[k];
+                const r = cand.getBoundingClientRect();
+                const hintText = ((cand.innerText || cand.textContent || '') + ' ' +
+                    (cand.getAttribute('placeholder') || '') + ' ' +
+                    (cand.getAttribute('aria-label') || '') + ' ' +
+                    (cand.getAttribute('data-placeholder') || '') + ' ' +
+                    (cand.parentElement ? (cand.parentElement.innerText || '') : '')).toLowerCase();
+                if (hintText.indexOf('apa yang ingin') !== -1 || hintText.indexOf('describe') !== -1) {
+                    return cand;
+                }
+                if (r.top >= vh * 0.25) {
+                    best = cand;
+                }
+            }
+            return best;
+        }
+
+        function fillRichComposerText(el, value) {
+            if (!el) return false;
+            if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
+                const proto = el.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+                const setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
+                el.focus();
+                setter.call(el, value);
+                el.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data: value, bubbles: true, cancelable: true }));
+                el.dispatchEvent(new Event('change', { bubbles: true }));
+                return true;
+            }
+            el.focus();
+            try { el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerId: 1, pointerType: 'touch' })); } catch (e) {}
+            try { el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true })); } catch (e) {}
+            try { el.click(); } catch (e) {}
+            try { el.dispatchEvent(new FocusEvent('focusin', { bubbles: true })); } catch (e) {}
+            try {
+                const selection = window.getSelection();
+                const range = document.createRange();
+                range.selectNodeContents(el);
+                selection.removeAllRanges();
+                selection.addRange(range);
+                document.execCommand('selectAll', false, null);
+                if (!isComposerEmpty(el)) {
+                    document.execCommand('delete', false, null);
+                }
+            } catch (e) {}
+
+            try {
+                if (typeof DataTransfer !== 'undefined' && typeof ClipboardEvent !== 'undefined') {
+                    const dt = new DataTransfer();
+                    dt.setData('text/plain', value);
+                    const pasteEvent = new ClipboardEvent('paste', {
+                        clipboardData: dt,
+                        bubbles: true,
+                        cancelable: true
+                    });
+                    el.dispatchEvent(pasteEvent);
+                }
+            } catch (e) {}
+
+            let insertedNow = (el.innerText || el.textContent || '').replace(/[\u200B\uFEFF]/g, '').trim();
+            if (!insertedNow || insertedNow.length < Math.min(12, value.length)) {
+                let execOk = false;
+                try {
+                    execOk = document.execCommand('insertText', false, value);
+                } catch (e) {}
+                insertedNow = (el.innerText || el.textContent || '').replace(/[\u200B\uFEFF]/g, '').trim();
+                if (!execOk || !insertedNow) {
+                    el.textContent = value;
+                }
+            }
+
+            try {
+                el.dispatchEvent(new InputEvent('input', {
+                    inputType: 'insertText',
+                    data: value,
+                    bubbles: true,
+                    cancelable: true
+                }));
+            } catch (e) {
+                el.dispatchEvent(new Event('input', { bubbles: true }));
+            }
+            el.dispatchEvent(new Event('change', { bubbles: true }));
+            try { el.dispatchEvent(new KeyboardEvent('keyup', { key: ' ', bubbles: true })); } catch (e) {}
+            return true;
         }
 
         function checkFlowQuotaExhaustion() {
@@ -2269,7 +2484,13 @@ private fun buildFlowDomHelpersJs(aspectCode: String = "9:16"): String {
             if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
                 return !(el.value || '').trim();
             }
-            return !((el.innerText || el.textContent || '').trim());
+            const txt = (el.innerText || el.textContent || '').replace(/[\u200B\uFEFF]/g, '').trim();
+            if (!txt) return true;
+            const lower = txt.toLowerCase();
+            if (lower === 'apa yang ingin anda buat?' || lower === 'describe your video...' || lower === 'describe what you want to create') {
+                return true;
+            }
+            return false;
         }
 
         function normalizeLabel(el) {

@@ -145,7 +145,8 @@ enum class GeminiVoiceOption(
     val label: String,
     val genderTag: String
 ) {
-    AOEDE("Aoede", "Aoede (Wanita · Ekspresif)", "Wanita"),
+    AOEDE("Aoede", "Aoede (Wanita · Emosional)", "Wanita"),
+    CHARON("Charon", "Charon (Pria · Berwibawa)", "Pria"),
     PUCK("Puck", "Puck (Pria · Energik)", "Pria"),
     ZEPHYR("Zephyr", "Zephyr (Wanita · Hangat)", "Wanita");
 
