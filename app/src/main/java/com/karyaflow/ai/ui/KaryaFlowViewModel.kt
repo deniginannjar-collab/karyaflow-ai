@@ -114,6 +114,7 @@ data class KaryaFlowUiState(
     val metaAiLoginEmail: String = "",
     val metaAiLoginPassword: String = "",
     val lastFrameUri: String? = null,
+    val referenceFrameFile: File? = null,
     val burnSubtitleOverlay: Boolean = false,
     val autoHybridMode: Boolean = true
 )
@@ -165,7 +166,8 @@ class KaryaFlowViewModel(
             metaAiLoginEmail = prefs.metaAiLoginEmail,
             metaAiLoginPassword = prefs.metaAiLoginPassword,
             burnSubtitleOverlay = prefs.burnSubtitleOverlay,
-            autoHybridMode = prefs.autoHybridMode
+            autoHybridMode = prefs.autoHybridMode,
+            referenceFrameFile = videoManager.getScene1ReferenceFrameFile()
         )
     )
 
@@ -262,6 +264,7 @@ class KaryaFlowViewModel(
             metaAiLoginEmail = local.metaAiLoginEmail,
             metaAiLoginPassword = local.metaAiLoginPassword,
             lastFrameUri = local.lastFrameUri,
+            referenceFrameFile = local.referenceFrameFile,
             burnSubtitleOverlay = local.burnSubtitleOverlay,
             autoHybridMode = local.autoHybridMode
         )
@@ -361,6 +364,7 @@ class KaryaFlowViewModel(
                 dramaSeriesProfile = if (genreChanged && isDrama) refreshedProfile else it.dramaSeriesProfile,
                 masterStoryBlueprint = if (genreChanged && isDrama) null else it.masterStoryBlueprint,
                 lastFrameUri = if (genreChanged && isDrama) null else it.lastFrameUri,
+                referenceFrameFile = if (genreChanged && isDrama) null else it.referenceFrameFile,
                 statusBanner = if (genreChanged && isDrama) {
                     "Genre diubah ke ${genre.label} — proyek cerita & tokoh lama direset agar siap membuat karakter baru."
                 } else {
@@ -479,6 +483,7 @@ class KaryaFlowViewModel(
                 masterStoryBlueprint = null,
                 dramaStoryIdeaInput = "",
                 lastFrameUri = null,
+                referenceFrameFile = null,
                 scannedLocalClips = emptyList(),
                 scannedSceneClips = emptyList(),
                 scannedFinalVideoUri = null,
@@ -567,6 +572,7 @@ class KaryaFlowViewModel(
                 dramaSeriesProfile = nextProfile,
                 dramaStoryIdeaInput = "",
                 lastFrameUri = null,
+                referenceFrameFile = null,
                 isLoading = false,
                 loadingMessage = "",
                 errorMessage = null,
@@ -630,6 +636,7 @@ class KaryaFlowViewModel(
                         sceneDurationSeconds = 10,
                         isGlobalVoEnabled = false,
                         lastFrameUri = null,
+                        referenceFrameFile = null,
                         isLoading = true,
                         loadingMessage = if (isContinuation) {
                             "Menyusun Episode $targetEp (Lanjutan langsung cliffhanger Ep ${targetEp - 1} + Character Bible terkunci)..."
@@ -743,6 +750,7 @@ class KaryaFlowViewModel(
                         dramaSeriesProfile = DramaSeriesProfile(includeBackgroundExtras = includeExtras),
                         masterStoryBlueprint = null,
                         lastFrameUri = null,
+                        referenceFrameFile = null,
                         isLoading = true,
                         loadingMessage = "01 Raka & 02 Nadia merancang Master Blueprint 90 Menit (Tokoh & Latar 100% Baru + 90 Episode Babak 1–4)...",
                         errorMessage = null
@@ -836,6 +844,7 @@ class KaryaFlowViewModel(
                         sceneDurationSeconds = 10,
                         isGlobalVoEnabled = false,
                         lastFrameUri = null,
+                        referenceFrameFile = null,
                         isLoading = true,
                         errorMessage = null
                     )
@@ -1042,6 +1051,7 @@ class KaryaFlowViewModel(
                         dramaSeriesProfile = if (isNextEpisode) it.dramaSeriesProfile else DramaSeriesProfile(includeBackgroundExtras = includeExtras),
                         masterStoryBlueprint = if (isNextEpisode) it.masterStoryBlueprint else null,
                         lastFrameUri = null,
+                        referenceFrameFile = null,
                         isLoading = true,
                         loadingMessage = if (isNextEpisode) {
                             "Merancang Episode ${currentProfile.episodeNumber + 1} melanjutkan cliffhanger (6 Adegan × 10 Detik = 60s)..."
@@ -1427,6 +1437,7 @@ class KaryaFlowViewModel(
                 localControlState.update {
                     it.copy(
                         lastFrameUri = null,
+                        referenceFrameFile = null,
                         isLoading = true,
                         loadingMessage = "Tahap 1/3 (Konsep): Menyiapkan parameter niche \"$niche\"...",
                         errorMessage = null,
@@ -1880,6 +1891,7 @@ class KaryaFlowViewModel(
                 localControlState.update {
                     it.copy(
                         lastFrameUri = null,
+                        referenceFrameFile = null,
                         isLoading = true,
                         loadingMessage = "Menyiapkan $scCount prompt video $aspectCode ($perSceneSec detik/scene = $totalDurationSec detik), VO & .SRT...",
                         errorMessage = null
@@ -2092,10 +2104,21 @@ class KaryaFlowViewModel(
                     refreshLocalVideos()
 
                     var frameUriStr: String? = null
+                    var extractedScene1Ref: File? = null
+                    val clipUri = runCatching { Uri.parse(downloadedClip.localUri) }.getOrNull()
                     val maxScenes = uiState.value.scenes.size.takeIf { it > 0 } ?: localControlState.value.selectedSceneCount
+                    if (sceneIndex == 1) {
+                        extractedScene1Ref = withContext(Dispatchers.IO) {
+                            videoManager.extractScene1ReferenceFrame(
+                                clipUri = clipUri,
+                                localPath = downloadedClip.localPath
+                            )
+                        }
+                    }
                     if (sceneIndex in 1 until maxScenes) {
-                        val clipUri = runCatching { Uri.parse(downloadedClip.localUri) }.getOrNull()
-                        val frameFile = videoManager.extractLastFrame(sceneIndex, clipUri)
+                        val frameFile = withContext(Dispatchers.IO) {
+                            videoManager.extractLastFrame(sceneIndex, clipUri)
+                        }
                         if (frameFile != null) {
                             frameUriStr = videoManager.getLastFrameUri()?.toString()
                         }
@@ -2106,8 +2129,14 @@ class KaryaFlowViewModel(
                             isFinalClearedByReset = false,
                             scanStatusMessage = null,
                             lastFrameUri = frameUriStr ?: it.lastFrameUri,
-                            statusBanner = "Scene ${downloadedClip.sceneIndex} tersimpan: Movies/KARYAFLOW_AI/${downloadedClip.fileName}" +
-                                if (downloadedClip.driveBackedUp) " + Backup Google Drive" else ""
+                            referenceFrameFile = extractedScene1Ref ?: it.referenceFrameFile,
+                            statusBanner = buildString {
+                                append("Scene ${downloadedClip.sceneIndex} tersimpan: ${downloadedClip.fileName}")
+                                if (sceneIndex == 1 && extractedScene1Ref != null) {
+                                    append(" · Referensi Visual Scene 1 siap untuk Scene 2–4")
+                                }
+                                if (downloadedClip.driveBackedUp) append(" + Backup Google Drive")
+                            }
                         )
                     }
 
@@ -2124,6 +2153,50 @@ class KaryaFlowViewModel(
                     onFinished?.invoke(false, errMsg)
                 }
             }
+        }
+
+        if (videoUrl.startsWith("file://", ignoreCase = true)) {
+            viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching {
+                    val localPath = Uri.parse(videoUrl).path.orEmpty()
+                    val localFile = java.io.File(localPath)
+                    require(localFile.exists() && localFile.length() > 0L) {
+                        "File video Google Flow tidak ditemukan atau kosong."
+                    }
+                    val fileUri = Uri.fromFile(localFile)
+                    val backedUp = if (!driveUri.isNullOrBlank()) {
+                        videoManager.copyUriToDocumentTree(
+                            sourceUri = fileUri,
+                            treeUriString = driveUri,
+                            fileName = localFile.name
+                        )
+                    } else {
+                        false
+                    }
+                    val clip = DownloadedClip(
+                        sceneIndex = sceneIndex.coerceIn(1, 12),
+                        fileName = localFile.name,
+                        localUri = fileUri.toString(),
+                        localPath = localFile.absolutePath,
+                        driveBackedUp = backedUp
+                    )
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                        onClipSaved(clip)
+                    }
+                }.onFailure { err ->
+                    val errMsg = err.message ?: "Gagal membaca file video Google Flow."
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                        localControlState.update {
+                            it.copy(
+                                errorMessage = errMsg,
+                                autoPromptRunning = false
+                            )
+                        }
+                        onFinished?.invoke(false, errMsg)
+                    }
+                }
+            }
+            return
         }
 
         if (videoUrl.startsWith("data:")) {
@@ -2462,6 +2535,7 @@ class KaryaFlowViewModel(
                 isMergingVideo = false,
                 errorMessage = null,
                 lastFrameUri = null,
+                referenceFrameFile = null,
                 scannedLocalClips = emptyList(),
                 scannedSceneClips = emptyList(),
                 scannedFinalVideoUri = null,
@@ -2499,6 +2573,7 @@ class KaryaFlowViewModel(
                     isLoading = false,
                     isMergingVideo = false,
                     lastFrameUri = null,
+                    referenceFrameFile = null,
                     scannedLocalClips = emptyList(),
                     scannedSceneClips = emptyList(),
                     scannedFinalVideoUri = null,
@@ -2527,6 +2602,7 @@ class KaryaFlowViewModel(
             localControlState.update {
                 it.copy(
                     lastFrameUri = null,
+                    referenceFrameFile = null,
                     manualStepOverride = WorkflowStep.PRODUKSI,
                     statusBanner = "Produksi diulang dari nol: antrean $scCount Scene dikosongkan & file lama dibersihkan."
                 )
@@ -2831,6 +2907,7 @@ class KaryaFlowViewModel(
         val metaAiLoginEmail: String = "",
         val metaAiLoginPassword: String = "",
         val lastFrameUri: String? = null,
+        val referenceFrameFile: File? = null,
         val burnSubtitleOverlay: Boolean = false,
         val autoHybridMode: Boolean = true
     )

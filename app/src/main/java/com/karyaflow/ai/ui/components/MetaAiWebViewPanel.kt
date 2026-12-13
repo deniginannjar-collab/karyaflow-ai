@@ -1,10 +1,13 @@
 package com.karyaflow.ai.ui.components
 
 import android.annotation.SuppressLint
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.util.Base64
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -102,17 +105,29 @@ import com.karyaflow.ai.ui.theme.SlateNavy
 import com.karyaflow.ai.ui.theme.StudioAmber
 import com.karyaflow.ai.ui.theme.StudioInputBg
 import com.karyaflow.ai.ui.theme.StudioRed
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
+private fun copyPromptToSystemClipboard(context: Context, label: String, promptText: String) {
+    if (promptText.isBlank()) return
+    runCatching {
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        clipboard?.setPrimaryClip(ClipData.newPlainText(label, promptText))
+    }
+}
+
 class AndroidVideoBridge(
     private val onPrepareSceneUploadCallback: (Int) -> Unit,
     private val onVideoReadyCallback: (Int, String, String) -> Unit,
+    private val onSaveFlowVideoFromBase64Callback: (Int, String) -> Unit = { _, _ -> },
     private val onScenePromptErrorCallback: (Int, String, String) -> Unit = { _, _, _ -> },
     private val onLoginAutoFilledCallback: () -> Unit = {},
     private val onMetaAiReadyForAutoStartCallback: () -> Unit = {},
@@ -148,6 +163,12 @@ class AndroidVideoBridge(
             "data:video/mp4;base64,$trimmed"
         }
         onVideoReadyCallback(sceneIndex, "", normalized)
+    }
+
+    @JavascriptInterface
+    fun saveFlowVideoFromBase64(sceneIndex: Int, base64DataUrl: String) {
+        if (base64DataUrl.isBlank()) return
+        onSaveFlowVideoFromBase64Callback(sceneIndex, base64DataUrl)
     }
 
     @JavascriptInterface
@@ -284,6 +305,42 @@ internal fun resolveReferenceUrisForScene(
     }
 }
 
+internal fun isSceneSameLocationAsScene1(
+    scene1: ScenePrompt?,
+    targetScene: ScenePrompt?
+): Boolean {
+    if (scene1 == null || targetScene == null) return true
+    val targetText = "${targetScene.roleLabel} ${targetScene.visualPrompt}".lowercase()
+    val scene1Text = "${scene1.roleLabel} ${scene1.visualPrompt}".lowercase()
+
+    val sameRoomHints = listOf(
+        "same room", "exact same room", "same location", "exact same setting",
+        "ruangan yang sama", "lokasi yang sama", "tempat yang sama", "continuing directly from previous scene"
+    )
+    if (sameRoomHints.any { targetText.contains(it) }) return true
+
+    val newLocationHints = listOf(
+        "new location", "different location", "different room", "lokasi baru",
+        "pindah lokasi", "pindah ke ", "berpindah ke ", "cut to outside", "exterior shot"
+    )
+    if (newLocationHints.any { targetText.contains(it) }) return false
+
+    val locationKeywords = listOf(
+        "living room", "ruang tamu", "bedroom", "kamar tidur", "kitchen", "dapur",
+        "office", "kantor", "hospital", "rumah sakit", "clinic", "klinik",
+        "cafe", "kafe", "restaurant", "restoran", "street", "jalan raya",
+        "park", "taman", "garden", "halaman", "car interior", "dalam mobil",
+        "hallway", "lorong", "balcony", "balkon", "courtroom", "pengadilan",
+        "warehouse", "gudang", "school", "sekolah", "rooftop"
+    )
+    val scene1Locs = locationKeywords.filter { scene1Text.contains(it) }.toSet()
+    val targetLocs = locationKeywords.filter { targetText.contains(it) }.toSet()
+    if (targetLocs.isNotEmpty() && scene1Locs.isNotEmpty() && targetLocs.none { it in scene1Locs }) {
+        return false
+    }
+    return true
+}
+
 @Composable
 fun MetaAiWebViewPanel(
     scenes: List<ScenePrompt>,
@@ -300,6 +357,7 @@ fun MetaAiWebViewPanel(
     modelPhotoUri: String? = null,
     productPhotoUris: List<String> = emptyList(),
     lastFrameUri: String? = null,
+    referenceFrameFile: File? = null,
     metaAiLoginEmail: String = "",
     metaAiLoginPassword: String = "",
     onToggleFullScreen: (Boolean) -> Unit,
@@ -349,7 +407,13 @@ fun MetaAiWebViewPanel(
     val latestAutoHybridMode by rememberUpdatedState(autoHybridMode)
     val latestCurrentWebUrl by rememberUpdatedState(currentWebUrl)
     val latestLastFrameUri by rememberUpdatedState(lastFrameUri)
+    val latestReferenceFrameFile by rememberUpdatedState(referenceFrameFile)
     val latestScenes by rememberUpdatedState(scenes)
+
+    fun resolveEffectiveScene1RefFile(): File? {
+        return latestReferenceFrameFile?.takeIf { it.exists() && it.length() > 0L }
+            ?: File(context.filesDir, "scene1_ref_frame.jpg").takeIf { it.exists() && it.length() > 0L }
+    }
 
     val handleFlowQuotaExhausted: () -> Unit = {
         val currentUrl = webViewRef?.url ?: latestCurrentWebUrl
@@ -380,7 +444,7 @@ fun MetaAiWebViewPanel(
                 isWaitingForVideo = true
                 webViewRef?.let { wv ->
                     wv.evaluateJavascript(
-                        "window.__karyaflowStop = true; window.__karyaflowAutoCheckPending = false; if (window.__karyaflowPrepareTimer) { clearInterval(window.__karyaflowPrepareTimer); window.__karyaflowPrepareTimer = null; } if (window.__karyaflowFlowPrepTimer) { clearInterval(window.__karyaflowFlowPrepTimer); window.__karyaflowFlowPrepTimer = null; } if (window.__karyaflowPollTimer) { clearInterval(window.__karyaflowPollTimer); window.__karyaflowPollTimer = null; } if (window.__karyaflowFlowObserver) { try { window.__karyaflowFlowObserver.disconnect(); } catch (e) {} window.__karyaflowFlowObserver = null; }",
+                        "window.__karyaflowStop = true; window.__karyaflowAutoCheckPending = false; if (window.__karyaflowPrepareTimer) { clearInterval(window.__karyaflowPrepareTimer); window.__karyaflowPrepareTimer = null; } if (window.__karyaflowFlowPrepTimer) { clearInterval(window.__karyaflowFlowPrepTimer); window.__karyaflowFlowPrepTimer = null; } if (window.__karyaflowPollTimer) { clearInterval(window.__karyaflowPollTimer); window.__karyaflowPollTimer = null; } if (window.__karyaflowFlowVideoInterceptorTimer) { clearInterval(window.__karyaflowFlowVideoInterceptorTimer); window.__karyaflowFlowVideoInterceptorTimer = null; } if (window.__karyaflowFlowObserver) { try { window.__karyaflowFlowObserver.disconnect(); } catch (e) {} window.__karyaflowFlowObserver = null; }",
                         null
                     )
                     wv.loadUrl(VideoRenderEngine.META_AI.targetUrl)
@@ -396,6 +460,20 @@ fun MetaAiWebViewPanel(
     val activeSceneEngine = resolveRenderEngineForScene(activeSceneNumber, autoHybridMode)
 
     fun resolvePrefixAndUploadForScene(sceneIndex: Int): Pair<Boolean, String> {
+        val targetEngine = resolveRenderEngineForScene(sceneIndex, latestAutoHybridMode)
+        val scene1RefFile = resolveEffectiveScene1RefFile()
+        if (sceneIndex in 2..4 && targetEngine == VideoRenderEngine.META_AI && scene1RefFile != null) {
+            val scene1 = latestScenes.firstOrNull { it.sceneIndex == 1 }
+            val currentScene = latestScenes.firstOrNull { it.sceneIndex == sceneIndex }
+            val sameLocation = isSceneSameLocationAsScene1(scene1, currentScene)
+            val lockPrefix = if (sameLocation) {
+                "Using the exact same character face, hairstyle, outfit, and room interior from the attached reference image, animate a continuous next shot: "
+            } else {
+                "Using the exact same character face, hairstyle, and outfit from the attached reference image in a new location (keep the main character's face, hairstyle, and outfit 100% identical), animate a continuous next shot: "
+            }
+            return true to lockPrefix
+        }
+
         val uris = resolveReferenceUrisForScene(
             sceneIndex = sceneIndex,
             contentGoal = contentGoal,
@@ -485,8 +563,24 @@ fun MetaAiWebViewPanel(
         isWaitingForVideo = true
 
         val (needsUpload, refPrefix) = resolvePrefixAndUploadForScene(sceneIdx)
+        val composedPrompt = buildFinalMetaAiPrompt(
+            scene = targetScene,
+            refPrefix = refPrefix,
+            aspectRatio = aspectOption,
+            storyGenre = selectedGenre,
+            contentGoal = contentGoal,
+            audienceTarget = audienceTarget,
+            episodeNumber = episodeNumber,
+            engine = targetEngine
+        )
+        copyPromptToSystemClipboard(
+            context = context,
+            label = "Prompt Scene $sceneIdx ${targetEngine.badgeLabel}",
+            promptText = composedPrompt
+        )
+
         currentAutomationStatus = buildString {
-            append("${targetEngine.badgeLabel} Scene $sceneIdx/${sceneList.size}: mengirim prompt")
+            append("${targetEngine.badgeLabel} Scene $sceneIdx/${sceneList.size}: menyalin & mengirim prompt")
             if (contentGoal != ContentGoal.SALES_AFFILIATE && sceneIdx > 1 && !latestLastFrameUri.isNullOrBlank()) {
                 append(" + Frame Akhir Scene ${sceneIdx - 1}")
             } else if (needsUpload) {
@@ -506,7 +600,8 @@ fun MetaAiWebViewPanel(
                 audienceTarget = audienceTarget,
                 episodeNumber = episodeNumber,
                 dispatchToken = dispatchToken,
-                engine = targetEngine
+                engine = targetEngine,
+                precomposedPrompt = composedPrompt
             ),
             null
         )
@@ -562,7 +657,7 @@ fun MetaAiWebViewPanel(
         onToggleAutoPrompt(false)
         webViewRef?.stopLoading()
         webViewRef?.evaluateJavascript(
-            "window.__karyaflowStop = true; window.__karyaflowActiveSlot = 0; window.__karyaflowToken = ''; window.__karyaflowAutoCheckPending = false; if (window.__karyaflowPrepareTimer) { clearInterval(window.__karyaflowPrepareTimer); window.__karyaflowPrepareTimer = null; } if (window.__karyaflowFlowPrepTimer) { clearInterval(window.__karyaflowFlowPrepTimer); window.__karyaflowFlowPrepTimer = null; } if (window.__karyaflowPollTimer) { clearInterval(window.__karyaflowPollTimer); window.__karyaflowPollTimer = null; } if (window.__karyaflowFlowObserver) { try { window.__karyaflowFlowObserver.disconnect(); } catch (e) {} window.__karyaflowFlowObserver = null; } window.__karyaflowReportedUrls = new Set(); window.__karyaflowSubmittedTokens = new Set();",
+            "window.__karyaflowStop = true; window.__karyaflowActiveSlot = 0; window.__karyaflowToken = ''; window.__karyaflowAutoCheckPending = false; if (window.__karyaflowPrepareTimer) { clearInterval(window.__karyaflowPrepareTimer); window.__karyaflowPrepareTimer = null; } if (window.__karyaflowFlowPrepTimer) { clearInterval(window.__karyaflowFlowPrepTimer); window.__karyaflowFlowPrepTimer = null; } if (window.__karyaflowPollTimer) { clearInterval(window.__karyaflowPollTimer); window.__karyaflowPollTimer = null; } if (window.__karyaflowFlowVideoInterceptorTimer) { clearInterval(window.__karyaflowFlowVideoInterceptorTimer); window.__karyaflowFlowVideoInterceptorTimer = null; } if (window.__karyaflowFlowObserver) { try { window.__karyaflowFlowObserver.disconnect(); } catch (e) {} window.__karyaflowFlowObserver = null; } window.__karyaflowReportedUrls = new Set(); window.__karyaflowSubmittedTokens = new Set(); window.__karyaflowKnownVideoSrcs = new Set();",
             null
         )
         val reloadEngine = resolveRenderEngineForScene(1, latestAutoHybridMode)
@@ -581,6 +676,7 @@ fun MetaAiWebViewPanel(
     val handleWebViewVideoDetected: (Int, String, String) -> Unit = { detectedIdx, detectedToken, videoUrl ->
         val sceneList = latestScenes
         val totalScenes = sceneList.size.coerceAtLeast(1)
+        val isFlowSavedFile = videoUrl.startsWith("file://", ignoreCase = true)
 
         if (latestAutoPromptRunning) {
             val expectedSlot = lockedSlotAtomic.get()
@@ -588,7 +684,8 @@ fun MetaAiWebViewPanel(
             val genAtTrigger = queueGenAtomic.get()
             val tokenMatches = detectedToken.isBlank() || expectedToken.isBlank() || detectedToken == expectedToken
             if (expectedSlot > 0 && detectedIdx == expectedSlot && tokenMatches && isDownloadClaimedAtomic.compareAndSet(false, true)) {
-                currentAutomationStatus = "Video Scene $expectedSlot selesai! Mengunduh & menyimpan ke slot karyaflow_scene_$expectedSlot.mp4..."
+                val targetFileLabel = if (isFlowSavedFile) "scene_${expectedSlot}_flow.mp4" else "karyaflow_scene_$expectedSlot.mp4"
+                currentAutomationStatus = "Video Scene $expectedSlot selesai! Menyimpan ke slot $targetFileLabel..."
 
                 onVideoReady(expectedSlot, videoUrl) { success, errMsg ->
                     isSceneBusyAtomic.set(false)
@@ -620,16 +717,17 @@ fun MetaAiWebViewPanel(
                             currentAutomationStatus = "Selesai! Semua ${sceneList.size} Scene diproduksi, diunduh & disimpan berurutan."
                         }
                     } else {
-                        currentAutomationStatus = "Scene $expectedSlot tersimpan: Movies/KARYAFLOW_AI/karyaflow_scene_$expectedSlot.mp4"
+                        currentAutomationStatus = "Scene $expectedSlot tersimpan ($targetFileLabel)"
                     }
                 }
             }
         } else {
             val effectiveIdx = detectedIdx.coerceIn(1, totalScenes)
-            currentAutomationStatus = "Video Scene $effectiveIdx ditemukan! Mengunduh karyaflow_scene_$effectiveIdx.mp4..."
+            val targetFileLabel = if (isFlowSavedFile) "scene_${effectiveIdx}_flow.mp4" else "karyaflow_scene_$effectiveIdx.mp4"
+            currentAutomationStatus = "Video Scene $effectiveIdx ditemukan! Menyimpan $targetFileLabel..."
             onVideoReady(effectiveIdx, videoUrl) { success, errMsg ->
                 currentAutomationStatus = if (success) {
-                    "Scene $effectiveIdx tersimpan: Movies/KARYAFLOW_AI/karyaflow_scene_$effectiveIdx.mp4"
+                    "Scene $effectiveIdx tersimpan ($targetFileLabel)"
                 } else {
                     errMsg ?: "Gagal menyimpan video Scene $effectiveIdx."
                 }
@@ -845,6 +943,42 @@ fun MetaAiWebViewPanel(
             }
         }
 
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                onClick = {
+                    val targetSlot = (if (isAutoPromptRunning && currentQueueIndex > 0) currentQueueIndex else activeSceneNumber)
+                        .coerceIn(1, scenes.size.coerceAtLeast(1))
+                    currentAutomationStatus = "Menangkap video Google Flow untuk Scene $targetSlot..."
+                    webViewRef?.evaluateJavascript(buildManualCaptureFlowVideoJs(targetSlot - 1)) { rawResult ->
+                        if (rawResult?.contains("NO_VIDEO") == true) {
+                            currentAutomationStatus = "Belum ada video Google Flow yang siap ditangkap di layar (Scene $targetSlot)."
+                            Toast.makeText(
+                                context,
+                                "Belum ada video Google Flow yang siap ditangkap di layar.",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                },
+                modifier = Modifier
+                    .weight(1f)
+                    .defaultMinSize(minHeight = 40.dp),
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, CyanGlow)
+            ) {
+                Text(
+                    text = "Tangkap Video Flow Sekarang",
+                    fontSize = 11.sp,
+                    color = CyanGlow,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
+                )
+            }
+        }
+
         Text(
             text = currentAutomationStatus,
             fontSize = 12.sp,
@@ -873,6 +1007,8 @@ fun MetaAiWebViewPanel(
                     modelPhotoUri = modelPhotoUri,
                     productPhotoUris = productPhotoUris,
                     lastFrameUri = lastFrameUri,
+                    referenceFrameFile = resolveEffectiveScene1RefFile(),
+                    autoHybridMode = autoHybridMode,
                     metaAiLoginEmail = metaAiLoginEmail,
                     metaAiLoginPassword = metaAiLoginPassword,
                     onWebViewReady = { webViewRef = it },
@@ -925,7 +1061,9 @@ fun MetaAiWebViewPanel(
                     },
                     onReferenceInjected = { sceneIdx, fileCount ->
                         val eng = resolveRenderEngineForScene(sceneIdx, latestAutoHybridMode)
-                        currentAutomationStatus = if (contentGoal != ContentGoal.SALES_AFFILIATE && sceneIdx > 1 && !latestLastFrameUri.isNullOrBlank()) {
+                        currentAutomationStatus = if (sceneIdx in 2..4 && eng == VideoRenderEngine.META_AI && resolveEffectiveScene1RefFile() != null) {
+                            "Meta AI Scene $sceneIdx: otomatis mengunggah scene1_ref_frame.jpg (referensi visual Scene 1)..."
+                        } else if (contentGoal != ContentGoal.SALES_AFFILIATE && sceneIdx > 1 && !latestLastFrameUri.isNullOrBlank()) {
                             "${eng.badgeLabel} Scene $sceneIdx: melampirkan last_frame.jpg (sambung frame akhir Scene ${sceneIdx - 1})..."
                         } else {
                             "${eng.badgeLabel} Scene $sceneIdx: otomatis menyuntikkan $fileCount foto referensi..."
@@ -1122,6 +1260,36 @@ fun MetaAiWebViewPanel(
 
                             Surface(
                                 modifier = Modifier.clickable {
+                                    val targetSlot = (if (isAutoPromptRunning && currentQueueIndex > 0) currentQueueIndex else activeSceneNumber)
+                                        .coerceIn(1, scenes.size.coerceAtLeast(1))
+                                    currentAutomationStatus = "Menangkap video Google Flow untuk Scene $targetSlot..."
+                                    webViewRef?.evaluateJavascript(buildManualCaptureFlowVideoJs(targetSlot - 1)) { rawResult ->
+                                        if (rawResult?.contains("NO_VIDEO") == true) {
+                                            currentAutomationStatus = "Belum ada video Google Flow yang siap ditangkap di layar (Scene $targetSlot)."
+                                            Toast.makeText(
+                                                context,
+                                                "Belum ada video Google Flow yang siap ditangkap di layar.",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                    }
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                color = ElevatedIndigo,
+                                border = BorderStroke(1.dp, CyanGlow)
+                            ) {
+                                Text(
+                                    text = "Tangkap Video Flow Sekarang",
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                    color = CyanGlow,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
+                            }
+
+                            Surface(
+                                modifier = Modifier.clickable {
                                     userToggledControls = true
                                     isControlsExpanded = !isControlsExpanded
                                 },
@@ -1238,6 +1406,11 @@ fun MetaAiWebViewPanel(
                                                 episodeNumber = episodeNumber,
                                                 engine = targetEngine
                                             )
+                                            copyPromptToSystemClipboard(
+                                                context = context,
+                                                label = "Prompt Scene ${target.sceneIndex} ${targetEngine.badgeLabel}",
+                                                promptText = composed
+                                            )
                                             onCopyPromptText("Prompt Scene ${target.sceneIndex} ${targetEngine.badgeLabel}", composed)
                                             webViewRef?.evaluateJavascript(
                                                 buildPasteSingleSceneJs(
@@ -1323,6 +1496,8 @@ fun MetaAiWebViewPanel(
                         modelPhotoUri = modelPhotoUri,
                         productPhotoUris = productPhotoUris,
                         lastFrameUri = lastFrameUri,
+                        referenceFrameFile = resolveEffectiveScene1RefFile(),
+                        autoHybridMode = autoHybridMode,
                         metaAiLoginEmail = metaAiLoginEmail,
                         metaAiLoginPassword = metaAiLoginPassword,
                         onWebViewReady = { webViewRef = it },
@@ -1375,7 +1550,9 @@ fun MetaAiWebViewPanel(
                         },
                         onReferenceInjected = { sceneIdx, fileCount ->
                             val eng = resolveRenderEngineForScene(sceneIdx, latestAutoHybridMode)
-                            currentAutomationStatus = if (contentGoal != ContentGoal.SALES_AFFILIATE && sceneIdx > 1 && !latestLastFrameUri.isNullOrBlank()) {
+                            currentAutomationStatus = if (sceneIdx in 2..4 && eng == VideoRenderEngine.META_AI && resolveEffectiveScene1RefFile() != null) {
+                                "Meta AI Scene $sceneIdx: otomatis mengunggah scene1_ref_frame.jpg (referensi visual Scene 1)..."
+                            } else if (contentGoal != ContentGoal.SALES_AFFILIATE && sceneIdx > 1 && !latestLastFrameUri.isNullOrBlank()) {
                                 "${eng.badgeLabel} Scene $sceneIdx: melampirkan last_frame.jpg (sambung frame akhir Scene ${sceneIdx - 1})..."
                             } else {
                                 "${eng.badgeLabel} Scene $sceneIdx: otomatis menyuntikkan $fileCount foto referensi..."
@@ -1407,6 +1584,8 @@ fun MetaAiAutoWebView(
     modelPhotoUri: String?,
     productPhotoUris: List<String>,
     lastFrameUri: String? = null,
+    referenceFrameFile: File? = null,
+    autoHybridMode: Boolean = true,
     metaAiLoginEmail: String,
     metaAiLoginPassword: String,
     onWebViewReady: (WebView) -> Unit,
@@ -1431,6 +1610,8 @@ fun MetaAiAutoWebView(
     val latestModelPhotoUri by rememberUpdatedState(modelPhotoUri)
     val latestProductPhotoUris by rememberUpdatedState(productPhotoUris)
     val latestLastFrameUri by rememberUpdatedState(lastFrameUri)
+    val latestReferenceFrameFile by rememberUpdatedState(referenceFrameFile)
+    val latestAutoHybridMode by rememberUpdatedState(autoHybridMode)
     val latestMetaLoginEmail by rememberUpdatedState(metaAiLoginEmail)
     val latestMetaLoginPassword by rememberUpdatedState(metaAiLoginPassword)
     val latestOnLoadingProgress by rememberUpdatedState(onLoadingProgress)
@@ -1445,13 +1626,24 @@ fun MetaAiAutoWebView(
     val latestOnFlowQuotaExhausted by rememberUpdatedState(onFlowQuotaExhausted)
 
     val activeSceneRef = remember { AtomicInteger(1) }
+    val pendingReferenceUploadFileRef = remember { AtomicReference<File?>(null) }
+    val bridgeScope = rememberCoroutineScope()
     var createdWebView by remember { mutableStateOf<WebView?>(null) }
+
+    LaunchedEffect(lockedSceneSlot, isAutoPromptRunning, referenceFrameFile, autoHybridMode) {
+        val currentSlot = if (isAutoPromptRunning) lockedSceneSlot.coerceIn(1, maxSceneCount.coerceIn(1, 12)) else activeSceneRef.get()
+        val refCandidate = referenceFrameFile?.takeIf { it.exists() && it.length() > 0L }
+        val targetEngine = resolveRenderEngineForScene(currentSlot, autoHybridMode)
+        pendingReferenceUploadFileRef.set(
+            if (currentSlot in 2..4 && targetEngine == VideoRenderEngine.META_AI) refCandidate else null
+        )
+    }
 
     DisposableEffect(Unit) {
         onDispose {
             runCatching {
                 createdWebView?.evaluateJavascript(
-                    "window.__karyaflowStop = true; if (window.__karyaflowPrepareTimer) { clearInterval(window.__karyaflowPrepareTimer); window.__karyaflowPrepareTimer = null; } if (window.__karyaflowFlowPrepTimer) { clearInterval(window.__karyaflowFlowPrepTimer); window.__karyaflowFlowPrepTimer = null; } if (window.__karyaflowPollTimer) { clearInterval(window.__karyaflowPollTimer); window.__karyaflowPollTimer = null; } if (window.__karyaflowFlowObserver) { try { window.__karyaflowFlowObserver.disconnect(); } catch (e) {} window.__karyaflowFlowObserver = null; }",
+                    "window.__karyaflowStop = true; if (window.__karyaflowPrepareTimer) { clearInterval(window.__karyaflowPrepareTimer); window.__karyaflowPrepareTimer = null; } if (window.__karyaflowFlowPrepTimer) { clearInterval(window.__karyaflowFlowPrepTimer); window.__karyaflowFlowPrepTimer = null; } if (window.__karyaflowPollTimer) { clearInterval(window.__karyaflowPollTimer); window.__karyaflowPollTimer = null; } if (window.__karyaflowFlowVideoInterceptorTimer) { clearInterval(window.__karyaflowFlowVideoInterceptorTimer); window.__karyaflowFlowVideoInterceptorTimer = null; } if (window.__karyaflowFlowObserver) { try { window.__karyaflowFlowObserver.disconnect(); } catch (e) {} window.__karyaflowFlowObserver = null; }",
                     null
                 )
                 createdWebView?.stopLoading()
@@ -1525,6 +1717,33 @@ fun MetaAiAutoWebView(
                     onVideoReadyCallback = { idx, token, url ->
                         post { latestOnVideoReady(idx, token, url) }
                     },
+                    onSaveFlowVideoFromBase64Callback = { zeroBasedSceneIdx, base64DataUrl ->
+                        bridgeScope.launch(Dispatchers.IO) {
+                            runCatching {
+                                val safeZeroIdx = zeroBasedSceneIdx.coerceAtLeast(0)
+                                val slotOneBased = (safeZeroIdx + 1).coerceIn(1, latestMaxSceneCount)
+                                val rawBase64 = base64DataUrl.substringAfter("base64,", base64DataUrl).trim()
+                                require(rawBase64.isNotBlank()) { "Data Base64 video Google Flow kosong." }
+                                val decodedBytes = Base64.decode(rawBase64, Base64.DEFAULT)
+                                require(decodedBytes.isNotEmpty()) { "Hasil decode video Google Flow kosong." }
+                                val outFile = File(context.filesDir, "scene_${safeZeroIdx + 1}_flow.mp4")
+                                FileOutputStream(outFile).use { it.write(decodedBytes) }
+                                val fileUri = Uri.fromFile(outFile).toString()
+                                post {
+                                    latestOnVideoReady(slotOneBased, "", fileUri)
+                                }
+                            }.onFailure { err ->
+                                val fallbackSlot = (zeroBasedSceneIdx.coerceAtLeast(0) + 1).coerceIn(1, latestMaxSceneCount)
+                                post {
+                                    latestOnScenePromptError(
+                                        fallbackSlot,
+                                        "",
+                                        err.message ?: "Gagal menyimpan video Base64 Google Flow."
+                                    )
+                                }
+                            }
+                        }
+                    },
                     onScenePromptErrorCallback = { idx, token, reason ->
                         post { latestOnScenePromptError(idx, token, reason) }
                     },
@@ -1562,6 +1781,19 @@ fun MetaAiAutoWebView(
                         } else {
                             activeSceneRef.get().coerceIn(1, latestMaxSceneCount)
                         }
+                        val targetEngine = resolveRenderEngineForScene(sceneIndex, latestAutoHybridMode)
+                        val scene1RefFile = latestReferenceFrameFile?.takeIf { it.exists() && it.length() > 0L }
+                            ?: File(context.filesDir, "scene1_ref_frame.jpg").takeIf { it.exists() && it.length() > 0L }
+                        val pendingReferenceUploadFile = pendingReferenceUploadFileRef.get()
+                            ?.takeIf { it.exists() && it.length() > 0L }
+                            ?: if (sceneIndex in 2..4 && targetEngine == VideoRenderEngine.META_AI) scene1RefFile else null
+
+                        if (pendingReferenceUploadFile != null) {
+                            filePathCallback.onReceiveValue(arrayOf(Uri.fromFile(pendingReferenceUploadFile)))
+                            latestOnReferenceInjected(sceneIndex, 1)
+                            return true
+                        }
+
                         val sceneUris = resolveReferenceUrisForScene(
                             sceneIndex = sceneIndex,
                             contentGoal = latestContentGoal,
@@ -1623,6 +1855,16 @@ fun MetaAiAutoWebView(
                                 buildMetaLoginAutoFillJs(
                                     email = latestMetaLoginEmail,
                                     password = latestMetaLoginPassword
+                                ),
+                                null
+                            )
+                        }
+
+                        if (view != null && isGoogleFlowHost(url)) {
+                            view.evaluateJavascript(
+                                buildGoogleFlowVideoInterceptorJs(
+                                    defaultZeroBasedSceneIndex = (latestLockedSceneSlot - 1).coerceAtLeast(0),
+                                    aspectCode = latestAspectRatioCode
                                 ),
                                 null
                             )
@@ -1774,9 +2016,10 @@ private fun buildSequentialSceneAndPollJs(
     audienceTarget: AudienceTarget = AudienceTarget.INDONESIA,
     episodeNumber: Int = 1,
     dispatchToken: String = "",
-    engine: VideoRenderEngine = VideoRenderEngine.META_AI
+    engine: VideoRenderEngine = VideoRenderEngine.META_AI,
+    precomposedPrompt: String? = null
 ): String {
-    val fullPrompt = buildFinalMetaAiPrompt(
+    val fullPrompt = precomposedPrompt ?: buildFinalMetaAiPrompt(
         scene = scene,
         refPrefix = refPrefix,
         aspectRatio = aspectRatio,
@@ -1819,6 +2062,8 @@ private fun buildSequentialSceneAndPollJs(
             }
             const reportedUrls = window.__karyaflowReportedUrls || new Set();
             window.__karyaflowReportedUrls = reportedUrls;
+            const knownVideoSrcs = window.__karyaflowKnownVideoSrcs || new Set();
+            window.__karyaflowKnownVideoSrcs = knownVideoSrcs;
             const submittedTokens = window.__karyaflowSubmittedTokens || new Set();
             window.__karyaflowSubmittedTokens = submittedTokens;
 
@@ -1849,13 +2094,16 @@ private fun buildSequentialSceneAndPollJs(
             const initialVideoSrcs = new Set();
             const initialDownloadSrcs = new Set();
             function snapshotExistingVideos() {
-                const existing = Array.from(document.querySelectorAll('video'));
+                const existing = querySelectorAllDeep('video');
                 initialVideoCount = existing.length;
                 existing.forEach(function(v) {
                     const s = extractVideoSrc(v);
-                    if (s) initialVideoSrcs.add(s);
+                    if (s) {
+                        initialVideoSrcs.add(s);
+                        knownVideoSrcs.add(s);
+                    }
                 });
-                const dlLinks = Array.from(document.querySelectorAll('a[download], a[href*="storage.googleapis.com"], a[href*="googleusercontent.com"]'));
+                const dlLinks = querySelectorAllDeep('a[download], a[href*="storage.googleapis.com"], a[href*="googleusercontent.com"]');
                 dlLinks.forEach(function(a) {
                     const h = extractDownloadHref(a);
                     if (h) initialDownloadSrcs.add(h);
@@ -1867,19 +2115,80 @@ private fun buildSequentialSceneAndPollJs(
                 if (window.AndroidVideoBridge && window.AndroidVideoBridge.onPrepareSceneUpload) {
                     window.AndroidVideoBridge.onPrepareSceneUpload(sceneIndex);
                 }
-                const directInput = document.querySelector('input[type="file"]');
+                const directInput = querySelectorAllDeep('input[type="file"]')[0];
                 if (directInput) {
                     directInput.click();
                     return true;
                 }
-                const attachBtn = document.querySelector(
-                    'button[aria-label*="image" i], button[aria-label*="photo" i], button[aria-label*="attach" i], button[aria-label*="upload" i]'
-                );
+                const composer = findComposerElement();
+                const promptBox = composer ? findPromptContainer(composer) : document;
+                const uploadSelectors = [
+                    'button[aria-label*="image" i]',
+                    'button[aria-label*="photo" i]',
+                    'button[aria-label*="media" i]',
+                    'button[aria-label*="attach" i]',
+                    'button[aria-label*="upload" i]',
+                    'button[aria-label*="add" i]',
+                    'button[aria-label*="tambah" i]',
+                    'button[aria-label*="gambar" i]',
+                    '[role="button"][aria-label*="image" i]',
+                    '[role="button"][aria-label*="photo" i]',
+                    '[role="button"][aria-label*="media" i]',
+                    '[role="button"][aria-label*="attach" i]',
+                    '[role="button"][aria-label*="upload" i]',
+                    '[role="button"][aria-label*="add" i]'
+                ];
+                let attachBtn = null;
+                for (let s = 0; s < uploadSelectors.length; s++) {
+                    const scoped = promptBox ? querySelectorAllDeep(uploadSelectors[s], promptBox) : [];
+                    for (let i = 0; i < scoped.length; i++) {
+                        if (isEnabledControl(scoped[i])) {
+                            attachBtn = scoped[i];
+                            break;
+                        }
+                    }
+                    if (attachBtn) break;
+                    const globalFound = querySelectorAllDeep(uploadSelectors[s]);
+                    for (let j = 0; j < globalFound.length; j++) {
+                        if (isEnabledControl(globalFound[j])) {
+                            attachBtn = globalFound[j];
+                            break;
+                        }
+                    }
+                    if (attachBtn) break;
+                }
+                if (!attachBtn && promptBox) {
+                    const boxBtns = querySelectorAllDeep('button, [role="button"]', promptBox);
+                    for (let b = 0; b < boxBtns.length; b++) {
+                        const txt = (boxBtns[b].innerText || boxBtns[b].textContent || '').trim();
+                        if (isEnabledControl(boxBtns[b]) && (txt === '+' || txt === '＋')) {
+                            attachBtn = boxBtns[b];
+                            break;
+                        }
+                    }
+                }
                 if (attachBtn) {
                     attachBtn.click();
                     setTimeout(function() {
-                        const delayedInput = document.querySelector('input[type="file"]');
-                        if (delayedInput) delayedInput.click();
+                        const delayedInput = querySelectorAllDeep('input[type="file"]')[0];
+                        if (delayedInput) {
+                            delayedInput.click();
+                            return;
+                        }
+                        const menuItems = querySelectorAllDeep('[role="menuitem"], [role="option"], button, [role="button"]');
+                        for (let m = 0; m < menuItems.length; m++) {
+                            const mi = menuItems[m];
+                            if (!isEnabledControl(mi)) continue;
+                            const label = ((mi.innerText || mi.textContent || '') + ' ' + (mi.getAttribute('aria-label') || '')).toLowerCase();
+                            if (label.indexOf('upload') !== -1 || label.indexOf('unggah') !== -1 || label.indexOf('image') !== -1 || label.indexOf('photo') !== -1 || label.indexOf('gambar') !== -1) {
+                                mi.click();
+                                setTimeout(function() {
+                                    const menuInput = querySelectorAllDeep('input[type="file"]')[0];
+                                    if (menuInput) menuInput.click();
+                                }, 250);
+                                break;
+                            }
+                        }
                     }, 350);
                     return true;
                 }
@@ -1891,16 +2200,16 @@ private fun buildSequentialSceneAndPollJs(
             }
 
             function setNativeValue(el, value) {
-                return fillRichComposerText(el, value);
+                return injectGoogleFlowPrompt(value, el);
             }
 
             function findPromptContainer(el) {
                 let node = el ? el.parentElement : null;
                 let fallback = el ? el.parentElement : document;
                 const vh = window.innerHeight || 800;
-                for (let depth = 0; depth < 7 && node && node !== document.body; depth++) {
+                for (let depth = 0; depth < 8 && node && node !== document.body; depth++) {
                     const r = node.getBoundingClientRect();
-                    const btns = node.querySelectorAll('button, [role="button"]');
+                    const btns = querySelectorAllDeep('button, [role="button"]', node);
                     if (btns.length > 0 && r.height > 0 && r.height < vh * 0.65) {
                         fallback = node;
                         if (btns.length >= 2) {
@@ -1948,10 +2257,10 @@ private fun buildSequentialSceneAndPollJs(
             function activateSubmitButton(btn) {
                 if (!btn) return;
                 try { btn.focus(); } catch (e) {}
-                try { btn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerId: 1, pointerType: 'touch' })); } catch (e) {}
                 try { btn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true })); } catch (e) {}
-                try { btn.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, pointerId: 1, pointerType: 'touch' })); } catch (e) {}
                 try { btn.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true })); } catch (e) {}
+                try { btn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerId: 1, pointerType: 'touch' })); } catch (e) {}
+                try { btn.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, pointerId: 1, pointerType: 'touch' })); } catch (e) {}
                 btn.click();
             }
 
@@ -1974,23 +2283,34 @@ private fun buildSequentialSceneAndPollJs(
                 ];
                 let sendBtn = null;
                 for (let i = 0; i < sendSelectors.length; i++) {
-                    const scopedCandidate = container ? container.querySelector(sendSelectors[i]) : null;
-                    if (isEnabledControl(scopedCandidate)) {
-                        sendBtn = scopedCandidate;
-                        break;
+                    const scopedCandidates = container ? querySelectorAllDeep(sendSelectors[i], container) : [];
+                    for (let s = scopedCandidates.length - 1; s >= 0; s--) {
+                        if (isEnabledControl(scopedCandidates[s])) {
+                            sendBtn = scopedCandidates[s];
+                            break;
+                        }
                     }
-                    const globalCandidate = document.querySelector(sendSelectors[i]);
-                    if (isEnabledControl(globalCandidate)) {
-                        sendBtn = globalCandidate;
-                        break;
+                    if (sendBtn) break;
+                    const globalCandidates = querySelectorAllDeep(sendSelectors[i]);
+                    for (let g = globalCandidates.length - 1; g >= 0; g--) {
+                        if (isEnabledControl(globalCandidates[g])) {
+                            sendBtn = globalCandidates[g];
+                            break;
+                        }
                     }
+                    if (sendBtn) break;
                 }
                 if (!sendBtn && container) {
-                    const localBtns = Array.from(container.querySelectorAll('button, [role="button"]'));
+                    const localBtns = querySelectorAllDeep('button, [role="button"]', container);
+                    const enabledNonUtility = [];
+                    const enabledButtons = [];
                     let bestScore = -1;
                     for (let j = 0; j < localBtns.length; j++) {
                         const b = localBtns[j];
-                        if (!isEnabledControl(b) || isUtilityControlButton(b)) continue;
+                        if (!isEnabledControl(b)) continue;
+                        enabledButtons.push(b);
+                        if (isUtilityControlButton(b)) continue;
+                        enabledNonUtility.push(b);
                         const txt = (b.innerText || b.textContent || '').trim().toLowerCase();
                         const hasSvg = b.querySelector('svg') !== null;
                         const br = b.getBoundingClientRect();
@@ -2002,14 +2322,19 @@ private fun buildSequentialSceneAndPollJs(
                         if (br.left >= elRect.left + elRect.width * 0.45) score += 25;
                         if (br.bottom >= elRect.bottom - 20) score += 20;
                         if (br.width <= 72 && br.height <= 72) score += 10;
-                        if (score > bestScore) {
+                        if (score >= bestScore) {
                             bestScore = score;
                             sendBtn = b;
                         }
                     }
+                    if (!sendBtn && enabledNonUtility.length > 0) {
+                        sendBtn = enabledNonUtility[enabledNonUtility.length - 1];
+                    } else if (!sendBtn && enabledButtons.length > 0) {
+                        sendBtn = enabledButtons[enabledButtons.length - 1];
+                    }
                 }
                 if (!sendBtn) {
-                    const allButtons = document.querySelectorAll('button, [role="button"]');
+                    const allButtons = querySelectorAllDeep('button, [role="button"]');
                     for (let i = allButtons.length - 1; i >= 0; i--) {
                         const b = allButtons[i];
                         const txt = (b.innerText || b.textContent || '').trim().toLowerCase();
@@ -2028,7 +2353,7 @@ private fun buildSequentialSceneAndPollJs(
             }
 
             function isRenderIndicatorActive() {
-                const spinners = document.querySelectorAll('[role="progressbar"], [aria-busy="true"], [aria-label*="Generating" i], [aria-label*="Creating" i], [aria-label*="Loading" i], svg[class*="animate-spin" i]');
+                const spinners = querySelectorAllDeep('[role="progressbar"], [aria-busy="true"], [aria-label*="Generating" i], [aria-label*="Creating" i], [aria-label*="Loading" i], svg[class*="animate-spin" i]');
                 for (let i = 0; i < spinners.length; i++) {
                     if (isVisibleFlowEl(spinners[i])) return true;
                 }
@@ -2054,7 +2379,22 @@ private fun buildSequentialSceneAndPollJs(
                 }
             }
 
+            function sendFlowBase64ToAndroid(base64DataUrl) {
+                const zeroIdx = Math.max(0, (cfg.sceneIndex || 1) - 1);
+                if (window.AndroidBridge && window.AndroidBridge.saveFlowVideoFromBase64) {
+                    window.AndroidBridge.saveFlowVideoFromBase64(zeroIdx, base64DataUrl);
+                } else if (window.AndroidBridge && window.AndroidBridge.onVideoBlobGenerated) {
+                    window.AndroidBridge.onVideoBlobGenerated(cfg.sceneIndex, base64DataUrl);
+                } else if (window.AndroidVideoBridge && window.AndroidVideoBridge.onVideoReady) {
+                    window.AndroidVideoBridge.onVideoReady(cfg.sceneIndex, cfg.token, base64DataUrl);
+                }
+            }
+
             function sendBlobDataToAndroid(base64DataUrl) {
+                if (isFlowPage()) {
+                    sendFlowBase64ToAndroid(base64DataUrl);
+                    return;
+                }
                 if (window.AndroidBridge && window.AndroidBridge.onVideoBlobGenerated) {
                     window.AndroidBridge.onVideoBlobGenerated(cfg.sceneIndex, base64DataUrl);
                 } else if (window.AndroidVideoBridge && window.AndroidVideoBridge.onVideoReady) {
@@ -2065,10 +2405,14 @@ private fun buildSequentialSceneAndPollJs(
             function notifyVideoCompleted(src) {
                 if (!src || reportedUrls.has(src) || !isTokenStillActive()) return;
                 reportedUrls.add(src);
+                knownVideoSrcs.add(src);
                 stopVideoMonitors();
-                if (src.startsWith('blob:')) {
+                if (src.startsWith('blob:') || isFlowPage()) {
                     fetch(src)
-                        .then(function(resp) { return resp.blob(); })
+                        .then(function(resp) {
+                            if (!resp.ok) throw new Error('HTTP ' + resp.status);
+                            return resp.blob();
+                        })
                         .then(function(blob) {
                             if (!isTokenStillActive()) return;
                             const reader = new FileReader();
@@ -2080,7 +2424,10 @@ private fun buildSequentialSceneAndPollJs(
                             reader.readAsDataURL(blob);
                         })
                         .catch(function() {
-                            if (isTokenStillActive() && window.AndroidVideoBridge && window.AndroidVideoBridge.onScenePromptError) {
+                            if (!isTokenStillActive()) return;
+                            if (src.startsWith('http')) {
+                                sendHttpsVideoToAndroid(src);
+                            } else if (window.AndroidVideoBridge && window.AndroidVideoBridge.onScenePromptError) {
                                 window.AndroidVideoBridge.onScenePromptError(cfg.sceneIndex, cfg.token, 'Gagal membaca blob video hasil render.');
                             }
                         });
@@ -2124,7 +2471,7 @@ private fun buildSequentialSceneAndPollJs(
                     if (elapsed < 3500) {
                         return;
                     }
-                    const videos = Array.from(document.querySelectorAll('video'));
+                    const videos = querySelectorAllDeep('video');
                     const hasNewCount = videos.length > initialVideoCount;
                     for (let i = videos.length - 1; i >= 0; i--) {
                         const v = videos[i];
@@ -2132,9 +2479,9 @@ private fun buildSequentialSceneAndPollJs(
                         const isNewSrc = src && !initialVideoSrcs.has(src) && !reportedUrls.has(src);
                         const isValidUrl = isSupportedVideoMediaUrl(src);
                         const isReadyMedia = isFlowPage()
-                            ? (v.readyState >= 1 || v.videoWidth > 0 || src.startsWith('https://') || src.startsWith('blob:'))
+                            ? (v.readyState >= 2 || (typeof v.duration === 'number' && !isNaN(v.duration) && v.duration > 1))
                             : (v.readyState >= 1 || v.videoWidth > 0);
-                        const renderSettled = !renderingNow || (v.readyState >= 2 && v.videoWidth > 0 && elapsed >= 10000);
+                        const renderSettled = !renderingNow || (v.readyState >= 2 && (v.videoWidth > 0 || (typeof v.duration === 'number' && v.duration > 1)) && elapsed >= 8000);
                         if ((hasNewCount || isNewSrc) && isValidUrl && isNewSrc && isReadyMedia && (renderSettled || (sawRendering && !renderingNow))) {
                             delivered = true;
                             notifyVideoCompleted(src);
@@ -2143,7 +2490,7 @@ private fun buildSequentialSceneAndPollJs(
                     }
 
                     if (isFlowPage()) {
-                        const dlLinks = Array.from(document.querySelectorAll('a[download], a[href*="storage.googleapis.com"], a[href*="googleusercontent.com"]'));
+                        const dlLinks = querySelectorAllDeep('a[download], a[href*="storage.googleapis.com"], a[href*="googleusercontent.com"]');
                         for (let d = dlLinks.length - 1; d >= 0; d--) {
                             const href = extractDownloadHref(dlLinks[d]);
                             if (href && !initialDownloadSrcs.has(href) && !reportedUrls.has(href) && isSupportedVideoMediaUrl(href) && !renderingNow) {
@@ -2169,14 +2516,11 @@ private fun buildSequentialSceneAndPollJs(
                     } catch (e) {}
                 }
 
-                window.__karyaflowPollTimer = setInterval(checkForCompletedVideo, 2000);
+                window.__karyaflowPollTimer = setInterval(checkForCompletedVideo, 2500);
             }
 
             let uploadTriggered = false;
-            if (cfg.needsUpload) {
-                uploadTriggered = triggerNativeFileChooserForScene(cfg.sceneIndex);
-            }
-
+            let uploadReady = !cfg.needsUpload;
             let inputAttempts = 0;
             let promptFillInFlight = false;
             let flowModeDelayTicks = 0;
@@ -2221,7 +2565,21 @@ private fun buildSequentialSceneAndPollJs(
                     }
                 }
 
-                // Isi dan kirim HANYA jika kotak prompt masih kosong & belum pernah dikirim untuk token ini
+                if (cfg.needsUpload && !uploadTriggered) {
+                    uploadTriggered = true;
+                    const didTrigger = triggerNativeFileChooserForScene(cfg.sceneIndex);
+                    setTimeout(function() {
+                        if (!isTokenStillActive()) return;
+                        uploadReady = true;
+                        runPrepareAndSubmitTick();
+                    }, didTrigger ? 2000 : 800);
+                    return;
+                }
+
+                if (!uploadReady) {
+                    return;
+                }
+
                 if (promptFillInFlight || submittedTokens.has(cfg.token) || !isComposerEmpty(input)) {
                     return;
                 }
@@ -2233,13 +2591,42 @@ private fun buildSequentialSceneAndPollJs(
                         promptFillInFlight = false;
                         return;
                     }
+                    const activeAfterFill = getDeepActiveElement();
+                    const verifiedLen = Math.max(
+                        readComposerCleanText(input).length,
+                        readComposerCleanText(activeAfterFill).length
+                    );
+                    if (verifiedLen <= 5) {
+                        setNativeValue(input, cfg.promptBody);
+                        setTimeout(function() {
+                            if (!isTokenStillActive() || submittedTokens.has(cfg.token)) {
+                                promptFillInFlight = false;
+                                return;
+                            }
+                            const retryLen = Math.max(
+                                readComposerCleanText(input).length,
+                                readComposerCleanText(getDeepActiveElement()).length
+                            );
+                            if (retryLen <= 5) {
+                                promptFillInFlight = false;
+                                return;
+                            }
+                            submittedTokens.add(cfg.token);
+                            stopPrepareTimer();
+                            snapshotExistingVideos();
+                            const submittedAt = Date.now();
+                            submitPrompt(input);
+                            startPollingForSceneVideo(submittedAt);
+                        }, 1000);
+                        return;
+                    }
                     submittedTokens.add(cfg.token);
                     stopPrepareTimer();
                     snapshotExistingVideos();
                     const submittedAt = Date.now();
                     submitPrompt(input);
                     startPollingForSceneVideo(submittedAt);
-                }, uploadTriggered ? 1800 : 1000);
+                }, 1000);
             }
 
             runPrepareAndSubmitTick();
@@ -2286,9 +2673,149 @@ private fun buildPasteSingleSceneJs(
             $flowHelpersJs
             const input = findComposerElement();
             if (!input) return false;
-            fillRichComposerText(input, data.prompt);
+            injectGoogleFlowPrompt(data.prompt, input);
             input.focus();
             return true;
+        })();
+    """.trimIndent()
+}
+
+private fun buildGoogleFlowVideoInterceptorJs(
+    defaultZeroBasedSceneIndex: Int = 0,
+    aspectCode: String = "9:16"
+): String {
+    val safeZeroIdx = defaultZeroBasedSceneIndex.coerceAtLeast(0)
+    val flowHelpersJs = buildFlowDomHelpersJs(aspectCode)
+    return """
+        (function() {
+            $flowHelpersJs
+            if (!isFlowPage()) return;
+
+            const knownVideoSrcs = window.__karyaflowKnownVideoSrcs || new Set();
+            window.__karyaflowKnownVideoSrcs = knownVideoSrcs;
+
+            function readVideoSrc(v) {
+                if (!v) return '';
+                let src = v.currentSrc || v.src || '';
+                if (!src) {
+                    const sourceEl = v.querySelector('source');
+                    if (sourceEl) src = sourceEl.src || '';
+                }
+                return (src || '').trim();
+            }
+
+            window.__karyaflowSnapshotFlowVideos = function() {
+                const vids = querySelectorAllDeep('video');
+                for (let i = 0; i < vids.length; i++) {
+                    const s = readVideoSrc(vids[i]);
+                    if (s) knownVideoSrcs.add(s);
+                }
+            };
+            window.__karyaflowSnapshotFlowVideos();
+
+            if (window.__karyaflowFlowVideoInterceptorTimer) {
+                clearInterval(window.__karyaflowFlowVideoInterceptorTimer);
+                window.__karyaflowFlowVideoInterceptorTimer = null;
+            }
+
+            window.__karyaflowFlowVideoInterceptorTimer = setInterval(function() {
+                if (!isFlowPage()) {
+                    clearInterval(window.__karyaflowFlowVideoInterceptorTimer);
+                    window.__karyaflowFlowVideoInterceptorTimer = null;
+                    return;
+                }
+                if (window.__karyaflowActiveSlot && window.__karyaflowPollTimer) {
+                    return;
+                }
+                const videos = querySelectorAllDeep('video');
+                for (let i = videos.length - 1; i >= 0; i--) {
+                    const v = videos[i];
+                    const src = readVideoSrc(v);
+                    if (!src || knownVideoSrcs.has(src)) continue;
+                    const isMediaUrl = src.startsWith('https://') || src.startsWith('http://') || src.startsWith('blob:');
+                    const isReady = v.readyState >= 2 || (typeof v.duration === 'number' && !isNaN(v.duration) && v.duration > 1);
+                    if (!isMediaUrl || !isReady) continue;
+
+                    knownVideoSrcs.add(src);
+                    const currentSceneIndex = Math.max(0, (window.__karyaflowActiveSlot || window.__karyaflowSceneIdx || ($safeZeroIdx + 1)) - 1);
+                    fetch(src)
+                        .then(function(res) {
+                            if (!res.ok) throw new Error('HTTP ' + res.status);
+                            return res.blob();
+                        })
+                        .then(function(blob) {
+                            const reader = new FileReader();
+                            reader.onloadend = function() {
+                                if (typeof reader.result === 'string' && window.AndroidBridge && window.AndroidBridge.saveFlowVideoFromBase64) {
+                                    window.AndroidBridge.saveFlowVideoFromBase64(currentSceneIndex, reader.result);
+                                }
+                            };
+                            reader.readAsDataURL(blob);
+                        })
+                        .catch(function() {
+                            if (src.startsWith('http') && window.AndroidBridge && window.AndroidBridge.onVideoGenerated) {
+                                window.AndroidBridge.onVideoGenerated(currentSceneIndex + 1, src);
+                            }
+                        });
+                    break;
+                }
+            }, 2500);
+        })();
+    """.trimIndent()
+}
+
+private fun buildManualCaptureFlowVideoJs(zeroBasedSceneIndex: Int): String {
+    val safeZeroIdx = zeroBasedSceneIndex.coerceAtLeast(0)
+    val flowHelpersJs = buildFlowDomHelpersJs("9:16")
+    return """
+        (function() {
+            $flowHelpersJs
+            function readVideoSrc(v) {
+                if (!v) return '';
+                let src = v.currentSrc || v.src || '';
+                if (!src) {
+                    const sourceEl = v.querySelector('source');
+                    if (sourceEl) src = sourceEl.src || '';
+                }
+                return (src || '').trim();
+            }
+            const videos = querySelectorAllDeep('video');
+            let targetSrc = '';
+            for (let i = videos.length - 1; i >= 0; i--) {
+                const v = videos[i];
+                const src = readVideoSrc(v);
+                if (!src) continue;
+                const isMediaUrl = src.startsWith('https://') || src.startsWith('http://') || src.startsWith('blob:');
+                if (!isMediaUrl) continue;
+                if (v.readyState >= 2 || (typeof v.duration === 'number' && !isNaN(v.duration) && v.duration > 1)) {
+                    targetSrc = src;
+                    break;
+                }
+                if (!targetSrc) targetSrc = src;
+            }
+            if (!targetSrc) return 'NO_VIDEO';
+            window.__karyaflowKnownVideoSrcs = window.__karyaflowKnownVideoSrcs || new Set();
+            window.__karyaflowKnownVideoSrcs.add(targetSrc);
+            fetch(targetSrc)
+                .then(function(res) {
+                    if (!res.ok) throw new Error('HTTP ' + res.status);
+                    return res.blob();
+                })
+                .then(function(blob) {
+                    const reader = new FileReader();
+                    reader.onloadend = function() {
+                        if (typeof reader.result === 'string' && window.AndroidBridge && window.AndroidBridge.saveFlowVideoFromBase64) {
+                            window.AndroidBridge.saveFlowVideoFromBase64($safeZeroIdx, reader.result);
+                        }
+                    };
+                    reader.readAsDataURL(blob);
+                })
+                .catch(function() {
+                    if (targetSrc.startsWith('http') && window.AndroidBridge && window.AndroidBridge.onVideoGenerated) {
+                        window.AndroidBridge.onVideoGenerated($safeZeroIdx + 1, targetSrc);
+                    }
+                });
+            return 'CAPTURING';
         })();
     """.trimIndent()
 }
@@ -2301,6 +2828,39 @@ private fun buildFlowDomHelpersJs(aspectCode: String = "9:16"): String {
         function isFlowPage() {
             const href = (window.location.href || '').toLowerCase();
             return href.indexOf('labs.google') !== -1;
+        }
+
+        function querySelectorAllDeep(selector, root) {
+            const results = [];
+            const seen = new Set();
+            function scan(scope) {
+                if (!scope || !scope.querySelectorAll) return;
+                try {
+                    const matched = scope.querySelectorAll(selector);
+                    for (let i = 0; i < matched.length; i++) {
+                        if (!seen.has(matched[i])) {
+                            seen.add(matched[i]);
+                            results.push(matched[i]);
+                        }
+                    }
+                } catch (e) {}
+                const all = scope.querySelectorAll('*');
+                for (let j = 0; j < all.length; j++) {
+                    if (all[j].shadowRoot) {
+                        scan(all[j].shadowRoot);
+                    }
+                }
+            }
+            scan(root || document);
+            return results;
+        }
+
+        function getDeepActiveElement() {
+            let active = document.activeElement;
+            while (active && active.shadowRoot && active.shadowRoot.activeElement) {
+                active = active.shadowRoot.activeElement;
+            }
+            return active;
         }
 
         function isVisibleFlowEl(el) {
@@ -2338,16 +2898,17 @@ private fun buildFlowDomHelpersJs(aspectCode: String = "9:16"): String {
 
         function findComposerElement() {
             const selectors = isFlowPage() ? [
-                '[contenteditable="true"][role="textbox"]',
-                '[role="textbox"][contenteditable="true"]',
-                'div[contenteditable="true"]',
-                '[contenteditable="true"]',
-                '[role="textbox"]',
                 '[placeholder*="Apa yang ingin" i]',
                 '[aria-label*="Apa yang ingin" i]',
                 '[data-placeholder*="Apa yang ingin" i]',
                 '[placeholder*="Describe" i]',
                 '[aria-label*="Describe" i]',
+                '[data-placeholder*="Describe" i]',
+                '[contenteditable="true"][role="textbox"]',
+                '[role="textbox"][contenteditable="true"]',
+                'div[contenteditable="true"]',
+                '[contenteditable="true"]',
+                '[role="textbox"]',
                 'textarea:not([id*="recaptcha" i]):not([name="g-recaptcha-response"])'
             ] : [
                 'textarea:not([id*="recaptcha" i]):not([name="g-recaptcha-response"])',
@@ -2366,11 +2927,28 @@ private fun buildFlowDomHelpersJs(aspectCode: String = "9:16"): String {
             ];
             const candidates = [];
             for (let i = 0; i < selectors.length; i++) {
-                const list = document.querySelectorAll(selectors[i]);
+                const list = querySelectorAllDeep(selectors[i]);
                 for (let j = 0; j < list.length; j++) {
                     const el = list[j];
                     if (isUsableComposer(el) && candidates.indexOf(el) === -1) {
                         candidates.push(el);
+                    }
+                }
+            }
+            if (!candidates.length && isFlowPage()) {
+                const allNodes = querySelectorAllDeep('*');
+                for (let n = 0; n < allNodes.length; n++) {
+                    const node = allNodes[n];
+                    if (!isVisibleFlowEl(node)) continue;
+                    const txt = ((node.innerText || node.textContent || '') + ' ' +
+                        (node.getAttribute ? (node.getAttribute('placeholder') || '') + ' ' + (node.getAttribute('aria-label') || '') : '')).toLowerCase();
+                    if (txt.indexOf('apa yang ingin anda buat') !== -1 || txt.indexOf('describe what you want') !== -1) {
+                        const nearby = querySelectorAllDeep('[contenteditable="true"], [role="textbox"], textarea', node.parentElement || node);
+                        for (let m = 0; m < nearby.length; m++) {
+                            if (isUsableComposer(nearby[m]) && candidates.indexOf(nearby[m]) === -1) {
+                                candidates.push(nearby[m]);
+                            }
+                        }
                     }
                 }
             }
@@ -2395,72 +2973,124 @@ private fun buildFlowDomHelpersJs(aspectCode: String = "9:16"): String {
             return best;
         }
 
-        function fillRichComposerText(el, value) {
-            if (!el) return false;
+        function readComposerCleanText(el) {
+            if (!el) return '';
             if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
-                const proto = el.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
-                const setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
-                el.focus();
-                setter.call(el, value);
-                el.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data: value, bubbles: true, cancelable: true }));
-                el.dispatchEvent(new Event('change', { bubbles: true }));
-                return true;
+                return (el.value || '').trim();
             }
-            el.focus();
+            const txt = (el.innerText || el.textContent || '').replace(/[\u200B\uFEFF]/g, '').trim();
+            const lower = txt.toLowerCase();
+            if (!txt || lower === 'apa yang ingin anda buat?' || lower === 'describe your video...' || lower === 'describe what you want to create') {
+                return '';
+            }
+            return txt;
+        }
+
+        function injectGoogleFlowPrompt(promptText, targetEl) {
+            const el = targetEl || findComposerElement();
+            if (!el) return false;
+
+            try { el.scrollIntoView({ behavior: 'instant', block: 'center' }); } catch (e) { try { el.scrollIntoView(); } catch (e2) {} }
             try { el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerId: 1, pointerType: 'touch' })); } catch (e) {}
             try { el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true })); } catch (e) {}
             try { el.click(); } catch (e) {}
-            try { el.dispatchEvent(new FocusEvent('focusin', { bubbles: true })); } catch (e) {}
+            try { el.focus(); } catch (e) {}
+
+            let activeTarget = getDeepActiveElement();
+            if (!activeTarget || activeTarget === document.body || activeTarget === document.documentElement) {
+                activeTarget = el;
+            }
+            if (activeTarget !== el && !el.contains(activeTarget) && !(el.shadowRoot && el.shadowRoot.contains(activeTarget))) {
+                activeTarget = el;
+                try { activeTarget.focus(); } catch (e) {}
+            }
+
+            if (activeTarget.tagName === 'TEXTAREA' || activeTarget.tagName === 'INPUT') {
+                const proto = activeTarget.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+                const setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
+                activeTarget.focus();
+                setter.call(activeTarget, promptText);
+                try {
+                    activeTarget.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertText', data: promptText, bubbles: true, cancelable: true }));
+                } catch (e) {}
+                activeTarget.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data: promptText, bubbles: true }));
+                activeTarget.dispatchEvent(new Event('change', { bubbles: true }));
+                return true;
+            }
+
             try {
                 const selection = window.getSelection();
                 const range = document.createRange();
-                range.selectNodeContents(el);
+                range.selectNodeContents(activeTarget);
                 selection.removeAllRanges();
                 selection.addRange(range);
-                document.execCommand('selectAll', false, null);
-                if (!isComposerEmpty(el)) {
+            } catch (e) {}
+
+            try { document.execCommand('selectAll', false, null); } catch (e) {}
+            try {
+                if (!isComposerEmpty(activeTarget)) {
                     document.execCommand('delete', false, null);
                 }
             } catch (e) {}
+            try { document.execCommand('insertText', false, promptText); } catch (e) {}
 
             try {
-                if (typeof DataTransfer !== 'undefined' && typeof ClipboardEvent !== 'undefined') {
-                    const dt = new DataTransfer();
-                    dt.setData('text/plain', value);
-                    const pasteEvent = new ClipboardEvent('paste', {
-                        clipboardData: dt,
-                        bubbles: true,
-                        cancelable: true
-                    });
-                    el.dispatchEvent(pasteEvent);
-                }
-            } catch (e) {}
-
-            let insertedNow = (el.innerText || el.textContent || '').replace(/[\u200B\uFEFF]/g, '').trim();
-            if (!insertedNow || insertedNow.length < Math.min(12, value.length)) {
-                let execOk = false;
-                try {
-                    execOk = document.execCommand('insertText', false, value);
-                } catch (e) {}
-                insertedNow = (el.innerText || el.textContent || '').replace(/[\u200B\uFEFF]/g, '').trim();
-                if (!execOk || !insertedNow) {
-                    el.textContent = value;
-                }
-            }
-
-            try {
-                el.dispatchEvent(new InputEvent('input', {
+                activeTarget.dispatchEvent(new InputEvent('beforeinput', {
                     inputType: 'insertText',
-                    data: value,
+                    data: promptText,
                     bubbles: true,
                     cancelable: true
                 }));
+            } catch (e) {}
+            try {
+                activeTarget.dispatchEvent(new InputEvent('input', {
+                    inputType: 'insertText',
+                    data: promptText,
+                    bubbles: true
+                }));
             } catch (e) {
-                el.dispatchEvent(new Event('input', { bubbles: true }));
+                activeTarget.dispatchEvent(new Event('input', { bubbles: true }));
             }
-            el.dispatchEvent(new Event('change', { bubbles: true }));
-            try { el.dispatchEvent(new KeyboardEvent('keyup', { key: ' ', bubbles: true })); } catch (e) {}
+
+            if (readComposerCleanText(activeTarget).length === 0 && readComposerCleanText(el).length === 0) {
+                try { document.execCommand('paste'); } catch (e) {}
+            }
+
+            if (readComposerCleanText(activeTarget).length === 0 && readComposerCleanText(el).length === 0) {
+                try {
+                    if (typeof DataTransfer !== 'undefined' && typeof ClipboardEvent !== 'undefined') {
+                        const dt = new DataTransfer();
+                        dt.setData('text/plain', promptText);
+                        const pasteEvent = new ClipboardEvent('paste', {
+                            clipboardData: dt,
+                            bubbles: true,
+                            cancelable: true
+                        });
+                        activeTarget.dispatchEvent(pasteEvent);
+                    }
+                } catch (e) {}
+            }
+
+            if (readComposerCleanText(activeTarget).length === 0 && readComposerCleanText(el).length === 0) {
+                try {
+                    activeTarget.textContent = promptText;
+                    activeTarget.dispatchEvent(new InputEvent('input', {
+                        inputType: 'insertText',
+                        data: promptText,
+                        bubbles: true
+                    }));
+                } catch (e) {
+                    activeTarget.dispatchEvent(new Event('input', { bubbles: true }));
+                }
+            }
+
+            activeTarget.dispatchEvent(new Event('change', { bubbles: true }));
+            try { activeTarget.dispatchEvent(new KeyboardEvent('keyup', { key: ' ', bubbles: true })); } catch (e) {}
             return true;
+        }
+
+        function fillRichComposerText(el, value) {
+            return injectGoogleFlowPrompt(value, el);
         }
 
         function checkFlowQuotaExhaustion() {
@@ -2481,16 +3111,7 @@ private fun buildFlowDomHelpersJs(aspectCode: String = "9:16"): String {
 
         function isComposerEmpty(el) {
             if (!el) return true;
-            if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
-                return !(el.value || '').trim();
-            }
-            const txt = (el.innerText || el.textContent || '').replace(/[\u200B\uFEFF]/g, '').trim();
-            if (!txt) return true;
-            const lower = txt.toLowerCase();
-            if (lower === 'apa yang ingin anda buat?' || lower === 'describe your video...' || lower === 'describe what you want to create') {
-                return true;
-            }
-            return false;
+            return readComposerCleanText(el).length === 0;
         }
 
         function normalizeLabel(el) {
@@ -2524,7 +3145,7 @@ private fun buildFlowDomHelpersJs(aspectCode: String = "9:16"): String {
             ];
             const containers = [];
             for (let i = 0; i < dialogSelectors.length; i++) {
-                const found = document.querySelectorAll(dialogSelectors[i]);
+                const found = querySelectorAllDeep(dialogSelectors[i]);
                 for (let j = 0; j < found.length; j++) {
                     if (isVisibleFlowEl(found[j])) containers.push(found[j]);
                 }
@@ -2535,7 +3156,7 @@ private fun buildFlowDomHelpersJs(aspectCode: String = "9:16"): String {
                 const box = containers[c];
                 const boxRect = box.getBoundingClientRect();
                 if (boxRect.width < 120 || boxRect.height < 60) continue;
-                const btns = box.querySelectorAll('button, [role="button"], a');
+                const btns = querySelectorAllDeep('button, [role="button"], a', box);
                 for (let b = 0; b < btns.length; b++) {
                     const btn = btns[b];
                     if (!isVisibleFlowEl(btn) || btn.disabled) continue;
@@ -2564,8 +3185,7 @@ private fun buildFlowDomHelpersJs(aspectCode: String = "9:16"): String {
                 }
             }
 
-            // Fallback global banner buttons (mis. "Got it", "Dismiss", "Close" pada pengumuman mengambang)
-            const globalButtons = document.querySelectorAll('button, [role="button"]');
+            const globalButtons = querySelectorAllDeep('button, [role="button"]');
             for (let k = 0; k < globalButtons.length; k++) {
                 const gb = globalButtons[k];
                 if (!isVisibleFlowEl(gb) || gb.disabled) continue;
@@ -2586,7 +3206,7 @@ private fun buildFlowDomHelpersJs(aspectCode: String = "9:16"): String {
             if (window.__karyaflowLastNewProjectClickAt && (now - window.__karyaflowLastNewProjectClickAt) < 2500) {
                 return false;
             }
-            const candidates = document.querySelectorAll('button, a, [role="button"]');
+            const candidates = querySelectorAllDeep('button, a, [role="button"]');
             for (let i = 0; i < candidates.length; i++) {
                 const el = candidates[i];
                 if (!isVisibleFlowEl(el) || el.disabled) continue;
@@ -2615,9 +3235,8 @@ private fun buildFlowDomHelpersJs(aspectCode: String = "9:16"): String {
         function ensureFlowVideoModeAndAspectRatio() {
             if (!isFlowPage() || !findComposerElement()) return false;
             let didAction = false;
-            const controls = document.querySelectorAll('button, [role="tab"], [role="button"], [role="menuitem"], [role="option"]');
+            const controls = querySelectorAllDeep('button, [role="tab"], [role="button"], [role="menuitem"], [role="option"]');
 
-            // Langkah 3A: Pilih mode Video / Text to Video jika tersedia
             if (!window.__karyaflowFlowVideoModeClicked) {
                 let textToVideoBtn = null;
                 let exactVideoBtn = null;
@@ -2645,7 +3264,6 @@ private fun buildFlowDomHelpersJs(aspectCode: String = "9:16"): String {
                 }
             }
 
-            // Langkah 3B: Pastikan rasio 9:16 (atau sesuai target) terpilih
             if (!window.__karyaflowFlowAspectSet) {
                 let ratioOption = null;
                 let ratioTrigger = null;

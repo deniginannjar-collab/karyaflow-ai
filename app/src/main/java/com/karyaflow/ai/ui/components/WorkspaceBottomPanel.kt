@@ -1626,6 +1626,7 @@ fun ProductionWorkspaceSection(
         modelPhotoUri = state.modelPhotoUri,
         productPhotoUris = state.productPhotoUris,
         lastFrameUri = state.lastFrameUri,
+        referenceFrameFile = state.referenceFrameFile,
         metaAiLoginEmail = state.metaAiLoginEmail,
         metaAiLoginPassword = state.metaAiLoginPassword,
         onToggleFullScreen = onToggleFullScreenMetaAi,

@@ -305,7 +305,7 @@ class VideoProductionManager(private val context: Context) {
             val lower = fileName.lowercase(Locale.US)
             val isSceneClip = (lower.startsWith("karyaflow_scene_") || lower.startsWith("scene_")) &&
                 lower.endsWith(".mp4")
-            val isLastFrame = lower == "last_frame.jpg"
+            val isLastFrame = lower == "last_frame.jpg" || lower == "scene1_ref_frame.jpg"
             val isFinalOutput = allowFinalAndAllTemp &&
                 lower.startsWith("final_") &&
                 lower.endsWith(".mp4")
@@ -424,6 +424,68 @@ class VideoProductionManager(private val context: Context) {
         }.getOrElse {
             Uri.fromFile(file)
         }
+    }
+
+    fun getScene1ReferenceFrameFile(): File? {
+        val file = File(context.filesDir, "scene1_ref_frame.jpg")
+        return if (file.exists() && file.length() > 0L) file else null
+    }
+
+    fun extractScene1ReferenceFrame(
+        clipUri: Uri? = null,
+        localPath: String? = null
+    ): File? {
+        return runCatching {
+            val flowFile = File(context.filesDir, "scene_1_flow.mp4")
+            val pathFile = localPath?.takeIf { it.isNotBlank() }?.let { File(it) }
+            val publicDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
+            val moviesScene1 = File(File(publicDir, "KARYAFLOW_AI"), "karyaflow_scene_1.mp4")
+
+            val retriever = MediaMetadataRetriever()
+            try {
+                when {
+                    flowFile.exists() && flowFile.length() > 0L -> {
+                        retriever.setDataSource(flowFile.absolutePath)
+                    }
+                    pathFile != null && pathFile.exists() && pathFile.length() > 0L -> {
+                        retriever.setDataSource(pathFile.absolutePath)
+                    }
+                    clipUri != null -> {
+                        retriever.setDataSource(context, clipUri)
+                    }
+                    moviesScene1.exists() && moviesScene1.length() > 0L -> {
+                        retriever.setDataSource(moviesScene1.absolutePath)
+                    }
+                    else -> return null
+                }
+
+                val durationStr = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                val durationMs = durationStr?.toLongOrNull() ?: 6000L
+                val targetMs = when {
+                    durationMs >= 7500L -> (durationMs - 1500L).coerceAtMost(6000L.coerceAtLeast(durationMs - 1500L))
+                    durationMs > 2000L -> (durationMs - 1500L).coerceAtLeast(durationMs / 2L)
+                    else -> (durationMs / 2L).coerceAtLeast(0L)
+                }
+                val targetTimeUs = targetMs * 1000L
+                val bitmap = retriever.getFrameAtTime(targetTimeUs, MediaMetadataRetriever.OPTION_CLOSEST)
+                    ?: retriever.getFrameAtTime(targetTimeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    ?: retriever.getFrameAtTime(targetTimeUs)
+
+                if (bitmap != null) {
+                    val outJpg = File(context.filesDir, "scene1_ref_frame.jpg")
+                    if (outJpg.exists()) outJpg.delete()
+                    FileOutputStream(outJpg).use { fos ->
+                        bitmap.compress(Bitmap.CompressFormat.JPEG, 95, fos)
+                    }
+                    runCatching { bitmap.recycle() }
+                    outJpg
+                } else {
+                    null
+                }
+            } finally {
+                runCatching { retriever.release() }
+            }
+        }.getOrNull()
     }
 
     suspend fun synthesizeVoiceOverWav(
@@ -1140,7 +1202,7 @@ class VideoProductionManager(private val context: Context) {
     private fun parseClipSceneIndex(fileName: String): Int? {
         if (!fileName.endsWith(".mp4", ignoreCase = true)) return null
         if (fileName.startsWith("FINAL_", ignoreCase = true)) return 0
-        val sceneMatch = Regex("""^(?:karyaflow_)?scene_(\d+)(?:-\d+)?\.mp4$""", RegexOption.IGNORE_CASE)
+        val sceneMatch = Regex("""^(?:karyaflow_)?scene_(\d+)(?:-\d+|_flow)?\.mp4$""", RegexOption.IGNORE_CASE)
             .find(fileName.trim())
         return sceneMatch?.groupValues?.getOrNull(1)?.toIntOrNull()?.takeIf { it in 1..12 }
     }
