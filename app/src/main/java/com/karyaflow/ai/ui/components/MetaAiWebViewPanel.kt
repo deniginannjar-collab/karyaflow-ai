@@ -333,10 +333,40 @@ fun MetaAiWebViewPanel(
     val latestScenes by rememberUpdatedState(scenes)
 
     val handleFlowQuotaExhausted: () -> Unit = {
-        if (latestAutoHybridMode) {
-            onToggleAutoHybridMode(false)
+        val currentUrl = webViewRef?.url ?: latestCurrentWebUrl
+        if (latestAutoHybridMode || isGoogleFlowHost(currentUrl)) {
+            if (latestAutoHybridMode) {
+                onToggleAutoHybridMode(false)
+            }
             currentAutomationStatus = "Kredit Google Flow habis — mengalihkan sisa adegan ke Meta AI atau ganti akun."
-            Toast.makeText(context, "Kredit Google Flow habis! Mengalihkan sisa adegan ke Meta AI.", Toast.LENGTH_LONG).show()
+            Toast.makeText(
+                context,
+                "Kredit Google Flow habis! Mengalihkan sisa adegan ke Meta AI.",
+                Toast.LENGTH_LONG
+            ).show()
+            if (latestAutoPromptRunning && isGoogleFlowHost(currentUrl)) {
+                val stuckSlot = lockedSlotAtomic.get().takeIf { it > 0 }
+                    ?: pendingDispatchSceneRef.get().takeIf { it > 0 }
+                    ?: currentQueueIndex.coerceIn(1, latestScenes.size.coerceAtLeast(1))
+                val nextGen = queueGenAtomic.incrementAndGet()
+                queueGenerationId = nextGen
+                isSceneBusyAtomic.set(false)
+                isDownloadClaimedAtomic.set(false)
+                activeDispatchTokenRef.set("")
+                pendingDispatchSceneRef.set(stuckSlot)
+                pendingDispatchGenRef.set(nextGen)
+                lockedSlotAtomic.set(stuckSlot)
+                activeSceneNumber = stuckSlot
+                currentQueueIndex = stuckSlot
+                isWaitingForVideo = true
+                webViewRef?.let { wv ->
+                    wv.evaluateJavascript(
+                        "window.__karyaflowStop = true; window.__karyaflowAutoCheckPending = false; if (window.__karyaflowPrepareTimer) { clearInterval(window.__karyaflowPrepareTimer); window.__karyaflowPrepareTimer = null; } if (window.__karyaflowFlowPrepTimer) { clearInterval(window.__karyaflowFlowPrepTimer); window.__karyaflowFlowPrepTimer = null; } if (window.__karyaflowPollTimer) { clearInterval(window.__karyaflowPollTimer); window.__karyaflowPollTimer = null; }",
+                        null
+                    )
+                    wv.loadUrl(VideoRenderEngine.META_AI.targetUrl)
+                }
+            }
         }
     }
 
@@ -884,7 +914,8 @@ fun MetaAiWebViewPanel(
                     },
                     onOpenManualFilePicker = onOpenManualFilePicker,
                     onVideoReady = handleWebViewVideoDetected,
-                    onScenePromptError = handleScenePromptError
+                    onScenePromptError = handleScenePromptError,
+                    onFlowQuotaExhausted = handleFlowQuotaExhausted
                 )
             }
         }
@@ -1331,7 +1362,8 @@ fun MetaAiWebViewPanel(
                         },
                         onOpenManualFilePicker = onOpenManualFilePicker,
                         onVideoReady = handleWebViewVideoDetected,
-                        onScenePromptError = handleScenePromptError
+                        onScenePromptError = handleScenePromptError,
+                        onFlowQuotaExhausted = handleFlowQuotaExhausted
                     )
                 }
             }
@@ -1365,7 +1397,8 @@ fun MetaAiAutoWebView(
     onReferenceInjected: (Int, Int) -> Unit,
     onOpenManualFilePicker: (ValueCallback<Array<Uri>>) -> Unit,
     onVideoReady: (Int, String, String) -> Unit,
-    onScenePromptError: (Int, String, String) -> Unit = { _, _, _ -> }
+    onScenePromptError: (Int, String, String) -> Unit = { _, _, _ -> },
+    onFlowQuotaExhausted: () -> Unit = {}
 ) {
     val latestContentGoal by rememberUpdatedState(contentGoal)
     val latestAspectRatioCode by rememberUpdatedState(aspectRatioCode)
@@ -1388,6 +1421,7 @@ fun MetaAiAutoWebView(
     val latestOnOpenManualFilePicker by rememberUpdatedState(onOpenManualFilePicker)
     val latestOnVideoReady by rememberUpdatedState(onVideoReady)
     val latestOnScenePromptError by rememberUpdatedState(onScenePromptError)
+    val latestOnFlowQuotaExhausted by rememberUpdatedState(onFlowQuotaExhausted)
 
     val activeSceneRef = remember { AtomicInteger(1) }
     var createdWebView by remember { mutableStateOf<WebView?>(null) }
@@ -1484,7 +1518,7 @@ fun MetaAiAutoWebView(
                             post { latestOnMetaAiLoginRequired() }
                         },
                         onFlowQuotaExhaustedCallback = {
-                            post { handleFlowQuotaExhausted() }
+                            post { latestOnFlowQuotaExhausted() }
                         }
                     ),
                     "AndroidVideoBridge"
@@ -1952,6 +1986,11 @@ private fun buildSequentialSceneAndPollJs(
                 let sawRendering = false;
                 window.__karyaflowPollTimer = setInterval(function() {
                     if (!isTokenStillActive() || delivered) {
+                        clearInterval(window.__karyaflowPollTimer);
+                        window.__karyaflowPollTimer = null;
+                        return;
+                    }
+                    if (checkFlowQuotaExhaustion()) {
                         clearInterval(window.__karyaflowPollTimer);
                         window.__karyaflowPollTimer = null;
                         return;
@@ -2492,6 +2531,10 @@ private fun buildCheckMetaAiReadyOrLoginJs(aspectCode: String = "9:16"): String 
                 }
 
                 if (isFlowPage()) {
+                    if (checkFlowQuotaExhaustion()) {
+                        window.__karyaflowAutoCheckPending = false;
+                        return;
+                    }
                     if (dismissFlowPopups()) {
                         checkAttempts += 1;
                         setTimeout(evaluateState, 1000);
