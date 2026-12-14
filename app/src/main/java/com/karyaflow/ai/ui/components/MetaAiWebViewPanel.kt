@@ -1,12 +1,19 @@
 package com.karyaflow.ai.ui.components
 
 import android.annotation.SuppressLint
+import android.app.DownloadManager
+import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import android.util.Base64
 import android.view.MotionEvent
 import android.view.View
@@ -21,6 +28,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
 import androidx.browser.customtabs.CustomTabsIntent
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -85,13 +93,20 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.karyaflow.ai.data.local.ProjectStoragePaths
 import com.karyaflow.ai.data.remote.GeminiService
 import com.karyaflow.ai.domain.model.AspectRatioOption
 import com.karyaflow.ai.domain.model.AudienceTarget
 import com.karyaflow.ai.domain.model.ContentGoal
+import com.karyaflow.ai.domain.model.DramaCameraShot
+import com.karyaflow.ai.domain.model.MasterVisualAsset
+import com.karyaflow.ai.domain.model.MasterVisualAssetType
 import com.karyaflow.ai.domain.model.ScenePrompt
 import com.karyaflow.ai.domain.model.StoryGenre
 import com.karyaflow.ai.domain.model.VideoRenderEngine
+import com.karyaflow.ai.domain.model.buildEpisodeSceneClipFileName
+import com.karyaflow.ai.domain.model.formatGlobalSceneNumber2
+import com.karyaflow.ai.domain.model.resolveGlobalSceneNumber
 import com.karyaflow.ai.domain.model.resolveRenderEngineForScene
 import com.karyaflow.ai.ui.theme.CardBorder
 import com.karyaflow.ai.ui.theme.CoolGray
@@ -108,6 +123,7 @@ import com.karyaflow.ai.ui.theme.StudioRed
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
@@ -117,9 +133,11 @@ import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 private const val DEFAULT_FLOW_CHROME_UA =
@@ -252,6 +270,286 @@ private fun copyPromptToSystemClipboard(context: Context, label: String, promptT
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         clipboard?.setPrimaryClip(ClipData.newPlainText(label, promptText))
     }
+}
+
+private data class PendingDmDownload(
+    val sceneSlot: Int,
+    val url: String,
+    val userAgent: String,
+    val episodeNumber: Int = 1,
+    val isDramaSeries: Boolean = true
+)
+
+private data class DetectedDownloadMp4(
+    val key: String,
+    val outFile: File,
+    val displayName: String
+)
+
+private val embeddedFlowSlotRegex = Regex("^karyaflow_flow_scene_(\\d+)_", RegexOption.IGNORE_CASE)
+
+private fun parseEmbeddedFlowSlotFromFilename(fileName: String): Int? {
+    val match = embeddedFlowSlotRegex.find(fileName.trim()) ?: return null
+    return match.groupValues.getOrNull(1)?.toIntOrNull()
+}
+
+private fun copyUriToInternalSceneFile(
+    context: Context,
+    sourceUri: Uri,
+    slotOneBased: Int,
+    episodeNumber: Int = ProjectStoragePaths.getActiveEpisodeNumber(context),
+    isDramaSeries: Boolean = ProjectStoragePaths.isDramaSeriesActive(context)
+): File? {
+    val outFile = ProjectStoragePaths.getSceneClipFile(
+        context = context,
+        sceneIndex = slotOneBased,
+        episodeNumber = episodeNumber,
+        isDramaSeries = isDramaSeries
+    )
+    val tempFile = File(outFile.parentFile ?: context.filesDir, "scene_${slotOneBased}.${System.currentTimeMillis()}.dm.tmp")
+    return try {
+        val input = context.contentResolver.openInputStream(sourceUri) ?: return null
+        input.use { stream ->
+            FileOutputStream(tempFile).use { output ->
+                stream.copyTo(output)
+            }
+        }
+        if (!tempFile.exists() || tempFile.length() <= MIN_VALID_FLOW_VIDEO_BYTES) {
+            return null
+        }
+        synchronized(flowFileWriteLock) {
+            outFile.parentFile?.mkdirs()
+            if (outFile.exists()) outFile.delete()
+            val moved = tempFile.renameTo(outFile)
+            if (!moved) {
+                tempFile.inputStream().use { src ->
+                    FileOutputStream(outFile).use { dst ->
+                        src.copyTo(dst)
+                    }
+                }
+                tempFile.delete()
+            }
+            outFile.takeIf { it.exists() && it.length() > MIN_VALID_FLOW_VIDEO_BYTES }
+        }
+    } catch (_: Throwable) {
+        null
+    } finally {
+        runCatching { if (tempFile.exists()) tempFile.delete() }
+    }
+}
+
+@Suppress("DEPRECATION")
+private fun snapshotDownloadFolderKeys(
+    context: Context,
+    cutoffMs: Long,
+    targetKeys: MutableSet<String>
+) {
+    runCatching {
+        val downloadDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+        if (downloadDir != null && downloadDir.exists() && downloadDir.isDirectory) {
+            downloadDir.listFiles()?.forEach { file ->
+                if (!file.isDirectory &&
+                    file.name.endsWith(".mp4", ignoreCase = true) &&
+                    file.lastModified() < cutoffMs
+                ) {
+                    targetKeys.add("file:${file.absolutePath}")
+                    targetKeys.add("name:${file.name.lowercase()}")
+                }
+            }
+        }
+    }
+
+    val collections = buildList {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            add(MediaStore.Downloads.EXTERNAL_CONTENT_URI)
+        }
+        add(MediaStore.Video.Media.EXTERNAL_CONTENT_URI)
+    }
+    collections.forEach { uri ->
+        runCatching {
+            val projection = arrayOf(
+                MediaStore.MediaColumns._ID,
+                MediaStore.MediaColumns.DISPLAY_NAME,
+                MediaStore.MediaColumns.DATE_MODIFIED
+            )
+            context.contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
+                val idIdx = cursor.getColumnIndex(MediaStore.MediaColumns._ID)
+                val nameIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                val modIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
+                while (cursor.moveToNext()) {
+                    val id = if (idIdx >= 0) cursor.getLong(idIdx) else continue
+                    val name = if (nameIdx >= 0) cursor.getString(nameIdx).orEmpty() else ""
+                    val modMs = if (modIdx >= 0) cursor.getLong(modIdx) * 1000L else 0L
+                    if (name.endsWith(".mp4", ignoreCase = true) && modMs > 0L && modMs < cutoffMs) {
+                        targetKeys.add("ms:$id")
+                        targetKeys.add("name:${name.lowercase()}")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Suppress("DEPRECATION")
+private suspend fun scanAndStageNewestDownloadMp4(
+    context: Context,
+    queueStartMs: Long,
+    activeSlot: Int,
+    knownKeys: Set<String>,
+    processedKeys: Set<String>,
+    episodeNumber: Int = ProjectStoragePaths.getActiveEpisodeNumber(context),
+    isDramaSeries: Boolean = ProjectStoragePaths.isDramaSeriesActive(context)
+): DetectedDownloadMp4? {
+    val fileCandidates = runCatching {
+        val downloadDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+        if (downloadDir == null || !downloadDir.exists() || !downloadDir.isDirectory) {
+            emptyList()
+        } else {
+            downloadDir.listFiles()
+                ?.filter { file ->
+                    val lower = file.name.lowercase()
+                    !file.isDirectory &&
+                        lower.endsWith(".mp4") &&
+                        !lower.endsWith(".tmp") &&
+                        !lower.endsWith(".crdownload") &&
+                        !lower.endsWith(".part") &&
+                        file.length() > MIN_VALID_FLOW_VIDEO_BYTES &&
+                        file.lastModified() >= queueStartMs - 1_500L
+                }
+                ?.sortedByDescending { it.lastModified() }
+                .orEmpty()
+        }
+    }.getOrDefault(emptyList())
+
+    for (file in fileCandidates) {
+        val key = "file:${file.absolutePath}"
+        val nameKey = "name:${file.name.lowercase()}"
+        if (key in knownKeys || key in processedKeys || nameKey in knownKeys || nameKey in processedKeys) {
+            continue
+        }
+        val embeddedSlot = parseEmbeddedFlowSlotFromFilename(file.name)
+        if (embeddedSlot != null && embeddedSlot != activeSlot) {
+            continue
+        }
+        val sizeBefore = file.length()
+        delay(450L)
+        if (!file.exists() || file.length() != sizeBefore || sizeBefore <= MIN_VALID_FLOW_VIDEO_BYTES) {
+            continue
+        }
+        val copied = copyUriToInternalSceneFile(
+            context = context,
+            sourceUri = Uri.fromFile(file),
+            slotOneBased = activeSlot,
+            episodeNumber = episodeNumber,
+            isDramaSeries = isDramaSeries
+        )
+        if (copied != null) {
+            return DetectedDownloadMp4(
+                key = key,
+                outFile = copied,
+                displayName = file.name
+            )
+        }
+    }
+
+    suspend fun scanMediaStore(collectionUri: Uri, requireDownloadPath: Boolean): DetectedDownloadMp4? {
+        data class Candidate(val id: Long, val name: String, val uri: Uri)
+        val candidates = runCatching {
+            val projection = buildList {
+                add(MediaStore.MediaColumns._ID)
+                add(MediaStore.MediaColumns.DISPLAY_NAME)
+                add(MediaStore.MediaColumns.SIZE)
+                add(MediaStore.MediaColumns.DATE_MODIFIED)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    add(MediaStore.MediaColumns.IS_PENDING)
+                    if (requireDownloadPath) {
+                        add(MediaStore.MediaColumns.RELATIVE_PATH)
+                    }
+                }
+            }.toTypedArray()
+            val list = mutableListOf<Candidate>()
+            context.contentResolver.query(
+                collectionUri,
+                projection,
+                null,
+                null,
+                "${MediaStore.MediaColumns.DATE_MODIFIED} DESC"
+            )?.use { cursor ->
+                val idIdx = cursor.getColumnIndex(MediaStore.MediaColumns._ID)
+                val nameIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                val sizeIdx = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
+                val modIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
+                val pendingIdx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    cursor.getColumnIndex(MediaStore.MediaColumns.IS_PENDING)
+                } else {
+                    -1
+                }
+                val relPathIdx = if (requireDownloadPath && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+                } else {
+                    -1
+                }
+                var scanned = 0
+                while (cursor.moveToNext() && scanned < 25) {
+                    scanned++
+                    val id = if (idIdx >= 0) cursor.getLong(idIdx) else continue
+                    val name = if (nameIdx >= 0) cursor.getString(nameIdx).orEmpty() else ""
+                    val size = if (sizeIdx >= 0) cursor.getLong(sizeIdx) else 0L
+                    val modMs = if (modIdx >= 0) cursor.getLong(modIdx) * 1000L else 0L
+                    val isPending = if (pendingIdx >= 0) cursor.getInt(pendingIdx) else 0
+                    val relPath = if (relPathIdx >= 0) cursor.getString(relPathIdx).orEmpty() else ""
+                    if (isPending != 0) continue
+                    if (requireDownloadPath && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                        !relPath.contains("Download", ignoreCase = true)
+                    ) {
+                        continue
+                    }
+                    val lower = name.lowercase()
+                    if (!lower.endsWith(".mp4") || lower.endsWith(".tmp.mp4")) continue
+                    if (size <= MIN_VALID_FLOW_VIDEO_BYTES) continue
+                    if (modMs < queueStartMs - 2_000L) continue
+                    val contentUri = ContentUris.withAppendedId(collectionUri, id)
+                    list.add(Candidate(id = id, name = name, uri = contentUri))
+                }
+            }
+            list
+        }.getOrDefault(emptyList())
+
+        for (item in candidates) {
+            val key = "ms:${item.id}"
+            val nameKey = "name:${item.name.lowercase()}"
+            if (key in knownKeys || key in processedKeys || nameKey in knownKeys || nameKey in processedKeys) {
+                continue
+            }
+            val embeddedSlot = parseEmbeddedFlowSlotFromFilename(item.name)
+            if (embeddedSlot != null && embeddedSlot != activeSlot) {
+                continue
+            }
+            delay(350L)
+            val copied = copyUriToInternalSceneFile(
+                context = context,
+                sourceUri = item.uri,
+                slotOneBased = activeSlot,
+                episodeNumber = episodeNumber,
+                isDramaSeries = isDramaSeries
+            )
+            if (copied != null) {
+                return DetectedDownloadMp4(
+                    key = key,
+                    outFile = copied,
+                    displayName = item.name
+                )
+            }
+        }
+        return null
+    }
+
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        scanMediaStore(MediaStore.Downloads.EXTERNAL_CONTENT_URI, requireDownloadPath = false)?.let {
+            return it
+        }
+    }
+    return scanMediaStore(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, requireDownloadPath = true)
 }
 
 class AndroidVideoBridge(
@@ -447,6 +745,77 @@ internal fun resolveReferenceUrisForScene(
     }
 }
 
+internal fun resolveMasterReferenceFilesForScene(
+    scene: ScenePrompt?,
+    masterAssets: List<MasterVisualAsset>
+): List<File> {
+    if (masterAssets.isEmpty()) return emptyList()
+    val savedAssets = masterAssets.filter { asset ->
+        asset.localImagePath.isNotBlank() &&
+            File(asset.localImagePath).let { it.exists() && it.length() > 1_024L }
+    }
+    if (savedAssets.isEmpty()) return emptyList()
+
+    val sceneText = buildString {
+        if (scene != null) {
+            append(scene.roleLabel).append(' ')
+            append(scene.visualPrompt).append(' ')
+            append(scene.castInScene.joinToString(" "))
+        }
+    }.lowercase()
+
+    val savedChars = savedAssets.filter { it.assetType == MasterVisualAssetType.CHARACTER }
+    val matchedChars = savedChars.filter { charAsset ->
+        val rawTitle = charAsset.title.trim().lowercase()
+        val keywords = (listOf(rawTitle) + charAsset.keywords.map { it.lowercase() })
+            .filter { it.length >= 3 }
+        keywords.any { sceneText.contains(it) }
+    }.ifEmpty { savedChars.take(2) }
+
+    val savedLocs = savedAssets.filter { it.assetType == MasterVisualAssetType.LOCATION }
+    val matchedLocs = savedLocs.filter { locAsset ->
+        val cleanTitle = locAsset.title
+            .replace(Regex("^Set(?:\\s+Utama|\\s+#\\d+):\\s*", RegexOption.IGNORE_CASE), "")
+            .trim()
+            .lowercase()
+        val keywords = (listOf(cleanTitle) + locAsset.keywords.map { it.lowercase() })
+            .filter { it.length >= 4 }
+        keywords.any { sceneText.contains(it) }
+    }.ifEmpty { savedLocs.take(1) }
+
+    return (matchedChars.take(2) + matchedLocs.take(1))
+        .map { File(it.localImagePath) }
+        .distinctBy { it.absolutePath }
+}
+
+internal fun resolveCombinedReferenceUrisForScene(
+    sceneIndex: Int,
+    scene: ScenePrompt?,
+    masterAssets: List<MasterVisualAsset>,
+    contentGoal: ContentGoal,
+    modelPhotoUri: String?,
+    productPhotoUris: List<String>,
+    lastFrameUri: String?,
+    scene1RefFile: File?,
+    targetEngine: VideoRenderEngine
+): List<Uri> {
+    val masterUris = resolveMasterReferenceFilesForScene(scene, masterAssets).map { Uri.fromFile(it) }
+    val continuityUris = if (sceneIndex in 2..4 && targetEngine == VideoRenderEngine.META_AI && scene1RefFile != null && scene1RefFile.exists() && scene1RefFile.length() > 0L) {
+        listOf(Uri.fromFile(scene1RefFile))
+    } else {
+        resolveReferenceUrisForScene(
+            sceneIndex = sceneIndex,
+            contentGoal = contentGoal,
+            modelPhotoUri = modelPhotoUri,
+            productPhotoUris = productPhotoUris,
+            lastFrameUri = lastFrameUri
+        )
+    }
+    return (masterUris + continuityUris)
+        .distinctBy { it.toString() }
+        .take(4)
+}
+
 internal fun isSceneSameLocationAsScene1(
     scene1: ScenePrompt?,
     targetScene: ScenePrompt?
@@ -500,6 +869,10 @@ fun MetaAiWebViewPanel(
     productPhotoUris: List<String> = emptyList(),
     lastFrameUri: String? = null,
     referenceFrameFile: File? = null,
+    masterVisualAssets: List<MasterVisualAsset> = emptyList(),
+    pendingFlowSheetPrompt: String? = null,
+    pendingFlowSheetTitle: String? = null,
+    onConsumePendingFlowSheetPrompt: () -> Unit = {},
     metaAiLoginEmail: String = "",
     metaAiLoginPassword: String = "",
     onToggleFullScreen: (Boolean) -> Unit,
@@ -512,13 +885,32 @@ fun MetaAiWebViewPanel(
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
+    val isDrama = contentGoal == ContentGoal.DRAMA_SERIES
+    val safeEpisodeNumber = episodeNumber.coerceAtLeast(1)
+
+    fun slotGlobalNum(slot: Int): Int = resolveGlobalSceneNumber(slot, safeEpisodeNumber, isDrama)
+    fun slotDisplayName(slot: Int, pad2: Boolean = true): String {
+        val g = slotGlobalNum(slot)
+        return if (isDrama) {
+            "Adegan ${if (pad2) formatGlobalSceneNumber2(g) else g.toString()}"
+        } else {
+            "Scene $slot"
+        }
+    }
+    val flowHybridDisplayList = listOf(1, 5, 6).joinToString(", ") { slotGlobalNum(it).toString() }
+    val metaHybridDisplayList = listOf(2, 3, 4).joinToString(", ") { slotGlobalNum(it).toString() }
+
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var currentAutomationStatus by remember {
         mutableStateOf(
             if (autoHybridMode) {
-                "Auto Hybrid Siap: Adegan 1, 5, 6 → Google Flow · Adegan 2, 3, 4 → Meta AI"
+                if (isDrama) {
+                    "Auto Hybrid Siap (Ep $safeEpisodeNumber): Adegan $flowHybridDisplayList → Google Flow · Adegan $metaHybridDisplayList → Meta AI"
+                } else {
+                    "Auto Hybrid Siap: Adegan 1, 5, 6 → Google Flow · Adegan 2, 3, 4 → Meta AI"
+                }
             } else {
-                "Siap dijalankan berurutan di Meta AI (1 Scene per antrean)"
+                "Siap dijalankan berurutan di Meta AI (1 ${if (isDrama) "Adegan" else "Scene"} per antrean)"
             }
         )
     }
@@ -544,17 +936,24 @@ fun MetaAiWebViewPanel(
     val isSceneBusyAtomic = remember { AtomicBoolean(false) }
     val isDownloadClaimedAtomic = remember { AtomicBoolean(false) }
     val activeDispatchTokenRef = remember { AtomicReference("") }
+    val queueStartedAtMsRef = remember { AtomicLong(0L) }
+    val knownDownloadKeys = remember { Collections.synchronizedSet(mutableSetOf<String>()) }
+    val processedDownloadKeys = remember { Collections.synchronizedSet(mutableSetOf<String>()) }
+
+    var queuedFlowSheetPrompt by remember { mutableStateOf<String?>(null) }
+    var queuedFlowSheetTitle by remember { mutableStateOf<String?>(null) }
 
     val latestAutoPromptRunning by rememberUpdatedState(isAutoPromptRunning)
     val latestAutoHybridMode by rememberUpdatedState(autoHybridMode)
     val latestCurrentWebUrl by rememberUpdatedState(currentWebUrl)
     val latestLastFrameUri by rememberUpdatedState(lastFrameUri)
     val latestReferenceFrameFile by rememberUpdatedState(referenceFrameFile)
+    val latestMasterVisualAssets by rememberUpdatedState(masterVisualAssets)
     val latestScenes by rememberUpdatedState(scenes)
 
     fun resolveEffectiveScene1RefFile(): File? {
         return latestReferenceFrameFile?.takeIf { it.exists() && it.length() > 0L }
-            ?: File(context.filesDir, "scene1_ref_frame.jpg").takeIf { it.exists() && it.length() > 0L }
+            ?: ProjectStoragePaths.getScene1RefFrameFile(context).takeIf { it.exists() && it.length() > 0L }
     }
 
     val handleFlowQuotaExhausted: () -> Unit = {
@@ -604,40 +1003,56 @@ fun MetaAiWebViewPanel(
     fun resolvePrefixAndUploadForScene(sceneIndex: Int): Pair<Boolean, String> {
         val targetEngine = resolveRenderEngineForScene(sceneIndex, latestAutoHybridMode)
         val scene1RefFile = resolveEffectiveScene1RefFile()
-        if (sceneIndex in 2..4 && targetEngine == VideoRenderEngine.META_AI && scene1RefFile != null) {
-            val scene1 = latestScenes.firstOrNull { it.sceneIndex == 1 }
-            val currentScene = latestScenes.firstOrNull { it.sceneIndex == sceneIndex }
-            val sameLocation = isSceneSameLocationAsScene1(scene1, currentScene)
-            val lockPrefix = if (sameLocation) {
-                "Using the exact same character face, hairstyle, outfit, and room interior from the attached reference image, animate a continuous next shot: "
-            } else {
-                "Using the exact same character face, hairstyle, and outfit from the attached reference image in a new location (keep the main character's face, hairstyle, and outfit 100% identical), animate a continuous next shot: "
-            }
-            return true to lockPrefix
-        }
-
-        val uris = resolveReferenceUrisForScene(
+        val currentScene = latestScenes.firstOrNull { it.sceneIndex == sceneIndex }
+        val masterFiles = resolveMasterReferenceFilesForScene(currentScene, latestMasterVisualAssets)
+        val combinedUris = resolveCombinedReferenceUrisForScene(
             sceneIndex = sceneIndex,
+            scene = currentScene,
+            masterAssets = latestMasterVisualAssets,
             contentGoal = contentGoal,
             modelPhotoUri = modelPhotoUri,
             productPhotoUris = productPhotoUris,
-            lastFrameUri = latestLastFrameUri
+            lastFrameUri = latestLastFrameUri,
+            scene1RefFile = scene1RefFile,
+            targetEngine = targetEngine
         )
+
+        val masterLockPrefix = if (masterFiles.isNotEmpty()) {
+            "[Use attached Master Character & Master Location Reference Sheet image(s) — strictly keep 100% identical character face, hairstyle, outfit colors, and architectural room interior/lighting across every angle] "
+        } else {
+            ""
+        }
+
+        if (sceneIndex in 2..4 && targetEngine == VideoRenderEngine.META_AI && scene1RefFile != null) {
+            val scene1 = latestScenes.firstOrNull { it.sceneIndex == 1 }
+            val sameLocation = isSceneSameLocationAsScene1(scene1, currentScene)
+            val lockPrefix = if (sameLocation) {
+                "${masterLockPrefix}Using the exact same character face, hairstyle, outfit, and room interior from the attached reference image(s), animate a continuous next shot: "
+            } else {
+                "${masterLockPrefix}Using the exact same character face, hairstyle, and outfit from the attached reference image(s) in a new location (keep the main character's face, hairstyle, and outfit 100% identical), animate a continuous next shot: "
+            }
+            return combinedUris.isNotEmpty() to lockPrefix
+        }
+
         val hasProduct = contentGoal == ContentGoal.SALES_AFFILIATE && productPhotoUris.isNotEmpty()
         val hasLastFrame = !latestLastFrameUri.isNullOrBlank()
 
         val refPrefix = if (contentGoal == ContentGoal.SALES_AFFILIATE) {
             when {
                 hasModel && hasProduct ->
-                    "[Use attached Model & real Product reference photos — maintain exact same character face/outfit and 100% original product shape/color/packaging without distortion] "
+                    "${masterLockPrefix}[Use attached Model & real Product reference photos — maintain exact same character face/outfit and 100% original product shape/color/packaging without distortion] "
                 hasModel ->
-                    "[Use attached Model reference photo — maintain exact same face, hairstyle, outfit, and character identity] "
+                    "${masterLockPrefix}[Use attached Model reference photo — maintain exact same face, hairstyle, outfit, and character identity] "
                 hasProduct ->
-                    "[Use attached real Product reference photo(s) — preserve 100% original shape, color, texture, and packaging without distortion] "
-                else -> ""
+                    "${masterLockPrefix}[Use attached real Product reference photo(s) — preserve 100% original shape, color, texture, and packaging without distortion] "
+                else -> masterLockPrefix
             }
         } else {
             when {
+                masterFiles.isNotEmpty() && sceneIndex > 1 && hasLastFrame ->
+                    "${masterLockPrefix}Continue smoothly from the companion frame without changing character appearance, outfit, or room layout: "
+                masterFiles.isNotEmpty() ->
+                    masterLockPrefix
                 sceneIndex == 1 && hasModel ->
                     "[Use attached Model photo as exact face, hair, and character identity reference] "
                 sceneIndex > 1 && hasLastFrame ->
@@ -647,7 +1062,7 @@ fun MetaAiWebViewPanel(
                 else -> ""
             }
         }
-        return uris.isNotEmpty() to refPrefix
+        return combinedUris.isNotEmpty() to refPrefix
     }
 
     fun sendSceneAt(sceneIdx: Int, generationId: Int) {
@@ -664,7 +1079,7 @@ fun MetaAiWebViewPanel(
             activeDispatchTokenRef.set("")
             isWaitingForVideo = false
             onToggleAutoPrompt(false)
-            currentAutomationStatus = "Selesai! Semua ${sceneList.size} Scene diproduksi & diunduh berurutan."
+            currentAutomationStatus = "Selesai! Semua ${sceneList.size} ${if (isDrama) "Adegan" else "Scene"} diproduksi & diunduh berurutan."
             return
         }
 
@@ -680,7 +1095,7 @@ fun MetaAiWebViewPanel(
             activeSceneNumber = sceneIdx
             currentQueueIndex = sceneIdx
             isWaitingForVideo = true
-            currentAutomationStatus = "Mengalihkan WebView ke ${targetEngine.badgeLabel} untuk Scene $sceneIdx/${sceneList.size}..."
+            currentAutomationStatus = "Mengalihkan WebView ke ${targetEngine.badgeLabel} untuk ${slotDisplayName(sceneIdx, pad2 = false)} ($sceneIdx/${sceneList.size})..."
             targetWebView.evaluateJavascript(
                 "window.__karyaflowStop = true; window.__karyaflowAutoCheckPending = false; if (window.__karyaflowPrepareTimer) { clearInterval(window.__karyaflowPrepareTimer); window.__karyaflowPrepareTimer = null; } if (window.__karyaflowFlowPrepTimer) { clearInterval(window.__karyaflowFlowPrepTimer); window.__karyaflowFlowPrepTimer = null; } if (window.__karyaflowPollTimer) { clearInterval(window.__karyaflowPollTimer); window.__karyaflowPollTimer = null; } if (window.__karyaflowFlowObserver) { try { window.__karyaflowFlowObserver.disconnect(); } catch (e) {} window.__karyaflowFlowObserver = null; }",
                 null
@@ -712,23 +1127,25 @@ fun MetaAiWebViewPanel(
             storyGenre = selectedGenre,
             contentGoal = contentGoal,
             audienceTarget = audienceTarget,
-            episodeNumber = episodeNumber,
+            episodeNumber = safeEpisodeNumber,
             engine = targetEngine
         )
+        val slotLabel = slotDisplayName(sceneIdx)
+        val expectedFileLabel = buildEpisodeSceneClipFileName(safeEpisodeNumber, sceneIdx, isDrama)
         copyPromptToSystemClipboard(
             context = context,
-            label = "Prompt Scene $sceneIdx ${targetEngine.badgeLabel}",
+            label = "Prompt $slotLabel ${targetEngine.badgeLabel}",
             promptText = composedPrompt
         )
 
         currentAutomationStatus = buildString {
-            append("${targetEngine.badgeLabel} Scene $sceneIdx/${sceneList.size}: menyalin & mengirim prompt")
+            append("${targetEngine.badgeLabel} $slotLabel ($sceneIdx/${sceneList.size}): menyalin & mengirim prompt")
             if (contentGoal != ContentGoal.SALES_AFFILIATE && sceneIdx > 1 && !latestLastFrameUri.isNullOrBlank()) {
-                append(" + Frame Akhir Scene ${sceneIdx - 1}")
+                append(" + Frame Akhir ${slotDisplayName(sceneIdx - 1)}")
             } else if (needsUpload) {
                 append(" + Foto Referensi")
             }
-            append(" • Menunggu video selesai ke slot Scene $sceneIdx...")
+            append(" • Menunggu video selesai ke $expectedFileLabel...")
         }
 
         targetWebView.evaluateJavascript(
@@ -740,7 +1157,7 @@ fun MetaAiWebViewPanel(
                 storyGenre = selectedGenre,
                 contentGoal = contentGoal,
                 audienceTarget = audienceTarget,
-                episodeNumber = episodeNumber,
+                episodeNumber = safeEpisodeNumber,
                 dispatchToken = dispatchToken,
                 engine = targetEngine,
                 precomposedPrompt = composedPrompt
@@ -755,6 +1172,9 @@ fun MetaAiWebViewPanel(
             if (!latestAutoPromptRunning && !isSceneBusyAtomic.get()) {
                 val gen = queueGenAtomic.incrementAndGet()
                 queueGenerationId = gen
+                queueStartedAtMsRef.set(System.currentTimeMillis())
+                knownDownloadKeys.clear()
+                processedDownloadKeys.clear()
                 pendingDispatchSceneRef.set(0)
                 pendingDispatchGenRef.set(0)
                 isSceneBusyAtomic.set(false)
@@ -777,7 +1197,7 @@ fun MetaAiWebViewPanel(
         activeDispatchTokenRef.set("")
         isWaitingForVideo = false
         onToggleAutoPrompt(false)
-        currentAutomationStatus = "Antrean produksi dihentikan (Scene $currentQueueIndex)."
+        currentAutomationStatus = "Antrean produksi dihentikan (${slotDisplayName(currentQueueIndex)})."
         webViewRef?.evaluateJavascript(
             "window.__karyaflowStop = true; window.__karyaflowActiveSlot = 0; window.__karyaflowToken = ''; if (window.__karyaflowPrepareTimer) { clearInterval(window.__karyaflowPrepareTimer); window.__karyaflowPrepareTimer = null; } if (window.__karyaflowFlowPrepTimer) { clearInterval(window.__karyaflowFlowPrepTimer); window.__karyaflowFlowPrepTimer = null; } if (window.__karyaflowPollTimer) { clearInterval(window.__karyaflowPollTimer); window.__karyaflowPollTimer = null; } if (window.__karyaflowFlowObserver) { try { window.__karyaflowFlowObserver.disconnect(); } catch (e) {} window.__karyaflowFlowObserver = null; }",
             null
@@ -787,6 +1207,9 @@ fun MetaAiWebViewPanel(
 
     val resetAndReloadMetaAi: () -> Unit = {
         queueGenerationId = queueGenAtomic.incrementAndGet()
+        queueStartedAtMsRef.set(0L)
+        knownDownloadKeys.clear()
+        processedDownloadKeys.clear()
         pendingDispatchSceneRef.set(0)
         pendingDispatchGenRef.set(0)
         isSceneBusyAtomic.set(false)
@@ -806,7 +1229,7 @@ fun MetaAiWebViewPanel(
         webViewRef?.loadUrl(reloadEngine.targetUrl)
         onResetProduction()
         val totalScenes = latestScenes.size.coerceAtLeast(1)
-        currentAutomationStatus = "Produksi direset dari nol (0/$totalScenes Scene) & proyek dihapus bersih."
+        currentAutomationStatus = "Produksi direset dari nol (0/$totalScenes ${if (isDrama) "Adegan" else "Scene"}) & proyek dihapus bersih."
         Toast.makeText(
             context,
             "Proyek berhasil dihapus & studio direset.",
@@ -818,7 +1241,6 @@ fun MetaAiWebViewPanel(
     val handleWebViewVideoDetected: (Int, String, String) -> Unit = { detectedIdx, detectedToken, videoUrl ->
         val sceneList = latestScenes
         val totalScenes = sceneList.size.coerceAtLeast(1)
-        val isFlowSavedFile = videoUrl.startsWith("file://", ignoreCase = true)
 
         if (latestAutoPromptRunning) {
             val expectedSlot = lockedSlotAtomic.get()
@@ -826,8 +1248,9 @@ fun MetaAiWebViewPanel(
             val genAtTrigger = queueGenAtomic.get()
             val tokenMatches = detectedToken.isBlank() || expectedToken.isBlank() || detectedToken == expectedToken
             if (expectedSlot > 0 && detectedIdx == expectedSlot && tokenMatches && isDownloadClaimedAtomic.compareAndSet(false, true)) {
-                val targetFileLabel = if (isFlowSavedFile) "scene_${expectedSlot}.mp4" else "karyaflow_scene_$expectedSlot.mp4"
-                currentAutomationStatus = "Video Scene $expectedSlot selesai! Menyimpan ke slot $targetFileLabel..."
+                val targetFileLabel = buildEpisodeSceneClipFileName(safeEpisodeNumber, expectedSlot, isDrama)
+                val slotLabel = slotDisplayName(expectedSlot)
+                currentAutomationStatus = "Video $slotLabel selesai! Menyimpan ke $targetFileLabel..."
 
                 onVideoReady(expectedSlot, videoUrl) { success, errMsg ->
                     isSceneBusyAtomic.set(false)
@@ -837,7 +1260,7 @@ fun MetaAiWebViewPanel(
                         activeDispatchTokenRef.set("")
                         isWaitingForVideo = false
                         onToggleAutoPrompt(false)
-                        currentAutomationStatus = "Antrean berhenti di Scene $expectedSlot: ${errMsg ?: "gagal mengunduh atau menyimpan video."}"
+                        currentAutomationStatus = "Antrean berhenti di $slotLabel: ${errMsg ?: "gagal mengunduh atau menyimpan video."}"
                         return@onVideoReady
                     }
 
@@ -845,7 +1268,7 @@ fun MetaAiWebViewPanel(
                         isWaitingForVideo = false
                         if (expectedSlot < sceneList.size) {
                             val nextSlot = expectedSlot + 1
-                            currentAutomationStatus = "Scene $expectedSlot tersimpan di slot #$expectedSlot! Lanjut Scene $nextSlot/${sceneList.size}..."
+                            currentAutomationStatus = "$slotLabel tersimpan ($targetFileLabel)! Lanjut ${slotDisplayName(nextSlot)} ($nextSlot/${sceneList.size})..."
                             coroutineScope.launch {
                                 delay(1_500L)
                                 if (genAtTrigger == queueGenAtomic.get() && latestAutoPromptRunning) {
@@ -856,22 +1279,23 @@ fun MetaAiWebViewPanel(
                             lockedSlotAtomic.set(0)
                             activeDispatchTokenRef.set("")
                             onToggleAutoPrompt(false)
-                            currentAutomationStatus = "Selesai! Semua ${sceneList.size} Scene diproduksi, diunduh & disimpan berurutan."
+                            currentAutomationStatus = "Selesai! Semua ${sceneList.size} ${if (isDrama) "Adegan" else "Scene"} diproduksi, diunduh & disimpan berurutan."
                         }
                     } else {
-                        currentAutomationStatus = "Scene $expectedSlot tersimpan ($targetFileLabel)"
+                        currentAutomationStatus = "$slotLabel tersimpan ($targetFileLabel)"
                     }
                 }
             }
         } else {
             val effectiveIdx = detectedIdx.coerceIn(1, totalScenes)
-            val targetFileLabel = if (isFlowSavedFile) "scene_${effectiveIdx}.mp4" else "karyaflow_scene_$effectiveIdx.mp4"
-            currentAutomationStatus = "Video Scene $effectiveIdx ditemukan! Menyimpan $targetFileLabel..."
+            val targetFileLabel = buildEpisodeSceneClipFileName(safeEpisodeNumber, effectiveIdx, isDrama)
+            val slotLabel = slotDisplayName(effectiveIdx)
+            currentAutomationStatus = "Video $slotLabel ditemukan! Menyimpan $targetFileLabel..."
             onVideoReady(effectiveIdx, videoUrl) { success, errMsg ->
                 currentAutomationStatus = if (success) {
-                    "Scene $effectiveIdx tersimpan ($targetFileLabel)"
+                    "$slotLabel tersimpan ($targetFileLabel)"
                 } else {
-                    errMsg ?: "Gagal menyimpan video Scene $effectiveIdx."
+                    errMsg ?: "Gagal menyimpan video $slotLabel."
                 }
             }
         }
@@ -892,18 +1316,22 @@ fun MetaAiWebViewPanel(
                 activeDispatchTokenRef.set("")
                 isWaitingForVideo = false
                 onToggleAutoPrompt(false)
-                currentAutomationStatus = "Antrean berhenti di Scene $errIdx: $reason"
+                currentAutomationStatus = "Antrean berhenti di ${slotDisplayName(errIdx)}: $reason"
             }
         }
     }
 
-    LaunchedEffect(autoHybridMode) {
+    LaunchedEffect(autoHybridMode, safeEpisodeNumber, contentGoal) {
         if (!latestAutoPromptRunning && !isSceneBusyAtomic.get() && !isLoginOrCaptchaUrl(latestCurrentWebUrl)) {
             val expectedEngine = resolveRenderEngineForScene(activeSceneNumber, autoHybridMode)
             currentAutomationStatus = if (autoHybridMode) {
-                "Auto Hybrid Aktif: Adegan 1, 5, 6 → Google Flow · Adegan 2, 3, 4 → Meta AI"
+                if (isDrama) {
+                    "Auto Hybrid Aktif (Ep $safeEpisodeNumber): Adegan $flowHybridDisplayList → Google Flow · Adegan $metaHybridDisplayList → Meta AI"
+                } else {
+                    "Auto Hybrid Aktif: Adegan 1, 5, 6 → Google Flow · Adegan 2, 3, 4 → Meta AI"
+                }
             } else {
-                "Auto Hybrid Nonaktif: seluruh adegan diarahkan ke Meta AI"
+                "Auto Hybrid Nonaktif: seluruh ${if (isDrama) "adegan" else "scene"} diarahkan ke Meta AI"
             }
             webViewRef?.let { wv ->
                 val curUrl = wv.url ?: latestCurrentWebUrl
@@ -918,6 +1346,9 @@ fun MetaAiWebViewPanel(
         if (autoStartProduction) {
             hasShownLoginToastForCycle = false
             queueGenerationId = queueGenAtomic.incrementAndGet()
+            queueStartedAtMsRef.set(System.currentTimeMillis())
+            knownDownloadKeys.clear()
+            processedDownloadKeys.clear()
             pendingDispatchSceneRef.set(0)
             pendingDispatchGenRef.set(0)
             isSceneBusyAtomic.set(false)
@@ -931,6 +1362,81 @@ fun MetaAiWebViewPanel(
             webViewRef?.let { wv ->
                 wv.evaluateJavascript("window.__karyaflowAutoCheckPending = false;", null)
                 wv.loadUrl(firstEngine.targetUrl)
+            }
+        }
+    }
+
+    LaunchedEffect(pendingFlowSheetPrompt, webViewRef) {
+        val sheetPrompt = pendingFlowSheetPrompt?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        val sheetTitle = pendingFlowSheetTitle?.takeIf { it.isNotBlank() } ?: "Master Visual Sheet"
+        copyPromptToSystemClipboard(
+            context = context,
+            label = "Master Sheet: $sheetTitle",
+            promptText = sheetPrompt
+        )
+        val wv = webViewRef ?: return@LaunchedEffect
+        val curUrl = wv.url ?: latestCurrentWebUrl
+        if (isGoogleFlowHost(curUrl)) {
+            queuedFlowSheetPrompt = null
+            queuedFlowSheetTitle = null
+            wv.evaluateJavascript(
+                "window.__karyaflowStop = true; if (window.__karyaflowFlowPrepTimer) { clearInterval(window.__karyaflowFlowPrepTimer); window.__karyaflowFlowPrepTimer = null; }",
+                null
+            )
+            wv.evaluateJavascript(buildPasteFlowImageSheetJs(sheetPrompt), null)
+            currentAutomationStatus = "Master Sheet \"$sheetTitle\" ditempel ke Google Flow (Mode Gambar). Klik Generate, unduh hasilnya, lalu klik 'Simpan / Impor Gambar Master'."
+            onConsumePendingFlowSheetPrompt()
+        } else {
+            queuedFlowSheetPrompt = sheetPrompt
+            queuedFlowSheetTitle = sheetTitle
+            currentAutomationStatus = "Membuka Google Flow (Mode Gambar) untuk Master Sheet \"$sheetTitle\"..."
+            wv.loadUrl(VideoRenderEngine.GOOGLE_FLOW.targetUrl)
+            onConsumePendingFlowSheetPrompt()
+        }
+    }
+
+    LaunchedEffect(isAutoPromptRunning, queueGenerationId) {
+        if (!isAutoPromptRunning) return@LaunchedEffect
+        val genSnapshot = queueGenAtomic.get()
+        val effectiveStartMs = queueStartedAtMsRef.get().takeIf { it > 0L }
+            ?: System.currentTimeMillis().also { queueStartedAtMsRef.set(it) }
+        withContext(Dispatchers.IO) {
+            snapshotDownloadFolderKeys(context, effectiveStartMs - 1_500L, knownDownloadKeys)
+        }
+        while (latestAutoPromptRunning && queueGenAtomic.get() == genSnapshot) {
+            delay(1_500L)
+            if (!latestAutoPromptRunning || queueGenAtomic.get() != genSnapshot) break
+            if (isDownloadClaimedAtomic.get()) continue
+            val currentSlot = lockedSlotAtomic.get()
+            val maxSlot = latestScenes.size.coerceAtLeast(1)
+            if (currentSlot !in 1..maxSlot) continue
+            val dispatchToken = activeDispatchTokenRef.get()
+            if (dispatchToken.isBlank()) continue
+
+            val captured = withContext(Dispatchers.IO) {
+                scanAndStageNewestDownloadMp4(
+                    context = context,
+                    queueStartMs = effectiveStartMs,
+                    activeSlot = currentSlot,
+                    knownKeys = knownDownloadKeys.toSet(),
+                    processedKeys = processedDownloadKeys.toSet(),
+                    episodeNumber = safeEpisodeNumber,
+                    isDramaSeries = isDrama
+                )
+            }
+            if (captured != null &&
+                latestAutoPromptRunning &&
+                queueGenAtomic.get() == genSnapshot &&
+                lockedSlotAtomic.get() == currentSlot &&
+                !isDownloadClaimedAtomic.get()
+            ) {
+                processedDownloadKeys.add(captured.key)
+                processedDownloadKeys.add("name:${captured.displayName.lowercase()}")
+                handleWebViewVideoDetected(
+                    currentSlot,
+                    dispatchToken,
+                    Uri.fromFile(captured.outFile).toString()
+                )
             }
         }
     }
@@ -1052,7 +1558,9 @@ fun MetaAiWebViewPanel(
                 Spacer(modifier = Modifier.width(4.dp))
                 Text(
                     text = if (isAutoPromptRunning) {
-                        "Hentikan ($currentQueueIndex/${scenes.size})"
+                        "Hentikan (${slotDisplayName(currentQueueIndex)} · $currentQueueIndex/${scenes.size})"
+                    } else if (isDrama && scenes.isNotEmpty()) {
+                        "Jalankan Antrean (Adegan ${slotGlobalNum(1)}–${slotGlobalNum(scenes.size)})"
                     } else {
                         "Jalankan Antrean (${scenes.size} Scene)"
                     },
@@ -1093,10 +1601,10 @@ fun MetaAiWebViewPanel(
                 onClick = {
                     val targetSlot = (if (isAutoPromptRunning && currentQueueIndex > 0) currentQueueIndex else activeSceneNumber)
                         .coerceIn(1, scenes.size.coerceAtLeast(1))
-                    currentAutomationStatus = "Menangkap video Google Flow untuk Scene $targetSlot..."
+                    currentAutomationStatus = "Menangkap video Google Flow untuk ${slotDisplayName(targetSlot)}..."
                     webViewRef?.evaluateJavascript(buildManualCaptureFlowVideoJs(targetSlot - 1)) { rawResult ->
                         if (rawResult?.contains("NO_VIDEO") == true) {
-                            currentAutomationStatus = "Belum ada video Google Flow yang siap ditangkap di layar (Scene $targetSlot)."
+                            currentAutomationStatus = "Belum ada video Google Flow yang siap ditangkap di layar (${slotDisplayName(targetSlot)})."
                             Toast.makeText(
                                 context,
                                 "Belum ada video Google Flow yang siap ditangkap di layar.",
@@ -1141,6 +1649,7 @@ fun MetaAiWebViewPanel(
                     initialUrl = initialEngineUrl,
                     contentGoal = contentGoal,
                     aspectRatioCode = aspectOption.code,
+                    episodeNumber = safeEpisodeNumber,
                     maxSceneCount = scenes.size.coerceAtLeast(1),
                     lockedSceneSlot = currentQueueIndex,
                     isAutoPromptRunning = isAutoPromptRunning,
@@ -1150,6 +1659,19 @@ fun MetaAiWebViewPanel(
                     productPhotoUris = productPhotoUris,
                     lastFrameUri = lastFrameUri,
                     referenceFrameFile = resolveEffectiveScene1RefFile(),
+                    masterVisualAssets = masterVisualAssets,
+                    scenes = scenes,
+                    isSheetImageMode = !queuedFlowSheetPrompt.isNullOrBlank(),
+                    onFlowPageReadyForSheet = {
+                        val pendingPrompt = queuedFlowSheetPrompt
+                        val pendingTitle = queuedFlowSheetTitle ?: "Master Visual Sheet"
+                        if (!pendingPrompt.isNullOrBlank()) {
+                            queuedFlowSheetPrompt = null
+                            queuedFlowSheetTitle = null
+                            webViewRef?.evaluateJavascript(buildPasteFlowImageSheetJs(pendingPrompt), null)
+                            currentAutomationStatus = "Master Sheet \"$pendingTitle\" siap di Google Flow (Mode Gambar). Klik Generate, unduh hasilnya, lalu simpan via 'Simpan / Impor Gambar Master'."
+                        }
+                    },
                     autoHybridMode = autoHybridMode,
                     metaAiLoginEmail = metaAiLoginEmail,
                     metaAiLoginPassword = metaAiLoginPassword,
@@ -1203,18 +1725,24 @@ fun MetaAiWebViewPanel(
                     },
                     onReferenceInjected = { sceneIdx, fileCount ->
                         val eng = resolveRenderEngineForScene(sceneIdx, latestAutoHybridMode)
-                        currentAutomationStatus = if (sceneIdx in 2..4 && eng == VideoRenderEngine.META_AI && resolveEffectiveScene1RefFile() != null) {
-                            "Meta AI Scene $sceneIdx: otomatis mengunggah scene1_ref_frame.jpg (referensi visual Scene 1)..."
+                        val targetScene = latestScenes.firstOrNull { it.sceneIndex == sceneIdx }
+                        val hasMasterRefs = resolveMasterReferenceFilesForScene(targetScene, latestMasterVisualAssets).isNotEmpty()
+                        val slotLabel = slotDisplayName(sceneIdx)
+                        currentAutomationStatus = if (hasMasterRefs) {
+                            "${eng.badgeLabel} $slotLabel: otomatis melampirkan $fileCount gambar referensi (Master Character/Location Sheet + kontinuitas)..."
+                        } else if (sceneIdx in 2..4 && eng == VideoRenderEngine.META_AI && resolveEffectiveScene1RefFile() != null) {
+                            "Meta AI $slotLabel: otomatis mengunggah scene1_ref_frame.jpg (referensi visual ${slotDisplayName(1)})..."
                         } else if (contentGoal != ContentGoal.SALES_AFFILIATE && sceneIdx > 1 && !latestLastFrameUri.isNullOrBlank()) {
-                            "${eng.badgeLabel} Scene $sceneIdx: melampirkan last_frame.jpg (sambung frame akhir Scene ${sceneIdx - 1})..."
+                            "${eng.badgeLabel} $slotLabel: melampirkan last_frame.jpg (sambung frame akhir ${slotDisplayName(sceneIdx - 1)})..."
                         } else {
-                            "${eng.badgeLabel} Scene $sceneIdx: otomatis menyuntikkan $fileCount foto referensi..."
+                            "${eng.badgeLabel} $slotLabel: otomatis menyuntikkan $fileCount foto referensi..."
                         }
                     },
                     onOpenManualFilePicker = onOpenManualFilePicker,
                     onVideoReady = handleWebViewVideoDetected,
                     onScenePromptError = handleScenePromptError,
-                    onFlowQuotaExhausted = handleFlowQuotaExhausted
+                    onFlowQuotaExhausted = handleFlowQuotaExhausted,
+                    processedDownloadKeys = processedDownloadKeys
                 )
             }
         }
@@ -1404,10 +1932,10 @@ fun MetaAiWebViewPanel(
                                 modifier = Modifier.clickable {
                                     val targetSlot = (if (isAutoPromptRunning && currentQueueIndex > 0) currentQueueIndex else activeSceneNumber)
                                         .coerceIn(1, scenes.size.coerceAtLeast(1))
-                                    currentAutomationStatus = "Menangkap video Google Flow untuk Scene $targetSlot..."
+                                    currentAutomationStatus = "Menangkap video Google Flow untuk ${slotDisplayName(targetSlot)}..."
                                     webViewRef?.evaluateJavascript(buildManualCaptureFlowVideoJs(targetSlot - 1)) { rawResult ->
                                         if (rawResult?.contains("NO_VIDEO") == true) {
-                                            currentAutomationStatus = "Belum ada video Google Flow yang siap ditangkap di layar (Scene $targetSlot)."
+                                            currentAutomationStatus = "Belum ada video Google Flow yang siap ditangkap di layar (${slotDisplayName(targetSlot)})."
                                             Toast.makeText(
                                                 context,
                                                 "Belum ada video Google Flow yang siap ditangkap di layar.",
@@ -1494,7 +2022,7 @@ fun MetaAiWebViewPanel(
                                                     }
                                                 }
                                             },
-                                            label = { Text("Scene ${scene.sceneIndex} · $engineShort", fontSize = 11.sp) },
+                                            label = { Text("${slotDisplayName(scene.sceneIndex)} · $engineShort", fontSize = 11.sp) },
                                             colors = FilterChipDefaults.filterChipColors(
                                                 selectedContainerColor = ElevatedIndigo,
                                                 selectedLabelColor = CrispWhite,
@@ -1545,15 +2073,16 @@ fun MetaAiWebViewPanel(
                                                 storyGenre = selectedGenre,
                                                 contentGoal = contentGoal,
                                                 audienceTarget = audienceTarget,
-                                                episodeNumber = episodeNumber,
+                                                episodeNumber = safeEpisodeNumber,
                                                 engine = targetEngine
                                             )
+                                            val targetSlotLabel = slotDisplayName(target.sceneIndex)
                                             copyPromptToSystemClipboard(
                                                 context = context,
-                                                label = "Prompt Scene ${target.sceneIndex} ${targetEngine.badgeLabel}",
+                                                label = "Prompt $targetSlotLabel ${targetEngine.badgeLabel}",
                                                 promptText = composed
                                             )
-                                            onCopyPromptText("Prompt Scene ${target.sceneIndex} ${targetEngine.badgeLabel}", composed)
+                                            onCopyPromptText("Prompt $targetSlotLabel ${targetEngine.badgeLabel}", composed)
                                             webViewRef?.evaluateJavascript(
                                                 buildPasteSingleSceneJs(
                                                     scene = target,
@@ -1562,12 +2091,12 @@ fun MetaAiWebViewPanel(
                                                     storyGenre = selectedGenre,
                                                     contentGoal = contentGoal,
                                                     audienceTarget = audienceTarget,
-                                                    episodeNumber = episodeNumber,
+                                                    episodeNumber = safeEpisodeNumber,
                                                     engine = targetEngine
                                                 ),
                                                 null
                                             )
-                                            currentAutomationStatus = "Prompt Scene ${target.sceneIndex} ${targetEngine.badgeLabel} ditempel & disalin ke Clipboard."
+                                            currentAutomationStatus = "Prompt $targetSlotLabel ${targetEngine.badgeLabel} ditempel & disalin ke Clipboard."
                                         }
                                     },
                                     enabled = activeScene != null,
@@ -1583,7 +2112,7 @@ fun MetaAiWebViewPanel(
                                     )
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Text(
-                                        text = "Tempel Scene ${activeScene?.sceneIndex ?: 1} (${activeSceneEngine.shortName})",
+                                        text = "Tempel ${slotDisplayName(activeScene?.sceneIndex ?: 1)} (${activeSceneEngine.shortName})",
                                         fontSize = 11.sp,
                                         maxLines = 1
                                     )
@@ -1609,12 +2138,44 @@ fun MetaAiWebViewPanel(
                             ) {
                                 Text(
                                     text = if (isAutoPromptRunning) {
-                                        "Hentikan Antrean (Scene $currentQueueIndex/${scenes.size})"
+                                        "Hentikan Antrean (${slotDisplayName(currentQueueIndex)} · $currentQueueIndex/${scenes.size})"
+                                    } else if (isDrama && scenes.isNotEmpty()) {
+                                        "Jalankan Antrean (Adegan ${slotGlobalNum(1)}–${slotGlobalNum(scenes.size)})"
                                     } else {
                                         "Jalankan Antrean (${scenes.size} Scene)"
                                     },
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold
+                                )
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    val targetSlot = (if (isAutoPromptRunning && currentQueueIndex > 0) currentQueueIndex else activeSceneNumber)
+                                        .coerceIn(1, scenes.size.coerceAtLeast(1))
+                                    currentAutomationStatus = "Menangkap video Google Flow untuk ${slotDisplayName(targetSlot)}..."
+                                    webViewRef?.evaluateJavascript(buildManualCaptureFlowVideoJs(targetSlot - 1)) { rawResult ->
+                                        if (rawResult?.contains("NO_VIDEO") == true) {
+                                            currentAutomationStatus = "Belum ada video Google Flow yang siap ditangkap di layar (${slotDisplayName(targetSlot)})."
+                                            Toast.makeText(
+                                                context,
+                                                "Belum ada video Google Flow yang siap ditangkap di layar.",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, CyanGlow),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = "Tangkap Video Flow Sekarang",
+                                    fontSize = 11.sp,
+                                    color = CyanGlow,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
                                 )
                             }
                         }
@@ -1630,6 +2191,7 @@ fun MetaAiWebViewPanel(
                         initialUrl = initialEngineUrl,
                         contentGoal = contentGoal,
                         aspectRatioCode = aspectOption.code,
+                        episodeNumber = safeEpisodeNumber,
                         maxSceneCount = scenes.size.coerceAtLeast(1),
                         lockedSceneSlot = currentQueueIndex,
                         isAutoPromptRunning = isAutoPromptRunning,
@@ -1639,6 +2201,19 @@ fun MetaAiWebViewPanel(
                         productPhotoUris = productPhotoUris,
                         lastFrameUri = lastFrameUri,
                         referenceFrameFile = resolveEffectiveScene1RefFile(),
+                        masterVisualAssets = masterVisualAssets,
+                        scenes = scenes,
+                        isSheetImageMode = !queuedFlowSheetPrompt.isNullOrBlank(),
+                        onFlowPageReadyForSheet = {
+                            val pendingPrompt = queuedFlowSheetPrompt
+                            val pendingTitle = queuedFlowSheetTitle ?: "Master Visual Sheet"
+                            if (!pendingPrompt.isNullOrBlank()) {
+                                queuedFlowSheetPrompt = null
+                                queuedFlowSheetTitle = null
+                                webViewRef?.evaluateJavascript(buildPasteFlowImageSheetJs(pendingPrompt), null)
+                                currentAutomationStatus = "Master Sheet \"$pendingTitle\" siap di Google Flow (Mode Gambar). Klik Generate, unduh hasilnya, lalu simpan via 'Simpan / Impor Gambar Master'."
+                            }
+                        },
                         autoHybridMode = autoHybridMode,
                         metaAiLoginEmail = metaAiLoginEmail,
                         metaAiLoginPassword = metaAiLoginPassword,
@@ -1692,18 +2267,24 @@ fun MetaAiWebViewPanel(
                         },
                         onReferenceInjected = { sceneIdx, fileCount ->
                             val eng = resolveRenderEngineForScene(sceneIdx, latestAutoHybridMode)
-                            currentAutomationStatus = if (sceneIdx in 2..4 && eng == VideoRenderEngine.META_AI && resolveEffectiveScene1RefFile() != null) {
-                                "Meta AI Scene $sceneIdx: otomatis mengunggah scene1_ref_frame.jpg (referensi visual Scene 1)..."
+                            val targetScene = latestScenes.firstOrNull { it.sceneIndex == sceneIdx }
+                            val hasMasterRefs = resolveMasterReferenceFilesForScene(targetScene, latestMasterVisualAssets).isNotEmpty()
+                            val slotLabel = slotDisplayName(sceneIdx)
+                            currentAutomationStatus = if (hasMasterRefs) {
+                                "${eng.badgeLabel} $slotLabel: otomatis melampirkan $fileCount gambar referensi (Master Character/Location Sheet + kontinuitas)..."
+                            } else if (sceneIdx in 2..4 && eng == VideoRenderEngine.META_AI && resolveEffectiveScene1RefFile() != null) {
+                                "Meta AI $slotLabel: otomatis mengunggah scene1_ref_frame.jpg (referensi visual ${slotDisplayName(1)})..."
                             } else if (contentGoal != ContentGoal.SALES_AFFILIATE && sceneIdx > 1 && !latestLastFrameUri.isNullOrBlank()) {
-                                "${eng.badgeLabel} Scene $sceneIdx: melampirkan last_frame.jpg (sambung frame akhir Scene ${sceneIdx - 1})..."
+                                "${eng.badgeLabel} $slotLabel: melampirkan last_frame.jpg (sambung frame akhir ${slotDisplayName(sceneIdx - 1)})..."
                             } else {
-                                "${eng.badgeLabel} Scene $sceneIdx: otomatis menyuntikkan $fileCount foto referensi..."
+                                "${eng.badgeLabel} $slotLabel: otomatis menyuntikkan $fileCount foto referensi..."
                             }
                         },
                         onOpenManualFilePicker = onOpenManualFilePicker,
                         onVideoReady = handleWebViewVideoDetected,
                         onScenePromptError = handleScenePromptError,
-                        onFlowQuotaExhausted = handleFlowQuotaExhausted
+                        onFlowQuotaExhausted = handleFlowQuotaExhausted,
+                        processedDownloadKeys = processedDownloadKeys
                     )
                 }
             }
@@ -1718,6 +2299,7 @@ fun MetaAiAutoWebView(
     initialUrl: String = "https://www.meta.ai",
     contentGoal: ContentGoal,
     aspectRatioCode: String = AspectRatioOption.VERTICAL_9_16.code,
+    episodeNumber: Int = 1,
     maxSceneCount: Int = 6,
     lockedSceneSlot: Int = 1,
     isAutoPromptRunning: Boolean,
@@ -1727,6 +2309,10 @@ fun MetaAiAutoWebView(
     productPhotoUris: List<String>,
     lastFrameUri: String? = null,
     referenceFrameFile: File? = null,
+    masterVisualAssets: List<MasterVisualAsset> = emptyList(),
+    scenes: List<ScenePrompt> = emptyList(),
+    isSheetImageMode: Boolean = false,
+    onFlowPageReadyForSheet: () -> Unit = {},
     autoHybridMode: Boolean = true,
     metaAiLoginEmail: String,
     metaAiLoginPassword: String,
@@ -1740,10 +2326,13 @@ fun MetaAiAutoWebView(
     onOpenManualFilePicker: (ValueCallback<Array<Uri>>) -> Unit,
     onVideoReady: (Int, String, String) -> Unit,
     onScenePromptError: (Int, String, String) -> Unit = { _, _, _ -> },
-    onFlowQuotaExhausted: () -> Unit = {}
+    onFlowQuotaExhausted: () -> Unit = {},
+    processedDownloadKeys: MutableSet<String> = Collections.synchronizedSet(mutableSetOf())
 ) {
+    val composableContext = LocalContext.current
     val latestContentGoal by rememberUpdatedState(contentGoal)
     val latestAspectRatioCode by rememberUpdatedState(aspectRatioCode)
+    val latestEpisodeNumber by rememberUpdatedState(episodeNumber.coerceAtLeast(1))
     val latestMaxSceneCount by rememberUpdatedState(maxSceneCount.coerceIn(1, 12))
     val latestLockedSceneSlot by rememberUpdatedState(lockedSceneSlot.coerceIn(1, 12))
     val latestAutoPromptRunning by rememberUpdatedState(isAutoPromptRunning)
@@ -1753,6 +2342,10 @@ fun MetaAiAutoWebView(
     val latestProductPhotoUris by rememberUpdatedState(productPhotoUris)
     val latestLastFrameUri by rememberUpdatedState(lastFrameUri)
     val latestReferenceFrameFile by rememberUpdatedState(referenceFrameFile)
+    val latestMasterVisualAssets by rememberUpdatedState(masterVisualAssets)
+    val latestScenes by rememberUpdatedState(scenes)
+    val latestIsSheetImageMode by rememberUpdatedState(isSheetImageMode)
+    val latestOnFlowPageReadyForSheet by rememberUpdatedState(onFlowPageReadyForSheet)
     val latestAutoHybridMode by rememberUpdatedState(autoHybridMode)
     val latestMetaLoginEmail by rememberUpdatedState(metaAiLoginEmail)
     val latestMetaLoginPassword by rememberUpdatedState(metaAiLoginPassword)
@@ -1766,11 +2359,14 @@ fun MetaAiAutoWebView(
     val latestOnVideoReady by rememberUpdatedState(onVideoReady)
     val latestOnScenePromptError by rememberUpdatedState(onScenePromptError)
     val latestOnFlowQuotaExhausted by rememberUpdatedState(onFlowQuotaExhausted)
+    val latestProcessedDownloadKeys by rememberUpdatedState(processedDownloadKeys)
 
     val activeSceneRef = remember { AtomicInteger(1) }
     val pendingReferenceUploadFileRef = remember { AtomicReference<File?>(null) }
     val bridgeScope = rememberCoroutineScope()
     var createdWebView by remember { mutableStateOf<WebView?>(null) }
+    val inFlightFlowSceneSlots = remember { Collections.synchronizedSet(mutableSetOf<Int>()) }
+    val pendingDownloadManagerMap = remember { ConcurrentHashMap<Long, PendingDmDownload>() }
 
     LaunchedEffect(lockedSceneSlot, isAutoPromptRunning, referenceFrameFile, autoHybridMode) {
         val currentSlot = if (isAutoPromptRunning) lockedSceneSlot.coerceIn(1, maxSceneCount.coerceIn(1, 12)) else activeSceneRef.get()
@@ -1781,8 +2377,104 @@ fun MetaAiAutoWebView(
         )
     }
 
-    DisposableEffect(Unit) {
+    DisposableEffect(composableContext) {
+        val appContext = composableContext.applicationContext
+        val downloadCompleteReceiver = object : BroadcastReceiver() {
+            override fun onReceive(recvContext: Context?, intent: Intent?) {
+                if (intent?.action != DownloadManager.ACTION_DOWNLOAD_COMPLETE) return
+                val completedId = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L)
+                if (completedId <= 0L) return
+                val pending = pendingDownloadManagerMap.remove(completedId) ?: return
+                val dm = appContext.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager ?: return
+
+                bridgeScope.launch(Dispatchers.IO) {
+                    var copiedFile: File? = null
+                    runCatching {
+                        val query = DownloadManager.Query().setFilterById(completedId)
+                        dm.query(query)?.use { cursor ->
+                            if (cursor.moveToFirst()) {
+                                val statusIdx = cursor.getColumnIndex(DownloadManager.COLUMN_STATUS)
+                                val status = if (statusIdx >= 0) cursor.getInt(statusIdx) else -1
+                                if (status == DownloadManager.STATUS_SUCCESSFUL) {
+                                    val localUriIdx = cursor.getColumnIndex(DownloadManager.COLUMN_LOCAL_URI)
+                                    val localUriStr = if (localUriIdx >= 0) cursor.getString(localUriIdx) else null
+                                    localUriStr?.let { raw ->
+                                        runCatching { Uri.parse(raw).path }.getOrNull()?.let { path ->
+                                            val f = File(path)
+                                            latestProcessedDownloadKeys.add("file:${f.absolutePath}")
+                                            latestProcessedDownloadKeys.add("name:${f.name.lowercase()}")
+                                        }
+                                    }
+                                    val fileUri = runCatching { dm.getUriForDownloadedFile(completedId) }.getOrNull()
+                                        ?: localUriStr?.let { runCatching { Uri.parse(it) }.getOrNull() }
+                                    if (fileUri != null) {
+                                        copiedFile = copyUriToInternalSceneFile(
+                                            context = appContext,
+                                            sourceUri = fileUri,
+                                            slotOneBased = pending.sceneSlot,
+                                            episodeNumber = pending.episodeNumber,
+                                            isDramaSeries = pending.isDramaSeries
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    val readyFile = copiedFile
+                    if (readyFile != null && readyFile.exists() && readyFile.length() > MIN_VALID_FLOW_VIDEO_BYTES) {
+                        val internalUri = Uri.fromFile(readyFile).toString()
+                        withContext(Dispatchers.Main) {
+                            latestOnVideoReady(pending.sceneSlot, "", internalUri)
+                        }
+                        return@launch
+                    }
+
+                    if (!inFlightFlowSceneSlots.add(pending.sceneSlot)) return@launch
+                    try {
+                        val fallbackOut = ProjectStoragePaths.getSceneClipFile(
+                            context = appContext,
+                            sceneIndex = pending.sceneSlot,
+                            episodeNumber = pending.episodeNumber,
+                            isDramaSeries = pending.isDramaSeries
+                        )
+                        val fallbackSaved = downloadFlowVideoToFile(
+                            videoUrl = pending.url,
+                            userAgent = pending.userAgent.ifBlank { DEFAULT_FLOW_CHROME_UA },
+                            outFile = fallbackOut
+                        )
+                        if (fallbackSaved && fallbackOut.exists() && fallbackOut.length() > MIN_VALID_FLOW_VIDEO_BYTES) {
+                            val uriStr = Uri.fromFile(fallbackOut).toString()
+                            withContext(Dispatchers.Main) {
+                                latestOnVideoReady(pending.sceneSlot, "", uriStr)
+                            }
+                        } else {
+                            withContext(Dispatchers.Main) {
+                                latestOnScenePromptError(
+                                    pending.sceneSlot,
+                                    "",
+                                    "Gagal mengunduh video ke ${fallbackOut.name}."
+                                )
+                            }
+                        }
+                    } finally {
+                        inFlightFlowSceneSlots.remove(pending.sceneSlot)
+                    }
+                }
+            }
+        }
+
+        runCatching {
+            ContextCompat.registerReceiver(
+                appContext,
+                downloadCompleteReceiver,
+                IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE),
+                ContextCompat.RECEIVER_EXPORTED
+            )
+        }
+
         onDispose {
+            runCatching { appContext.unregisterReceiver(downloadCompleteReceiver) }
             runCatching {
                 createdWebView?.evaluateJavascript(
                     "window.__karyaflowStop = true; if (window.__karyaflowPrepareTimer) { clearInterval(window.__karyaflowPrepareTimer); window.__karyaflowPrepareTimer = null; } if (window.__karyaflowFlowPrepTimer) { clearInterval(window.__karyaflowFlowPrepTimer); window.__karyaflowFlowPrepTimer = null; } if (window.__karyaflowPollTimer) { clearInterval(window.__karyaflowPollTimer); window.__karyaflowPollTimer = null; } if (window.__karyaflowFlowVideoInterceptorTimer) { clearInterval(window.__karyaflowFlowVideoInterceptorTimer); window.__karyaflowFlowVideoInterceptorTimer = null; } if (window.__karyaflowFlowObserver) { try { window.__karyaflowFlowObserver.disconnect(); } catch (e) {} window.__karyaflowFlowObserver = null; }",
@@ -1850,8 +2542,6 @@ fun MetaAiAutoWebView(
                     .ifBlank { DEFAULT_FLOW_CHROME_UA }
                 settings.userAgentString = chromeUa
 
-                val inFlightFlowSceneSlots = Collections.synchronizedSet(mutableSetOf<Int>())
-
                 fun resolveFlowSlotOneBased(zeroBasedSceneIdx: Int): Int {
                     return if (latestAutoPromptRunning && latestLockedSceneSlot > 0) {
                         latestLockedSceneSlot.coerceIn(1, latestMaxSceneCount)
@@ -1862,6 +2552,8 @@ fun MetaAiAutoWebView(
 
                 fun saveFlowBase64BytesToSlot(slotOneBased: Int, base64DataUrl: String) {
                     if (!inFlightFlowSceneSlots.add(slotOneBased)) return
+                    val activeEp = latestEpisodeNumber
+                    val isDramaMode = latestContentGoal == ContentGoal.DRAMA_SERIES
                     bridgeScope.launch(Dispatchers.IO) {
                         try {
                             val rawBase64 = base64DataUrl.substringAfter("base64,", base64DataUrl).trim()
@@ -1870,12 +2562,17 @@ fun MetaAiAutoWebView(
                             require(decodedBytes.size > MIN_VALID_FLOW_VIDEO_BYTES.toInt()) {
                                 "Ukuran data video Google Flow terlalu kecil (${decodedBytes.size} byte)."
                             }
-                            val outFile = File(context.filesDir, "scene_${slotOneBased}.mp4")
+                            val outFile = ProjectStoragePaths.getSceneClipFile(
+                                context = context,
+                                sceneIndex = slotOneBased,
+                                episodeNumber = activeEp,
+                                isDramaSeries = isDramaMode
+                            )
                             synchronized(flowFileWriteLock) {
                                 FileOutputStream(outFile).use { it.write(decodedBytes) }
                             }
                             require(outFile.exists() && outFile.length() > MIN_VALID_FLOW_VIDEO_BYTES) {
-                                "File scene_${slotOneBased}.mp4 tidak valid setelah disimpan."
+                                "File ${outFile.name} tidak valid setelah disimpan."
                             }
                             val fileUri = Uri.fromFile(outFile).toString()
                             post {
@@ -1897,9 +2594,16 @@ fun MetaAiAutoWebView(
 
                 fun downloadFlowUrlToSlot(slotOneBased: Int, videoUrl: String, requestUserAgent: String) {
                     if (!inFlightFlowSceneSlots.add(slotOneBased)) return
+                    val activeEp = latestEpisodeNumber
+                    val isDramaMode = latestContentGoal == ContentGoal.DRAMA_SERIES
                     bridgeScope.launch(Dispatchers.IO) {
                         try {
-                            val outFile = File(context.filesDir, "scene_${slotOneBased}.mp4")
+                            val outFile = ProjectStoragePaths.getSceneClipFile(
+                                context = context,
+                                sceneIndex = slotOneBased,
+                                episodeNumber = activeEp,
+                                isDramaSeries = isDramaMode
+                            )
                             val saved = downloadFlowVideoToFile(
                                 videoUrl = videoUrl,
                                 userAgent = requestUserAgent.ifBlank { chromeUa },
@@ -1915,7 +2619,7 @@ fun MetaAiAutoWebView(
                                     latestOnScenePromptError(
                                         slotOneBased,
                                         "",
-                                        "Gagal mengunduh video Google Flow ke scene_${slotOneBased}.mp4."
+                                        "Gagal mengunduh video Google Flow ke ${outFile.name}."
                                     )
                                 }
                             }
@@ -1925,17 +2629,72 @@ fun MetaAiAutoWebView(
                     }
                 }
 
-                setDownloadListener { url, userAgent, _, _, _ ->
+                setDownloadListener { url, userAgent, _, mimeType, _ ->
                     if (url.isNullOrBlank()) return@setDownloadListener
                     val slotOneBased = if (latestAutoPromptRunning && latestLockedSceneSlot > 0) {
                         latestLockedSceneSlot.coerceIn(1, latestMaxSceneCount)
                     } else {
                         activeSceneRef.get().coerceIn(1, latestMaxSceneCount)
                     }
+                    val activeEp = latestEpisodeNumber
+                    val isDramaMode = latestContentGoal == ContentGoal.DRAMA_SERIES
+                    val globalSceneNum = resolveGlobalSceneNumber(slotOneBased, activeEp, isDramaMode)
+                    val displaySceneLabel = if (isDramaMode) {
+                        "Adegan ${formatGlobalSceneNumber2(globalSceneNum)}"
+                    } else {
+                        "Adegan $slotOneBased"
+                    }
                     when {
                         url.startsWith("https://", ignoreCase = true) ||
                             url.startsWith("http://", ignoreCase = true) -> {
-                            downloadFlowUrlToSlot(slotOneBased, url, userAgent.orEmpty())
+                            val effectiveUa = userAgent.orEmpty().ifBlank { chromeUa }
+                            val enqueuedId = runCatching {
+                                val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
+                                if (dm != null) {
+                                    val dmFileName = "karyaflow_flow_scene_${slotOneBased}_${System.currentTimeMillis()}.mp4"
+                                    val refererUrl = if (isGoogleFlowHost(this@apply.url)) {
+                                        "https://labs.google/"
+                                    } else {
+                                        this@apply.url ?: "https://www.meta.ai/"
+                                    }
+                                    val request = DownloadManager.Request(Uri.parse(url)).apply {
+                                        setTitle("KaryaFlow $displaySceneLabel")
+                                        setDescription("Mengunduh klip $displaySceneLabel ke Download")
+                                        setMimeType(
+                                            mimeType?.takeIf { it.startsWith("video/", ignoreCase = true) }
+                                                ?: "video/mp4"
+                                        )
+                                        setNotificationVisibility(
+                                            DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED
+                                        )
+                                        setDestinationInExternalPublicDir(
+                                            Environment.DIRECTORY_DOWNLOADS,
+                                            dmFileName
+                                        )
+                                        addRequestHeader("User-Agent", effectiveUa)
+                                        addRequestHeader("Referer", refererUrl)
+                                        val cookie = resolveFlowCookieHeader(url)
+                                        if (cookie.isNotBlank()) {
+                                            addRequestHeader("Cookie", cookie)
+                                        }
+                                    }
+                                    dm.enqueue(request)
+                                } else {
+                                    -1L
+                                }
+                            }.getOrDefault(-1L)
+
+                            if (enqueuedId > 0L) {
+                                pendingDownloadManagerMap[enqueuedId] = PendingDmDownload(
+                                    sceneSlot = slotOneBased,
+                                    url = url,
+                                    userAgent = effectiveUa,
+                                    episodeNumber = activeEp,
+                                    isDramaSeries = isDramaMode
+                                )
+                            } else {
+                                downloadFlowUrlToSlot(slotOneBased, url, effectiveUa)
+                            }
                         }
                         url.startsWith("data:", ignoreCase = true) -> {
                             saveFlowBase64BytesToSlot(slotOneBased, url)
@@ -2023,34 +2782,38 @@ fun MetaAiAutoWebView(
                         } else {
                             activeSceneRef.get().coerceIn(1, latestMaxSceneCount)
                         }
+                        val targetScene = latestScenes.firstOrNull { it.sceneIndex == sceneIndex }
                         val targetEngine = resolveRenderEngineForScene(sceneIndex, latestAutoHybridMode)
                         val scene1RefFile = latestReferenceFrameFile?.takeIf { it.exists() && it.length() > 0L }
-                            ?: File(context.filesDir, "scene1_ref_frame.jpg").takeIf { it.exists() && it.length() > 0L }
-                        val pendingReferenceUploadFile = pendingReferenceUploadFileRef.get()
+                            ?: ProjectStoragePaths.getScene1RefFrameFile(context).takeIf { it.exists() && it.length() > 0L }
+                        val pendingRefFile = pendingReferenceUploadFileRef.get()
                             ?.takeIf { it.exists() && it.length() > 0L }
-                            ?: if (sceneIndex in 2..4 && targetEngine == VideoRenderEngine.META_AI) scene1RefFile else null
+                            ?: scene1RefFile
 
-                        if (pendingReferenceUploadFile != null) {
-                            filePathCallback.onReceiveValue(arrayOf(Uri.fromFile(pendingReferenceUploadFile)))
-                            latestOnReferenceInjected(sceneIndex, 1)
-                            return true
-                        }
-
-                        val sceneUris = resolveReferenceUrisForScene(
+                        val combinedUris = resolveCombinedReferenceUrisForScene(
                             sceneIndex = sceneIndex,
+                            scene = targetScene,
+                            masterAssets = latestMasterVisualAssets,
                             contentGoal = latestContentGoal,
                             modelPhotoUri = latestModelPhotoUri,
                             productPhotoUris = latestProductPhotoUris,
-                            lastFrameUri = latestLastFrameUri
+                            lastFrameUri = latestLastFrameUri,
+                            scene1RefFile = pendingRefFile,
+                            targetEngine = targetEngine
                         )
 
-                        if (latestAutoPromptRunning && sceneUris.isNotEmpty()) {
+                        val shouldAutoInject = combinedUris.isNotEmpty() && (
+                            latestAutoPromptRunning ||
+                                (sceneIndex in 2..4 && targetEngine == VideoRenderEngine.META_AI && pendingRefFile != null)
+                            )
+
+                        if (shouldAutoInject) {
                             val allowMultiple =
                                 fileChooserParams?.mode == FileChooserParams.MODE_OPEN_MULTIPLE
                             val urisToSend = if (allowMultiple) {
-                                sceneUris.toTypedArray()
+                                combinedUris.toTypedArray()
                             } else {
-                                arrayOf(sceneUris.first())
+                                arrayOf(combinedUris.first())
                             }
                             filePathCallback.onReceiveValue(urisToSend)
                             latestOnReferenceInjected(sceneIndex, urisToSend.size)
@@ -2112,7 +2875,9 @@ fun MetaAiAutoWebView(
                             )
                         }
 
-                        if (view != null &&
+                        if (view != null && isGoogleFlowHost(url) && latestIsSheetImageMode) {
+                            postDelayed({ latestOnFlowPageReadyForSheet() }, 1_100L)
+                        } else if (view != null &&
                             (latestAutoStartProduction || latestAutoPromptRunning) &&
                             isSupportedEngineReadyHost(url)
                         ) {
@@ -2149,7 +2914,8 @@ internal fun buildFinalMetaAiPrompt(
     val isDrama = contentGoal == ContentGoal.DRAMA_SERIES
     val durSec = if (isDrama) 10 else scene.durationSec.coerceAtLeast(5)
     val safeEpisode = episodeNumber.coerceAtLeast(1)
-    val hasNarratorContent = (isDrama && ((scene.sceneIndex == 1 && safeEpisode == 1) || (scene.voEnabled && scene.narasiVo.isNotBlank()) || scene.narasiVo.isNotBlank())) ||
+    val isEp2PlusScene1 = isDrama && scene.sceneIndex == 1 && safeEpisode >= 2
+    val hasNarratorContent = (isDrama && !isEp2PlusScene1 && ((scene.sceneIndex == 1 && safeEpisode == 1) || (scene.voEnabled && scene.narasiVo.isNotBlank()) || scene.narasiVo.isNotBlank())) ||
         (!isDrama && scene.voiceOverLine.isNotBlank())
     val needsFlowNarratorVoice = engine == VideoRenderEngine.GOOGLE_FLOW && hasNarratorContent
 
@@ -2162,8 +2928,7 @@ internal fun buildFinalMetaAiPrompt(
 
         if (isMasterDramaBoxPrompt) {
             val prefix = if (refPrefix.isNotBlank()) refPrefix else ""
-            val continuationHeader = if (scene.sceneIndex == 1 &&
-                safeEpisode >= 2 &&
+            val continuationHeader = if (isEp2PlusScene1 &&
                 !rawVp.contains("THIS IS EPISODE", ignoreCase = true)
             ) {
                 GeminiService.buildEpisodeContinuationDirective(safeEpisode) + " "
@@ -2175,7 +2940,11 @@ internal fun buildFinalMetaAiPrompt(
             } else {
                 "$continuationHeader$rawVp"
             }
-            if (needsFlowNarratorVoice) {
+            if (isEp2PlusScene1) {
+                withRef = withRef
+                    .replace(Regex(",?\\s*expressive human Indonesian drama narrator voice-over[^.\\n]*", RegexOption.IGNORE_CASE), "")
+                    .trim()
+            } else if (needsFlowNarratorVoice) {
                 withRef = withRef
                     .replace(Regex(",?\\s*no background voice,\\s*no narrator", RegexOption.IGNORE_CASE), "")
                     .trim()
@@ -2228,7 +2997,13 @@ internal fun buildFinalMetaAiPrompt(
         } else {
             "Exactly 3 people in the room, no background extras, no duplicate reflections: $body"
         }
-        val dramaVisualBase = "${refPrefix}${aspectRatio.promptPrefix}10-second continuous cinematic video, slow realistic pacing. $lockedThreePeople, $continuityDirective"
+        val cameraShot = DramaCameraShot.resolveForScene(scene.sceneIndex)
+        val shotHeader = if (body.contains("[CAMERA SHOT:", ignoreCase = true)) {
+            ""
+        } else {
+            "[CAMERA SHOT: ${cameraShot.badgeLabel}] ${cameraShot.directorDirectiveEn}. "
+        }
+        val dramaVisualBase = "${refPrefix}${aspectRatio.promptPrefix}10-second continuous cinematic video, slow realistic pacing. $shotHeader$lockedThreePeople, $continuityDirective"
         val assembled = when {
             needsFlowNarratorVoice && dialogDirectiveBlock.isNotBlank() ->
                 "$dramaVisualBase, ${GeminiService.GOOGLE_FLOW_NARRATOR_VOCAL_DIRECTIVE}, ${GeminiService.CLEAN_FRAME_NEGATIVE_REGULAR}\n$dialogDirectiveBlock"
@@ -2815,7 +3590,7 @@ private fun buildSequentialSceneAndPollJs(
                 }
 
                 if (isFlowPage() && flowModeDelayTicks < 2) {
-                    const changedMode = ensureFlowVideoModeAndAspectRatio();
+                    const changedMode = ensureFlowVideoModeAndAspectRatio(!!cfg.needsUpload);
                     flowModeDelayTicks += 1;
                     if (changedMode) {
                         return;
@@ -2933,6 +3708,83 @@ private fun buildPasteSingleSceneJs(
             injectGoogleFlowPrompt(data.prompt, input);
             input.focus();
             return true;
+        })();
+    """.trimIndent()
+}
+
+private fun buildPasteFlowImageSheetJs(promptText: String): String {
+    val payload = JSONObject().apply {
+        put("prompt", promptText)
+    }.toString()
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    val flowHelpersJs = buildFlowDomHelpersJs("16:9")
+
+    return """
+        (function() {
+            const cfg = $payload;
+            $flowHelpersJs
+            if (window.__karyaflowFlowPrepTimer) {
+                clearInterval(window.__karyaflowFlowPrepTimer);
+                window.__karyaflowFlowPrepTimer = null;
+            }
+            if (window.__karyaflowSheetPrepTimer) {
+                clearInterval(window.__karyaflowSheetPrepTimer);
+                window.__karyaflowSheetPrepTimer = null;
+            }
+
+            function selectImageModeIfVisible() {
+                const controls = querySelectorAllDeep('button, [role="tab"], [role="button"], [role="menuitem"], [role="option"]');
+                let imageBtn = null;
+                for (let i = 0; i < controls.length; i++) {
+                    const c = controls[i];
+                    if (!isVisibleFlowEl(c) || c.disabled) continue;
+                    const txt = (c.innerText || c.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
+                    const aria = (c.getAttribute('aria-label') || '').toLowerCase();
+                    if (txt.indexOf('generate') !== -1 || txt.indexOf('download') !== -1 || txt.indexOf('upload') !== -1) continue;
+                    if (txt === 'image' || txt === 'images' || txt === 'gambar' || txt === 'text to image' || txt === 'create image' || aria === 'image' || aria === 'images' || aria === 'image mode') {
+                        imageBtn = c;
+                        break;
+                    }
+                }
+                if (imageBtn && !isElSelected(imageBtn)) {
+                    imageBtn.click();
+                    return true;
+                }
+                return false;
+            }
+
+            let attempts = 0;
+            function step() {
+                attempts += 1;
+                if (!isFlowPage() || attempts > 16) {
+                    if (window.__karyaflowSheetPrepTimer) {
+                        clearInterval(window.__karyaflowSheetPrepTimer);
+                        window.__karyaflowSheetPrepTimer = null;
+                    }
+                    return;
+                }
+                if (dismissFlowPopups()) return;
+                const input = findComposerElement();
+                if (!input) {
+                    clickFlowNewProjectIfNeeded();
+                    return;
+                }
+                if (selectImageModeIfVisible()) {
+                    return;
+                }
+                injectGoogleFlowPrompt(cfg.prompt, input);
+                input.focus();
+                if (window.__karyaflowSheetPrepTimer) {
+                    clearInterval(window.__karyaflowSheetPrepTimer);
+                    window.__karyaflowSheetPrepTimer = null;
+                }
+            }
+
+            step();
+            if (isFlowPage()) {
+                window.__karyaflowSheetPrepTimer = setInterval(step, 900);
+            }
         })();
     """.trimIndent()
 }
@@ -3561,12 +4413,13 @@ private fun buildFlowDomHelpersJs(aspectCode: String = "9:16"): String {
                 el.getAttribute('data-selected') === 'true';
         }
 
-        function ensureFlowVideoModeAndAspectRatio() {
+        function ensureFlowVideoModeAndAspectRatio(preferImageRefMode) {
             if (!isFlowPage() || !findComposerElement()) return false;
             let didAction = false;
             const controls = querySelectorAllDeep('button, [role="tab"], [role="button"], [role="menuitem"], [role="option"]');
 
             if (!window.__karyaflowFlowVideoModeClicked) {
+                let refVideoBtn = null;
                 let textToVideoBtn = null;
                 let exactVideoBtn = null;
                 for (let i = 0; i < controls.length; i++) {
@@ -3575,15 +4428,19 @@ private fun buildFlowDomHelpersJs(aspectCode: String = "9:16"): String {
                     const txt = (c.innerText || c.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
                     const aria = (c.getAttribute('aria-label') || '').toLowerCase();
                     if (txt.indexOf('generate') !== -1 || txt.indexOf('download') !== -1) continue;
+                    if (txt.indexOf('frames to video') !== -1 || txt.indexOf('ingredients to video') !== -1 || txt.indexOf('image to video') !== -1 || aria.indexOf('frames to video') !== -1 || aria.indexOf('ingredients to video') !== -1) {
+                        refVideoBtn = c;
+                    }
                     if (txt === 'text to video' || txt === 'text-to-video' || aria.indexOf('text to video') !== -1) {
                         textToVideoBtn = c;
-                        break;
                     }
                     if (txt === 'video' || aria === 'video' || aria === 'video mode') {
                         exactVideoBtn = c;
                     }
                 }
-                const targetModeBtn = textToVideoBtn || exactVideoBtn;
+                const targetModeBtn = preferImageRefMode
+                    ? (refVideoBtn || exactVideoBtn || textToVideoBtn)
+                    : (textToVideoBtn || exactVideoBtn);
                 if (targetModeBtn && !isElSelected(targetModeBtn)) {
                     targetModeBtn.click();
                     window.__karyaflowFlowVideoModeClicked = true;

@@ -4,7 +4,11 @@ import com.karyaflow.ai.domain.model.CaptionOption
 import com.karyaflow.ai.domain.model.DownloadedClip
 import com.karyaflow.ai.domain.model.DramaEpisodeOutline
 import com.karyaflow.ai.domain.model.EpisodeProductionStatus
+import com.karyaflow.ai.domain.model.DramaCameraShot
 import com.karyaflow.ai.domain.model.MasterStoryBlueprint
+import com.karyaflow.ai.domain.model.MasterVisualAsset
+import com.karyaflow.ai.domain.model.MasterVisualAssetType
+import com.karyaflow.ai.domain.model.SavedDramaProjectSummary
 import com.karyaflow.ai.domain.model.ScenePrompt
 import com.karyaflow.ai.domain.model.StoryGenre
 import com.karyaflow.ai.domain.model.VideoIdea
@@ -63,6 +67,7 @@ object JsonMapper {
             put("masterVisualAnchor", script.masterVisualAnchor)
             put("cliffhangerSummary", script.cliffhangerSummary)
             put("seriesTitle", script.seriesTitle)
+            put("episodeTitle", script.episodeTitle)
             put("scenes", JSONArray(scenesToJson(script.scenes)))
         }.toString()
     }
@@ -87,7 +92,8 @@ object JsonMapper {
                 scenes = parsedScenes,
                 masterVisualAnchor = obj.optString("masterVisualAnchor", ""),
                 cliffhangerSummary = obj.optString("cliffhangerSummary", ""),
-                seriesTitle = obj.optString("seriesTitle", "")
+                seriesTitle = obj.optString("seriesTitle", ""),
+                episodeTitle = obj.optString("episodeTitle", "")
             )
         }.getOrNull()
     }
@@ -112,6 +118,7 @@ object JsonMapper {
                     put("voEnabled", scene.voEnabled)
                     put("castInScene", castArr)
                     put("backgroundExtras", scene.backgroundExtras)
+                    put("cameraShotLabel", scene.cameraShotLabel)
                 }
             )
         }
@@ -145,6 +152,14 @@ object JsonMapper {
                     } else {
                         narasi.isNotBlank()
                     }
+                    val rawCameraShot = obj.optString("cameraShotLabel", "").trim()
+                    val resolvedCameraShot = if (rawCameraShot.isNotBlank()) {
+                        rawCameraShot
+                    } else if (dur >= 10) {
+                        DramaCameraShot.resolveForScene(sceneNum).badgeLabel
+                    } else {
+                        ""
+                    }
                     add(
                         ScenePrompt(
                             sceneIndex = sceneNum,
@@ -158,7 +173,8 @@ object JsonMapper {
                             narasiVo = narasi,
                             voEnabled = hasVoFlag,
                             castInScene = castList,
-                            backgroundExtras = obj.optString("backgroundExtras", "")
+                            backgroundExtras = obj.optString("backgroundExtras", ""),
+                            cameraShotLabel = resolvedCameraShot
                         )
                     )
                 }
@@ -254,11 +270,32 @@ object JsonMapper {
         val castArr = JSONArray().apply {
             blueprint.castMembers.filter { it.isNotBlank() }.forEach { put(it.trim()) }
         }
+        val locationsArr = JSONArray().apply {
+            blueprint.locations.filter { it.isNotBlank() }.forEach { put(it.trim()) }
+        }
+        val assetsArr = JSONArray()
+        blueprint.masterVisualAssets.forEach { asset ->
+            val kwArr = JSONArray().apply {
+                asset.keywords.filter { it.isNotBlank() }.forEach { put(it.trim()) }
+            }
+            assetsArr.put(
+                JSONObject().apply {
+                    put("id", asset.id)
+                    put("assetType", asset.assetType.name)
+                    put("title", asset.title)
+                    put("subtitle", asset.subtitle)
+                    put("storyboardPrompt", asset.storyboardPrompt)
+                    put("localImagePath", asset.localImagePath)
+                    put("keywords", kwArr)
+                }
+            )
+        }
         val episodesArr = JSONArray()
         blueprint.episodes.forEach { ep ->
             episodesArr.put(
                 JSONObject().apply {
                     put("episodeNumber", ep.episodeNumber)
+                    put("episodeTitle", ep.episodeTitle)
                     put("actLabel", ep.actLabel.ifBlank { resolveDramaActLabel(ep.episodeNumber) })
                     put("coreSummary", ep.coreSummary)
                     put("cliffhanger", ep.cliffhanger)
@@ -275,7 +312,9 @@ object JsonMapper {
             put("mainPremise", blueprint.mainPremise)
             put("characterBible", blueprint.characterBible)
             put("mainLocation", blueprint.mainLocation)
+            put("locations", locationsArr)
             put("castMembers", castArr)
+            put("masterVisualAssets", assetsArr)
             put("genreName", blueprint.genreName)
             put("totalEpisodes", blueprint.totalEpisodes)
             put("createdAtMillis", blueprint.createdAtMillis)
@@ -298,6 +337,49 @@ object JsonMapper {
             } else {
                 emptyList()
             }
+            val locArr = obj.optJSONArray("locations")
+            val locationsList = if (locArr != null) {
+                buildList {
+                    for (i in 0 until locArr.length()) {
+                        val l = locArr.optString(i).trim()
+                        if (l.isNotBlank()) add(l)
+                    }
+                }
+            } else {
+                emptyList()
+            }
+            val assetsArr = obj.optJSONArray("masterVisualAssets")
+            val assetsList = if (assetsArr != null) {
+                buildList {
+                    for (i in 0 until assetsArr.length()) {
+                        val aObj = assetsArr.optJSONObject(i) ?: continue
+                        val kwArr = aObj.optJSONArray("keywords")
+                        val kwList = if (kwArr != null) {
+                            buildList {
+                                for (k in 0 until kwArr.length()) {
+                                    val kw = kwArr.optString(k).trim()
+                                    if (kw.isNotBlank()) add(kw)
+                                }
+                            }
+                        } else {
+                            emptyList()
+                        }
+                        add(
+                            MasterVisualAsset(
+                                id = aObj.optString("id", "asset_${i + 1}"),
+                                assetType = MasterVisualAssetType.fromName(aObj.optString("assetType")),
+                                title = aObj.optString("title", "Aset Visual ${i + 1}"),
+                                subtitle = aObj.optString("subtitle", ""),
+                                storyboardPrompt = aObj.optString("storyboardPrompt", ""),
+                                localImagePath = aObj.optString("localImagePath", ""),
+                                keywords = kwList
+                            )
+                        )
+                    }
+                }
+            } else {
+                emptyList()
+            }
             val episodesArr = obj.optJSONArray("episodes")
             val parsedEpisodes = if (episodesArr != null) {
                 buildList {
@@ -311,6 +393,7 @@ object JsonMapper {
                         add(
                             DramaEpisodeOutline(
                                 episodeNumber = epNum,
+                                episodeTitle = epObj.optString("episodeTitle", epObj.optString("title", "")).trim(),
                                 actLabel = epObj.optString("actLabel", "").ifBlank { resolveDramaActLabel(epNum) },
                                 coreSummary = epObj.optString("coreSummary", ""),
                                 cliffhanger = epObj.optString("cliffhanger", ""),
@@ -332,11 +415,65 @@ object JsonMapper {
                 mainPremise = obj.optString("mainPremise", ""),
                 characterBible = obj.optString("characterBible", ""),
                 mainLocation = obj.optString("mainLocation", ""),
+                locations = locationsList,
                 castMembers = castList,
+                masterVisualAssets = assetsList,
                 genreName = obj.optString("genreName", StoryGenre.DRAMA_ID.name),
                 totalEpisodes = obj.optInt("totalEpisodes", 90).coerceAtLeast(1),
                 episodes = parsedEpisodes,
                 createdAtMillis = obj.optLong("createdAtMillis", 0L)
+            )
+        }.getOrNull()
+    }
+
+    fun projectMetaToJson(meta: SavedDramaProjectSummary): String {
+        val castArr = JSONArray().apply {
+            meta.castMembers.filter { it.isNotBlank() }.forEach { put(it.trim()) }
+        }
+        return JSONObject().apply {
+            put("projectId", meta.projectId)
+            put("seriesTitle", meta.seriesTitle)
+            put("genreName", meta.genreName)
+            put("activeEpisodeNumber", meta.activeEpisodeNumber)
+            put("mainPremise", meta.mainPremise)
+            put("mainLocation", meta.mainLocation)
+            put("castMembers", castArr)
+            put("savedAssetCount", meta.savedAssetCount)
+            put("totalAssetCount", meta.totalAssetCount)
+            put("createdAtMillis", meta.createdAtMillis)
+            put("updatedAtMillis", meta.updatedAtMillis)
+        }.toString()
+    }
+
+    fun jsonToProjectMeta(json: String?): SavedDramaProjectSummary? {
+        if (json.isNullOrBlank()) return null
+        return runCatching {
+            val obj = JSONObject(json)
+            val id = obj.optString("projectId", "").trim()
+            if (id.isBlank()) return@runCatching null
+            val castArr = obj.optJSONArray("castMembers")
+            val castList = if (castArr != null) {
+                buildList {
+                    for (i in 0 until castArr.length()) {
+                        val c = castArr.optString(i).trim()
+                        if (c.isNotBlank()) add(c)
+                    }
+                }
+            } else {
+                emptyList()
+            }
+            SavedDramaProjectSummary(
+                projectId = id,
+                seriesTitle = obj.optString("seriesTitle", ""),
+                genreName = obj.optString("genreName", StoryGenre.DRAMA_ID.name),
+                activeEpisodeNumber = obj.optInt("activeEpisodeNumber", 1).coerceAtLeast(1),
+                mainPremise = obj.optString("mainPremise", ""),
+                mainLocation = obj.optString("mainLocation", ""),
+                castMembers = castList,
+                savedAssetCount = obj.optInt("savedAssetCount", 0),
+                totalAssetCount = obj.optInt("totalAssetCount", 0),
+                createdAtMillis = obj.optLong("createdAtMillis", 0L),
+                updatedAtMillis = obj.optLong("updatedAtMillis", 0L)
             )
         }.getOrNull()
     }

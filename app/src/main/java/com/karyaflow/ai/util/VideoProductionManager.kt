@@ -11,9 +11,15 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
+import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.Typeface
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import android.media.MediaScannerConnection
@@ -46,6 +52,7 @@ import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.BitmapOverlay
+import androidx.media3.effect.MatrixTransformation
 import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.OverlaySettings
 import androidx.media3.effect.Presentation
@@ -58,13 +65,20 @@ import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.Transformer
 import com.google.common.collect.ImmutableList
+import com.karyaflow.ai.data.local.ProjectStoragePaths
 import com.karyaflow.ai.data.remote.GeminiService
 import com.karyaflow.ai.domain.model.AudienceTarget
 import com.karyaflow.ai.domain.model.DownloadedClip
+import com.karyaflow.ai.domain.model.DramaBgmMood
 import com.karyaflow.ai.domain.model.GeminiVoiceOption
 import com.karyaflow.ai.domain.model.ScenePrompt
 import com.karyaflow.ai.domain.model.SocialPlatform
 import com.karyaflow.ai.domain.model.StoryGenre
+import com.karyaflow.ai.domain.model.buildEpisodeSceneClipFileName
+import com.karyaflow.ai.domain.model.formatGlobalSceneNumber2
+import com.karyaflow.ai.domain.model.resolveEpisodeGlobalSceneRange
+import com.karyaflow.ai.domain.model.resolveEpisodeSlotIndex
+import com.karyaflow.ai.domain.model.resolveGlobalSceneNumber
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -81,6 +95,12 @@ import java.io.File
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.resume
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.sin
+import kotlin.math.sqrt
+import kotlin.math.tanh
 
 class VideoProductionManager(private val context: Context) {
 
@@ -121,13 +141,13 @@ class VideoProductionManager(private val context: Context) {
             }
 
             if (status != DownloadManager.STATUS_SUCCESSFUL) {
-                pending.onFailure?.invoke("Gagal mengunduh klip Scene ${pending.sceneIndex} dari Meta AI (kode $reason).")
+                pending.onFailure?.invoke("Gagal mengunduh klip ${pending.fileName} dari Meta AI (kode $reason).")
                 return
             }
 
             val fileUri = downloadManager.getUriForDownloadedFile(id)
             if (fileUri == null) {
-                pending.onFailure?.invoke("File video Scene ${pending.sceneIndex} tidak ditemukan setelah unduhan.")
+                pending.onFailure?.invoke("File video ${pending.fileName} tidak ditemukan setelah unduhan.")
                 return
             }
 
@@ -189,6 +209,8 @@ class VideoProductionManager(private val context: Context) {
         driveTreeUri: String?,
         aspectRatioCode: String = "9:16",
         sceneDurationSec: Int = 5,
+        episodeNumber: Int = ProjectStoragePaths.getActiveEpisodeNumber(context),
+        isDramaSeries: Boolean = ProjectStoragePaths.isDramaSeriesActive(context),
         onComplete: (DownloadedClip) -> Unit,
         onFailure: ((String) -> Unit)? = null
     ): Result<String> {
@@ -198,12 +220,19 @@ class VideoProductionManager(private val context: Context) {
             return Result.failure(IllegalArgumentException("URL video tidak valid: $videoUrl"))
         }
 
-        val safeIndex = sceneIndex.coerceIn(1, 12)
-        val fileName = "karyaflow_scene_$safeIndex.mp4"
+        val safeEp = episodeNumber.coerceAtLeast(1)
+        val safeSlot = resolveEpisodeSlotIndex(sceneIndex, isDramaSeries)
+        val globalNum = resolveGlobalSceneNumber(safeSlot, safeEp, isDramaSeries)
+        val fileName = buildEpisodeSceneClipFileName(safeEp, safeSlot, isDramaSeries)
+        val titleLabel = if (isDramaSeries) {
+            "Adegan ${formatGlobalSceneNumber2(globalNum)}"
+        } else {
+            "Scene $safeSlot"
+        }
         deleteExistingSceneClip(fileName)
 
         val request = DownloadManager.Request(parsed)
-            .setTitle("KARYAFLOW AI • Scene $safeIndex (${sceneDurationSec}s)")
+            .setTitle("KARYAFLOW AI • $titleLabel (${sceneDurationSec}s)")
             .setDescription("Mengunduh klip asli $sceneDurationSec detik ($aspectRatioCode)")
             .setMimeType("video/mp4")
             .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
@@ -220,7 +249,7 @@ class VideoProductionManager(private val context: Context) {
         val downloadId = downloadManager.enqueue(request)
         pendingDownloads[downloadId] = PendingDownload(
             projectId = projectId,
-            sceneIndex = safeIndex,
+            sceneIndex = safeSlot,
             fileName = fileName,
             driveTreeUri = driveTreeUri,
             onComplete = onComplete,
@@ -233,14 +262,17 @@ class VideoProductionManager(private val context: Context) {
         sceneIndex: Int,
         dataUrl: String,
         driveTreeUri: String?,
+        episodeNumber: Int = ProjectStoragePaths.getActiveEpisodeNumber(context),
+        isDramaSeries: Boolean = ProjectStoragePaths.isDramaSeriesActive(context),
         onComplete: (DownloadedClip) -> Unit
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val base64Part = dataUrl.substringAfter("base64,", "")
             require(base64Part.isNotBlank()) { "Data video blob kosong." }
             val bytes = android.util.Base64.decode(base64Part, android.util.Base64.DEFAULT)
-            val safeIndex = sceneIndex.coerceIn(1, 12)
-            val fileName = "karyaflow_scene_$safeIndex.mp4"
+            val safeEp = episodeNumber.coerceAtLeast(1)
+            val safeSlot = resolveEpisodeSlotIndex(sceneIndex, isDramaSeries)
+            val fileName = buildEpisodeSceneClipFileName(safeEp, safeSlot, isDramaSeries)
             deleteExistingSceneClip(fileName)
 
             val publicDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
@@ -262,7 +294,7 @@ class VideoProductionManager(private val context: Context) {
             withContext(Dispatchers.Main) {
                 onComplete(
                     DownloadedClip(
-                        sceneIndex = safeIndex,
+                        sceneIndex = safeSlot,
                         fileName = fileName,
                         localUri = fileUri.toString(),
                         localPath = outFile.absolutePath,
@@ -303,31 +335,57 @@ class VideoProductionManager(private val context: Context) {
         }
         var deletedCount = 0
 
+        val activeEp = ProjectStoragePaths.getActiveEpisodeNumber(context)
+        val epSceneRegex = Regex("^ep(\\d+)_scene_\\d+.*\\.mp4$")
+
         fun shouldDeleteMediaFile(fileName: String, allowFinalAndAllTemp: Boolean): Boolean {
             val lower = fileName.lowercase(Locale.US)
-            val isSceneClip = (lower.startsWith("karyaflow_scene_") || lower.startsWith("scene_")) &&
-                lower.endsWith(".mp4")
+            val epMatch = epSceneRegex.find(lower)
+            val isSceneClip = when {
+                epMatch != null -> {
+                    val fileEp = epMatch.groupValues.getOrNull(1)?.toIntOrNull()
+                    allowFinalAndAllTemp || fileEp == activeEp
+                }
+                else -> (lower.startsWith("karyaflow_scene_") || lower.startsWith("scene_")) &&
+                    lower.endsWith(".mp4")
+            }
             val isLastFrame = lower == "last_frame.jpg" || lower == "scene1_ref_frame.jpg"
             val isFinalOutput = allowFinalAndAllTemp &&
                 lower.startsWith("final_") &&
                 lower.endsWith(".mp4")
+            val isMasterSheet = allowFinalAndAllTemp &&
+                (lower.startsWith("master_char_") || lower.startsWith("master_loc_")) &&
+                (lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".webp"))
             val isTempAudio = allowFinalAndAllTemp &&
                 (lower.endsWith(".wav") || lower.endsWith(".m4a"))
             val isAppTempMedia = allowFinalAndAllTemp &&
                 (lower.startsWith("karyaflow_") || lower.startsWith("tts_")) &&
                 (lower.endsWith(".mp4") || lower.endsWith(".wav") || lower.endsWith(".m4a"))
-            return isSceneClip || isLastFrame || isFinalOutput || isTempAudio || isAppTempMedia
+            return isSceneClip || isLastFrame || isFinalOutput || isMasterSheet || isTempAudio || isAppTempMedia
         }
 
-        fun deleteMatchingMediaRecursive(dir: File, allowFinalAndAllTemp: Boolean, isAppPrivateDir: Boolean): Int {
+        fun deleteMatchingMediaRecursive(
+            dir: File,
+            allowFinalAndAllTemp: Boolean,
+            isAppPrivateDir: Boolean,
+            skipProjectsRoot: Boolean = true
+        ): Int {
             if (!dir.exists() || !dir.isDirectory) return 0
             var removed = 0
-            val skippedPrivateSubdirs = setOf("databases", "shared_prefs", "no_backup", "code_cache", "app_webview", "webview")
+            val skippedPrivateSubdirs = buildSet {
+                add("databases")
+                add("shared_prefs")
+                add("no_backup")
+                add("code_cache")
+                add("app_webview")
+                add("webview")
+                if (skipProjectsRoot) add("projects")
+            }
             dir.listFiles()?.forEach { child ->
                 if (child.isDirectory) {
                     val dirLower = child.name.lowercase(Locale.US)
-                    if (!isAppPrivateDir || !skippedPrivateSubdirs.any { dirLower.contains(it) }) {
-                        removed += deleteMatchingMediaRecursive(child, allowFinalAndAllTemp, isAppPrivateDir)
+                    if (!isAppPrivateDir || !skippedPrivateSubdirs.any { dirLower == it || dirLower.contains(it) }) {
+                        removed += deleteMatchingMediaRecursive(child, allowFinalAndAllTemp, isAppPrivateDir, skipProjectsRoot)
                     }
                 } else if (child.isFile) {
                     val name = child.name
@@ -346,14 +404,15 @@ class VideoProductionManager(private val context: Context) {
                 File(publicDir, "KARYAFLOW_AI"),
                 File(publicDir, "KaryaFlow")
             ).forEach { folder ->
-                deletedCount += deleteMatchingMediaRecursive(folder, includeFinalOutputs, isAppPrivateDir = false)
+                deletedCount += deleteMatchingMediaRecursive(folder, includeFinalOutputs, isAppPrivateDir = false, skipProjectsRoot = false)
             }
 
-            val sceneSelection = "${MediaStore.Video.Media.DISPLAY_NAME} LIKE ? OR ${MediaStore.Video.Media.DISPLAY_NAME} LIKE ?"
+            val epPattern = if (includeFinalOutputs) "ep%_scene_%" else "ep${activeEp}_scene_%"
+            val sceneSelection = "${MediaStore.Video.Media.DISPLAY_NAME} LIKE ? OR ${MediaStore.Video.Media.DISPLAY_NAME} LIKE ? OR ${MediaStore.Video.Media.DISPLAY_NAME} LIKE ?"
             deletedCount += context.contentResolver.delete(
                 MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
                 sceneSelection,
-                arrayOf("karyaflow_scene_%", "scene_%")
+                arrayOf("karyaflow_scene_%", "scene_%", epPattern)
             )
             if (includeFinalOutputs) {
                 val finalSelection = "${MediaStore.Video.Media.DISPLAY_NAME} LIKE ? OR ${MediaStore.Video.Media.DISPLAY_NAME} LIKE ?"
@@ -366,23 +425,49 @@ class VideoProductionManager(private val context: Context) {
         }
 
         runCatching {
-            deletedCount += deleteMatchingMediaRecursive(context.cacheDir, includeFinalOutputs, isAppPrivateDir = true)
-            deletedCount += deleteMatchingMediaRecursive(context.filesDir, includeFinalOutputs, isAppPrivateDir = true)
+            deletedCount += deleteMatchingMediaRecursive(context.cacheDir, includeFinalOutputs, isAppPrivateDir = true, skipProjectsRoot = true)
+            deletedCount += deleteMatchingMediaRecursive(context.filesDir, includeFinalOutputs, isAppPrivateDir = true, skipProjectsRoot = true)
+            val activeTargetDir = if (includeFinalOutputs) {
+                ProjectStoragePaths.getProjectDir(context)
+            } else {
+                ProjectStoragePaths.getEpisodeDir(context)
+            }
+            deletedCount += deleteMatchingMediaRecursive(activeTargetDir, includeFinalOutputs, isAppPrivateDir = true, skipProjectsRoot = false)
         }
         return deletedCount
     }
 
-    fun extractLastFrame(sceneIndex: Int, fallbackUri: Uri? = null): File? {
+    fun extractLastFrame(
+        sceneIndex: Int,
+        fallbackUri: Uri? = null,
+        episodeNumber: Int = ProjectStoragePaths.getActiveEpisodeNumber(context),
+        isDramaSeries: Boolean = ProjectStoragePaths.isDramaSeriesActive(context)
+    ): File? {
         return runCatching {
+            val safeEp = episodeNumber.coerceAtLeast(1)
+            val safeSlot = resolveEpisodeSlotIndex(sceneIndex, isDramaSeries)
             val publicDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
             val folder = File(publicDir, "KARYAFLOW_AI")
-            val videoFile = File(folder, "karyaflow_scene_$sceneIndex.mp4")
+            val episodeInternalFile = ProjectStoragePaths.getSceneClipFile(
+                context = context,
+                slotOneBased = safeSlot,
+                episodeNumber = safeEp,
+                isDramaSeries = isDramaSeries
+            )
+            val publicEpisodeFile = File(folder, buildEpisodeSceneClipFileName(safeEp, safeSlot, isDramaSeries))
+            val legacyPublicFile = File(folder, "karyaflow_scene_$safeSlot.mp4")
 
             val retriever = MediaMetadataRetriever()
             try {
                 when {
-                    videoFile.exists() && videoFile.length() > 0L -> {
-                        retriever.setDataSource(videoFile.absolutePath)
+                    episodeInternalFile.exists() && episodeInternalFile.length() > 0L -> {
+                        retriever.setDataSource(episodeInternalFile.absolutePath)
+                    }
+                    publicEpisodeFile.exists() && publicEpisodeFile.length() > 0L -> {
+                        retriever.setDataSource(publicEpisodeFile.absolutePath)
+                    }
+                    legacyPublicFile.exists() && legacyPublicFile.length() > 0L -> {
+                        retriever.setDataSource(legacyPublicFile.absolutePath)
                     }
                     fallbackUri != null -> {
                         retriever.setDataSource(context, fallbackUri)
@@ -429,8 +514,72 @@ class VideoProductionManager(private val context: Context) {
     }
 
     fun getScene1ReferenceFrameFile(): File? {
-        val file = File(context.filesDir, "scene1_ref_frame.jpg")
+        val file = ProjectStoragePaths.getScene1RefFrameFile(context)
         return if (file.exists() && file.length() > 0L) file else null
+    }
+
+    fun deleteMasterVisualAssetFiles(): Int {
+        var deleted = 0
+        runCatching {
+            ProjectStoragePaths.getProjectDir(context).listFiles()?.forEach { file ->
+                val lower = file.name.lowercase(Locale.US)
+                if (file.isFile &&
+                    (lower.startsWith("master_char_") || lower.startsWith("master_loc_")) &&
+                    (lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".webp"))
+                ) {
+                    if (file.delete()) deleted++
+                }
+            }
+        }
+        return deleted
+    }
+
+    fun saveMasterVisualAssetImage(
+        assetId: String,
+        sourceUri: Uri
+    ): File? {
+        val destFile = ProjectStoragePaths.getMasterAssetFile(context, assetId)
+        val tempFile = File(destFile.parentFile ?: context.filesDir, "${destFile.nameWithoutExtension}.${System.currentTimeMillis()}.tmp")
+
+        return runCatching {
+            val decodedBitmap = context.contentResolver.openInputStream(sourceUri)?.use { stream ->
+                BitmapFactory.decodeStream(stream)
+            }
+            if (decodedBitmap != null) {
+                try {
+                    FileOutputStream(tempFile).use { fos ->
+                        decodedBitmap.compress(Bitmap.CompressFormat.PNG, 100, fos)
+                    }
+                } finally {
+                    runCatching { decodedBitmap.recycle() }
+                }
+            } else {
+                val input = context.contentResolver.openInputStream(sourceUri) ?: return@runCatching null
+                input.use { src ->
+                    FileOutputStream(tempFile).use { dst ->
+                        src.copyTo(dst)
+                    }
+                }
+            }
+
+            if (!tempFile.exists() || tempFile.length() <= 1_024L) {
+                tempFile.delete()
+                return@runCatching null
+            }
+            destFile.parentFile?.mkdirs()
+            if (destFile.exists()) destFile.delete()
+            if (!tempFile.renameTo(destFile)) {
+                tempFile.inputStream().use { src ->
+                    FileOutputStream(destFile).use { dst ->
+                        src.copyTo(dst)
+                    }
+                }
+                tempFile.delete()
+            }
+            destFile.takeIf { it.exists() && it.length() > 1_024L }
+        }.onFailure {
+            runCatching { tempFile.delete() }
+        }.getOrNull()
     }
 
     fun extractScene1ReferenceFrame(
@@ -438,11 +587,8 @@ class VideoProductionManager(private val context: Context) {
         localPath: String? = null
     ): File? {
         return runCatching {
-            val primaryFlowFile = File(context.filesDir, "scene_1.mp4")
-            val legacyFlowFile = File(context.filesDir, "scene_1_flow.mp4")
+            val primaryFlowFile = ProjectStoragePaths.getSceneClipFile(context, 1)
             val pathFile = localPath?.takeIf { it.isNotBlank() }?.let { File(it) }
-            val publicDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
-            val moviesScene1 = File(File(publicDir, "KARYAFLOW_AI"), "karyaflow_scene_1.mp4")
 
             val retriever = MediaMetadataRetriever()
             try {
@@ -450,17 +596,11 @@ class VideoProductionManager(private val context: Context) {
                     primaryFlowFile.exists() && primaryFlowFile.length() > 10_000L -> {
                         retriever.setDataSource(primaryFlowFile.absolutePath)
                     }
-                    legacyFlowFile.exists() && legacyFlowFile.length() > 10_000L -> {
-                        retriever.setDataSource(legacyFlowFile.absolutePath)
-                    }
                     pathFile != null && pathFile.exists() && pathFile.length() > 10_000L -> {
                         retriever.setDataSource(pathFile.absolutePath)
                     }
                     clipUri != null -> {
                         retriever.setDataSource(context, clipUri)
-                    }
-                    moviesScene1.exists() && moviesScene1.length() > 10_000L -> {
-                        retriever.setDataSource(moviesScene1.absolutePath)
                     }
                     else -> return null
                 }
@@ -478,7 +618,8 @@ class VideoProductionManager(private val context: Context) {
                     ?: retriever.getFrameAtTime(targetTimeUs)
 
                 if (bitmap != null) {
-                    val outJpg = File(context.filesDir, "scene1_ref_frame.jpg")
+                    val outJpg = ProjectStoragePaths.getScene1RefFrameFile(context)
+                    outJpg.parentFile?.mkdirs()
                     if (outJpg.exists()) outJpg.delete()
                     FileOutputStream(outJpg).use { fos ->
                         bitmap.compress(Bitmap.CompressFormat.JPEG, 95, fos)
@@ -681,7 +822,12 @@ class VideoProductionManager(private val context: Context) {
         storyGenre: StoryGenre = StoryGenre.DRAMA_ID,
         geminiService: GeminiService? = null,
         useDemoMode: Boolean = false,
-        driveTreeUri: String? = null
+        driveTreeUri: String? = null,
+        seriesTitle: String = "",
+        episodeNumber: Int = 1,
+        episodeTitle: String = "",
+        bgmMood: DramaBgmMood = DramaBgmMood.NONE,
+        customBgmUri: String? = null
     ): Result<DownloadedClip> {
         val safeTargetCount = expectedSceneCount.coerceIn(3, 12)
         val safeDurationPerScene = expectedSceneDurationSec.coerceIn(5, 10)
@@ -690,10 +836,13 @@ class VideoProductionManager(private val context: Context) {
             .sortedBy { it.sceneIndex }
             .distinctBy { it.sceneIndex }
 
+        val safeEpisodeNum = episodeNumber.coerceAtLeast(1)
         if (orderedClips.size < safeTargetCount) {
+            val firstClipName = buildEpisodeSceneClipFileName(safeEpisodeNum, 1, isDramaSeries)
+            val lastClipName = buildEpisodeSceneClipFileName(safeEpisodeNum, safeTargetCount, isDramaSeries)
             return Result.failure(
                 IllegalStateException(
-                    "Butuh tepat $safeTargetCount klip (karyaflow_scene_1.mp4 s.d. karyaflow_scene_$safeTargetCount.mp4) sebelum digabungkan. Baru tersedia ${orderedClips.size}/$safeTargetCount klip."
+                    "Butuh tepat $safeTargetCount klip ($firstClipName s.d. $lastClipName) sebelum digabungkan. Baru tersedia ${orderedClips.size}/$safeTargetCount klip."
                 )
             )
         }
@@ -701,13 +850,27 @@ class VideoProductionManager(private val context: Context) {
         val totalDurationSec = safeTargetCount * safeDurationPerScene
         val targetAspectRatioFloat = if (aspectRatioCode == "16:9") 16f / 9f else 9f / 16f
         val timestamp = System.currentTimeMillis()
-        val finalFileName = "FINAL_${totalDurationSec}s_$timestamp.mp4"
+        val finalFileName = if (isDramaSeries) {
+            "FINAL_EP${safeEpisodeNum}_${totalDurationSec}s_$timestamp.mp4"
+        } else {
+            "FINAL_${totalDurationSec}s_$timestamp.mp4"
+        }
         val tempOutFile = File(context.cacheDir, finalFileName)
         if (tempOutFile.exists()) tempOutFile.delete()
 
+        val clipDurationsMs = withContext(Dispatchers.IO) {
+            orderedClips.map { clip ->
+                measureClipDurationMs(clip, safeDurationPerScene * 1000L)
+            }
+        }
+        val totalMeasuredDurationMs = clipDurationsMs.sum().coerceAtLeast(safeTargetCount * 1000L)
+
         val activeVoSceneSet: Set<Int> = if (isDramaSeries) {
             scenes
-                .filter { it.voEnabled && it.narasiVo.isNotBlank() }
+                .filter { scene ->
+                    val allowSceneVo = !(safeEpisodeNum >= 2 && scene.sceneIndex == 1)
+                    allowSceneVo && scene.voEnabled && scene.narasiVo.isNotBlank()
+                }
                 .map { it.sceneIndex }
                 .toSet()
         } else {
@@ -740,12 +903,33 @@ class VideoProductionManager(private val context: Context) {
             )
         }
 
+        val shouldBuildUnifiedDramaAudioMix = (isDramaSeries || bgmMood != DramaBgmMood.NONE)
+        val masterMixWavFile: File? = if (shouldBuildUnifiedDramaAudioMix) {
+            withContext(Dispatchers.IO) {
+                buildUnifiedDramaMixWav(
+                    orderedClips = orderedClips,
+                    clipDurationsMs = clipDurationsMs,
+                    voWavFile = voWavFile,
+                    activeVoSceneSet = activeVoSceneSet,
+                    isDramaSeries = isDramaSeries,
+                    bgmMood = bgmMood,
+                    customBgmUri = customBgmUri,
+                    totalDurationMs = totalMeasuredDurationMs
+                )
+            }
+        } else {
+            null
+        }
+
+        val effectiveAudioTrackFile = masterMixWavFile ?: voWavFile
+        val usesPreMixedMasterAudio = (masterMixWavFile != null)
         val overlayBitmaps = mutableListOf<Bitmap>()
 
         @OptIn(UnstableApi::class)
         suspend fun runTransformerExport(
             preserveMetaAudio: Boolean,
             allowSubtitleOverlay: Boolean,
+            allowDramaTitleAndCliffhanger: Boolean,
             useExactResolution: Boolean = true
         ): Result<File> {
             if (tempOutFile.exists()) tempOutFile.delete()
@@ -767,31 +951,98 @@ class VideoProductionManager(private val context: Context) {
                         )
                     }
 
-                    val videoItems = orderedClips.map { clip ->
+                    val sharedTransparentBitmap = if ((allowSubtitleOverlay || (isDramaSeries && allowDramaTitleAndCliffhanger)) && useExactResolution) {
+                        Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888).apply {
+                            eraseColor(android.graphics.Color.TRANSPARENT)
+                        }.also { overlayBitmaps.add(it) }
+                    } else null
+
+                    val videoItems = orderedClips.mapIndexed { clipIdx, clip ->
+                        val clipDurMs = clipDurationsMs.getOrElse(clipIdx) { safeDurationPerScene * 1000L }
+                        val isFirstClip = clipIdx == 0
+                        val isLastClip = clipIdx == orderedClips.lastIndex
+                        val cliffStartUs = ((clipDurMs - 3_000L).coerceAtLeast(clipDurMs / 2L)) * 1000L
                         val sceneMeta = scenes.firstOrNull { it.sceneIndex == clip.sceneIndex }
                         val clipHasVo = if (isDramaSeries) {
-                            clip.sceneIndex in activeVoSceneSet && voWavFile != null
+                            clip.sceneIndex in activeVoSceneSet && effectiveAudioTrackFile != null
                         } else {
-                            voWavFile != null
+                            effectiveAudioTrackFile != null
                         }
 
                         val videoEffectsList = buildList<Effect> {
                             add(targetPresentation)
-                            if (allowSubtitleOverlay && useExactResolution) {
-                                val sceneOverlay = createSceneSubtitleOverlay(
-                                    clip = clip,
-                                    sceneMeta = sceneMeta,
-                                    isDramaSeries = isDramaSeries,
-                                    isLandscape = isLandscape,
-                                    overlayBitmaps = overlayBitmaps
-                                )
-                                if (sceneOverlay != null) {
-                                    add(OverlayEffect(ImmutableList.of<TextureOverlay>(sceneOverlay)))
+
+                            // Pillar 3 Layer 3a: Cliffhanger zoom punch-in on final 3 seconds
+                            if (isDramaSeries && allowDramaTitleAndCliffhanger && useExactResolution && isLastClip) {
+                                val cliffDurUs = ((clipDurMs * 1000L) - cliffStartUs).coerceAtLeast(1_500_000L).toFloat()
+                                add(object : MatrixTransformation {
+                                    override fun getMatrix(presentationTimeUs: Long): Matrix {
+                                        val matrix = Matrix()
+                                        if (presentationTimeUs > cliffStartUs) {
+                                            val progress = ((presentationTimeUs - cliffStartUs).toFloat() / cliffDurUs).coerceIn(0f, 1f)
+                                            val zoom = 1.0f + (0.14f * progress)
+                                            matrix.setScale(zoom, zoom)
+                                        }
+                                        return matrix
+                                    }
+                                })
+                            }
+
+                            if (useExactResolution) {
+                                val activeOverlays = mutableListOf<TextureOverlay>()
+
+                                // Pillar 3 Layer 1: Opening Series & Episode Title Card (00:00 - 00:03) on Clip 1 of ALL episodes
+                                if (isDramaSeries && allowDramaTitleAndCliffhanger && isFirstClip && sharedTransparentBitmap != null) {
+                                    val titleOverlay = createOpeningEpisodeTitleOverlay(
+                                        episodeNumber = safeEpisodeNum,
+                                        seriesTitle = seriesTitle,
+                                        episodeTitle = episodeTitle,
+                                        isLandscape = isLandscape,
+                                        transparentBitmap = sharedTransparentBitmap,
+                                        overlayBitmaps = overlayBitmaps
+                                    )
+                                    if (titleOverlay != null) activeOverlays.add(titleOverlay)
+                                }
+
+                                // Pillar 3 Layer 2: Auto-Subtitle DramaBox (hidden on final 3s Cliffhanger End-Card)
+                                if (allowSubtitleOverlay) {
+                                    val hideAfterUs = if (isDramaSeries && allowDramaTitleAndCliffhanger && isLastClip) {
+                                        cliffStartUs
+                                    } else {
+                                        null
+                                    }
+                                    val sceneOverlay = createSceneSubtitleOverlay(
+                                        clip = clip,
+                                        sceneMeta = sceneMeta,
+                                        isDramaSeries = isDramaSeries,
+                                        episodeNumber = safeEpisodeNum,
+                                        isLandscape = isLandscape,
+                                        overlayBitmaps = overlayBitmaps,
+                                        hideAfterUs = hideAfterUs,
+                                        transparentBitmap = sharedTransparentBitmap
+                                    )
+                                    if (sceneOverlay != null) activeOverlays.add(sceneOverlay)
+                                }
+
+                                // Pillar 3 Layer 3b: Cliffhanger End-Card ("BERSAMBUNG KE EPISODE ...")
+                                if (isDramaSeries && allowDramaTitleAndCliffhanger && isLastClip && sharedTransparentBitmap != null) {
+                                    val endCardOverlay = createCliffhangerEndCardOverlay(
+                                        nextEpisodeNumber = safeEpisodeNum + 1,
+                                        cliffStartUs = cliffStartUs,
+                                        isLandscape = isLandscape,
+                                        transparentBitmap = sharedTransparentBitmap,
+                                        overlayBitmaps = overlayBitmaps
+                                    )
+                                    if (endCardOverlay != null) activeOverlays.add(endCardOverlay)
+                                }
+
+                                if (activeOverlays.isNotEmpty()) {
+                                    add(OverlayEffect(ImmutableList.copyOf(activeOverlays)))
                                 }
                             }
                         }
 
-                        val audioProcessorsList: List<AudioProcessor> = if (!preserveMetaAudio) {
+                        val audioProcessorsList: List<AudioProcessor> = if (!preserveMetaAudio || usesPreMixedMasterAudio) {
                             emptyList()
                         } else if (isDramaSeries) {
                             if (clipHasVo) {
@@ -799,7 +1050,7 @@ class VideoProductionManager(private val context: Context) {
                             } else {
                                 emptyList()
                             }
-                        } else if (voWavFile != null) {
+                        } else if (effectiveAudioTrackFile != null) {
                             listOf(VolumeScalingAudioProcessor(0.20f))
                         } else {
                             emptyList()
@@ -807,16 +1058,16 @@ class VideoProductionManager(private val context: Context) {
 
                         val builder = EditedMediaItem.Builder(MediaItem.fromUri(Uri.parse(clip.localUri)))
                             .setEffects(Effects(audioProcessorsList, videoEffectsList))
-                        if (!preserveMetaAudio) {
+                        if (!preserveMetaAudio || usesPreMixedMasterAudio) {
                             builder.setRemoveAudio(true)
                         }
                         builder.build()
                     }
                     val videoSequence = EditedMediaItemSequence(videoItems)
 
-                    val composition = if (voWavFile != null) {
+                    val composition = if (effectiveAudioTrackFile != null) {
                         val audioItem = EditedMediaItem.Builder(
-                            MediaItem.fromUri(Uri.fromFile(voWavFile))
+                            MediaItem.fromUri(Uri.fromFile(effectiveAudioTrackFile))
                         ).build()
                         val audioSequence = EditedMediaItemSequence(listOf(audioItem))
                         Composition.Builder(videoSequence, audioSequence).build()
@@ -866,12 +1117,22 @@ class VideoProductionManager(private val context: Context) {
             var exportResult = runTransformerExport(
                 preserveMetaAudio = true,
                 allowSubtitleOverlay = burnSubtitleOverlay,
+                allowDramaTitleAndCliffhanger = isDramaSeries,
                 useExactResolution = true
             )
+            if (exportResult.isFailure && (burnSubtitleOverlay || isDramaSeries)) {
+                exportResult = runTransformerExport(
+                    preserveMetaAudio = true,
+                    allowSubtitleOverlay = burnSubtitleOverlay,
+                    allowDramaTitleAndCliffhanger = false,
+                    useExactResolution = true
+                )
+            }
             if (exportResult.isFailure && burnSubtitleOverlay) {
                 exportResult = runTransformerExport(
                     preserveMetaAudio = true,
                     allowSubtitleOverlay = false,
+                    allowDramaTitleAndCliffhanger = false,
                     useExactResolution = true
                 )
             }
@@ -879,6 +1140,7 @@ class VideoProductionManager(private val context: Context) {
                 exportResult = runTransformerExport(
                     preserveMetaAudio = true,
                     allowSubtitleOverlay = false,
+                    allowDramaTitleAndCliffhanger = false,
                     useExactResolution = false
                 )
             }
@@ -886,6 +1148,7 @@ class VideoProductionManager(private val context: Context) {
                 exportResult = runTransformerExport(
                     preserveMetaAudio = false,
                     allowSubtitleOverlay = false,
+                    allowDramaTitleAndCliffhanger = false,
                     useExactResolution = false
                 )
             }
@@ -895,6 +1158,14 @@ class VideoProductionManager(private val context: Context) {
             }
 
             withContext(Dispatchers.IO) {
+                runCatching {
+                    val episodeDir = ProjectStoragePaths.getEpisodeDir(
+                        context = context,
+                        episodeNumber = safeEpisodeNum
+                    )
+                    val privateFinal = File(episodeDir, finalFileName)
+                    tempOutFile.copyTo(privateFinal, overwrite = true)
+                }
                 val savedClip = saveFinalVideoToMovies(
                     sourceFile = tempOutFile,
                     fileName = finalFileName,
@@ -906,6 +1177,7 @@ class VideoProductionManager(private val context: Context) {
             overlayBitmaps.forEach { bmp -> runCatching { if (!bmp.isRecycled) bmp.recycle() } }
             runCatching { if (tempOutFile.exists()) tempOutFile.delete() }
             runCatching { if (voWavFile?.exists() == true) voWavFile.delete() }
+            runCatching { if (masterMixWavFile?.exists() == true) masterMixWavFile.delete() }
         }
     }
 
@@ -1072,18 +1344,672 @@ class VideoProductionManager(private val context: Context) {
         }.array()
     }
 
+    private fun buildUnifiedDramaMixWav(
+        orderedClips: List<DownloadedClip>,
+        clipDurationsMs: List<Long>,
+        voWavFile: File?,
+        activeVoSceneSet: Set<Int>,
+        isDramaSeries: Boolean,
+        bgmMood: DramaBgmMood,
+        customBgmUri: String?,
+        totalDurationMs: Long
+    ): File? {
+        val sampleRate = 24000
+        val outMixFile = File(context.cacheDir, "karyaflow_master_mix_${System.currentTimeMillis()}.wav")
+        if (outMixFile.exists()) outMixFile.delete()
+
+        return try {
+            val totalSamples = (((totalDurationMs * sampleRate) / 1000L).toInt()).coerceAtLeast(sampleRate)
+            val clipTrack = FloatArray(totalSamples)
+            val speechMaskTrack = FloatArray(totalSamples)
+
+            var cursorSample = 0
+            orderedClips.forEachIndexed { idx, clip ->
+                val durMs = clipDurationsMs.getOrElse(idx) { 10_000L }
+                val segSamples = (((durMs * sampleRate) / 1000L).toInt()).coerceAtLeast(1)
+                val endSample = (cursorSample + segSamples).coerceAtMost(totalSamples)
+                val actualSegSamples = (endSample - cursorSample).coerceAtLeast(0)
+                if (actualSegSamples > 0) {
+                    val clipPcm = extractMediaAudioSamples24k(
+                        clip = clip,
+                        targetSamples = actualSegSamples
+                    )
+                    val hasVoInClip = if (isDramaSeries) {
+                        clip.sceneIndex in activeVoSceneSet && voWavFile != null
+                    } else {
+                        voWavFile != null
+                    }
+                    val clipGain = if (hasVoInClip) 0.25f else 1.0f
+                    val copyLen = minOf(clipPcm.size, actualSegSamples)
+                    for (i in 0 until copyLen) {
+                        val s = clipPcm[i].toFloat()
+                        clipTrack[cursorSample + i] = s * clipGain
+                        speechMaskTrack[cursorSample + i] += s * clipGain
+                    }
+                }
+                cursorSample = endSample
+            }
+
+            if (voWavFile != null && voWavFile.exists() && voWavFile.length() > 44L) {
+                val voBytes = extractPcm16Mono24k(voWavFile)
+                val voShorts = bytesToShortsLe(voBytes)
+                val copyLen = minOf(voShorts.size, totalSamples)
+                for (i in 0 until copyLen) {
+                    val v = voShorts[i].toFloat()
+                    clipTrack[i] += v
+                    speechMaskTrack[i] += v * 1.25f
+                }
+            }
+
+            val bgmTrack: ShortArray? = when (bgmMood) {
+                DramaBgmMood.NONE -> null
+                DramaBgmMood.CUSTOM_MP3 -> {
+                    val customDecoded = customBgmUri?.takeIf { it.isNotBlank() }?.let { uriStr ->
+                        decodeAudioUriToSamples24k(Uri.parse(uriStr), totalSamples, loopToTarget = true)
+                    }
+                    customDecoded ?: generateDramaticBgmPcm24k(DramaBgmMood.TEGANG_MISTERI, totalSamples)
+                }
+                else -> generateDramaticBgmPcm24k(bgmMood, totalSamples)
+            }
+
+            if (bgmTrack != null) {
+                val windowSize = (sampleRate / 20).coerceAtLeast(1) // 50ms RMS window
+                var currentDuckGain = 0.45f
+                val attackCoeff = 0.22f
+                val releaseCoeff = 0.05f
+                var windowIdx = 0
+                while (windowIdx < totalSamples) {
+                    val winEnd = (windowIdx + windowSize).coerceAtMost(totalSamples)
+                    var sumSq = 0.0
+                    for (i in windowIdx until winEnd) {
+                        val v = speechMaskTrack[i].toDouble()
+                        sumSq += v * v
+                    }
+                    val rms = sqrt(sumSq / (winEnd - windowIdx).coerceAtLeast(1))
+                    val targetGain = if (rms > 420.0) 0.20f else 0.45f
+                    val coeff = if (targetGain < currentDuckGain) attackCoeff else releaseCoeff
+                    currentDuckGain += (targetGain - currentDuckGain) * coeff
+                    for (i in windowIdx until winEnd) {
+                        clipTrack[i] += bgmTrack[i].toFloat() * currentDuckGain
+                    }
+                    windowIdx = winEnd
+                }
+            }
+
+            if (isDramaSeries || bgmMood != DramaBgmMood.NONE) {
+                addClimaxSfxToFloatMix(clipTrack, sampleRate, totalDurationMs)
+            }
+
+            val outBytes = ByteArray(totalSamples * 2)
+            val outBuf = ByteBuffer.wrap(outBytes).order(ByteOrder.LITTLE_ENDIAN)
+            for (i in 0 until totalSamples) {
+                val norm = clipTrack[i] / 32767.0f
+                val limited = if (kotlin.math.abs(norm) > 0.85f) {
+                    (tanh((norm * 0.92).toDouble()).toFloat()) * 32767.0f
+                } else {
+                    clipTrack[i]
+                }
+                val clamped = limited.toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                outBuf.putShort(clamped)
+            }
+
+            FileOutputStream(outMixFile).use { fos ->
+                fos.write(buildWavHeader(totalDataSize = outBytes.size, sampleRate = sampleRate, channels = 1, bitsPerSample = 16))
+                fos.write(outBytes)
+            }
+            outMixFile.takeIf { it.exists() && it.length() > 44L }
+        } catch (_: Throwable) {
+            runCatching { if (outMixFile.exists()) outMixFile.delete() }
+            null
+        }
+    }
+
+    private fun bytesToShortsLe(bytes: ByteArray): ShortArray {
+        val count = bytes.size / 2
+        if (count <= 0) return ShortArray(0)
+        val out = ShortArray(count)
+        val buf = ByteBuffer.wrap(bytes, 0, count * 2).order(ByteOrder.LITTLE_ENDIAN)
+        for (i in 0 until count) {
+            out[i] = buf.getShort()
+        }
+        return out
+    }
+
+    private fun extractMediaAudioSamples24k(
+        clip: DownloadedClip,
+        targetSamples: Int
+    ): ShortArray {
+        val localFile = clip.localPath.takeIf { it.isNotBlank() }?.let { File(it) }
+            ?.takeIf { it.exists() && it.length() > 0L }
+        val uri = if (localFile != null) Uri.fromFile(localFile) else Uri.parse(clip.localUri)
+        return decodeAudioUriToSamples24k(uri, targetSamples, loopToTarget = false)
+            ?: ShortArray(targetSamples)
+    }
+
+    private fun decodeAudioUriToSamples24k(
+        uri: Uri,
+        targetSamples: Int,
+        loopToTarget: Boolean
+    ): ShortArray? {
+        val extractor = MediaExtractor()
+        var codec: MediaCodec? = null
+        return try {
+            if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
+                extractor.setDataSource(uri.path!!)
+            } else {
+                extractor.setDataSource(context, uri, null)
+            }
+            var audioTrack = -1
+            var trackFormat: MediaFormat? = null
+            for (i in 0 until extractor.trackCount) {
+                val fmt = extractor.getTrackFormat(i)
+                val mime = fmt.getString(MediaFormat.KEY_MIME).orEmpty()
+                if (mime.startsWith("audio/")) {
+                    audioTrack = i
+                    trackFormat = fmt
+                    break
+                }
+            }
+            if (audioTrack < 0 || trackFormat == null) return null
+            val mime = trackFormat.getString(MediaFormat.KEY_MIME).orEmpty()
+            extractor.selectTrack(audioTrack)
+
+            var srcSampleRate = if (trackFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                trackFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(8000)
+            } else 44100
+            var srcChannels = if (trackFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                trackFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
+            } else 2
+
+            codec = MediaCodec.createDecoderByType(mime)
+            codec.configure(trackFormat, null, null, 0)
+            codec.start()
+
+            val decodedMonoFloats = ArrayList<Short>(targetSamples)
+            val bufferInfo = MediaCodec.BufferInfo()
+            var sawInputEos = false
+            var sawOutputEos = false
+            val maxSourceResampledLimit = if (loopToTarget) targetSamples else targetSamples
+
+            var stepCounter = 0
+            while (!sawOutputEos && stepCounter < 20_000) {
+                stepCounter++
+                if (!sawInputEos) {
+                    val inIdx = codec.dequeueInputBuffer(10_000L)
+                    if (inIdx >= 0) {
+                        val inBuf = codec.getInputBuffer(inIdx)
+                        if (inBuf != null) {
+                            val sampleSize = extractor.readSampleData(inBuf, 0)
+                            if (sampleSize < 0) {
+                                codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                sawInputEos = true
+                            } else {
+                                val pts = extractor.sampleTime.coerceAtLeast(0L)
+                                codec.queueInputBuffer(inIdx, 0, sampleSize, pts, 0)
+                                extractor.advance()
+                            }
+                        }
+                    }
+                }
+
+                val outIdx = codec.dequeueOutputBuffer(bufferInfo, 10_000L)
+                when {
+                    outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        val outFmt = codec.outputFormat
+                        if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                            srcSampleRate = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(8000)
+                        }
+                        if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                            srcChannels = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
+                        }
+                    }
+                    outIdx >= 0 -> {
+                        val outBuf = codec.getOutputBuffer(outIdx)
+                        if (outBuf != null && bufferInfo.size > 0) {
+                            outBuf.position(bufferInfo.offset)
+                            outBuf.limit(bufferInfo.offset + bufferInfo.size)
+                            val leBuf = outBuf.slice().order(ByteOrder.LITTLE_ENDIAN)
+                            val frameCount = bufferInfo.size / (2 * srcChannels)
+                            if (frameCount > 0) {
+                                val monoChunk = ShortArray(frameCount)
+                                for (f in 0 until frameCount) {
+                                    var sum = 0
+                                    for (c in 0 until srcChannels) {
+                                        if (leBuf.remaining() >= 2) {
+                                            sum += leBuf.short.toInt()
+                                        }
+                                    }
+                                    monoChunk[f] = (sum / srcChannels).coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                                }
+                                if (srcSampleRate == 24000) {
+                                    for (s in monoChunk) {
+                                        if (decodedMonoFloats.size >= maxSourceResampledLimit) break
+                                        decodedMonoFloats.add(s)
+                                    }
+                                } else {
+                                    val dstCount = ((frameCount.toLong() * 24000L) / srcSampleRate.toLong()).toInt().coerceAtLeast(1)
+                                    for (d in 0 until dstCount) {
+                                        if (decodedMonoFloats.size >= maxSourceResampledLimit) break
+                                        val srcPos = (d.toDouble() * frameCount.toDouble()) / dstCount.toDouble()
+                                        val i0 = srcPos.toInt().coerceIn(0, frameCount - 1)
+                                        val i1 = (i0 + 1).coerceIn(0, frameCount - 1)
+                                        val frac = srcPos - i0
+                                        val interp = (monoChunk[i0] * (1.0 - frac) + monoChunk[i1] * frac).toInt()
+                                            .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                                        decodedMonoFloats.add(interp)
+                                    }
+                                }
+                            }
+                        }
+                        codec.releaseOutputBuffer(outIdx, false)
+                        if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0 ||
+                            decodedMonoFloats.size >= maxSourceResampledLimit
+                        ) {
+                            sawOutputEos = true
+                        }
+                    }
+                }
+            }
+
+            if (decodedMonoFloats.isEmpty()) return null
+            val out = ShortArray(targetSamples)
+            val srcSize = decodedMonoFloats.size
+            if (loopToTarget) {
+                for (i in 0 until targetSamples) {
+                    out[i] = decodedMonoFloats[i % srcSize]
+                }
+            } else {
+                val copyCount = minOf(srcSize, targetSamples)
+                for (i in 0 until copyCount) {
+                    out[i] = decodedMonoFloats[i]
+                }
+            }
+            out
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { codec?.stop() }
+            runCatching { codec?.release() }
+            runCatching { extractor.release() }
+        }
+    }
+
+    private fun generateDramaticBgmPcm24k(
+        mood: DramaBgmMood,
+        totalSamples: Int
+    ): ShortArray {
+        val sampleRate = 24000
+        val out = ShortArray(totalSamples)
+        if (totalSamples <= 0) return out
+
+        // Mood-specific harmonic progressions (Hz): dark/suspense, heartbreak minor, warm romantic, corporate tension
+        val chords: List<DoubleArray> = when (mood) {
+            DramaBgmMood.TEGANG_MISTERI -> listOf(
+                doubleArrayOf(73.42, 146.83, 174.61, 220.00), // Dm
+                doubleArrayOf(69.30, 138.59, 174.61, 207.65), // C#dim/F
+                doubleArrayOf(65.41, 130.81, 155.56, 196.00), // Cm
+                doubleArrayOf(55.00, 110.00, 138.59, 164.81)  // A7 tension
+            )
+            DramaBgmMood.SEDIH_PENGKHIANATAN -> listOf(
+                doubleArrayOf(65.41, 130.81, 155.56, 196.00), // Cm
+                doubleArrayOf(51.91, 103.83, 155.56, 196.00), // Abmaj7
+                doubleArrayOf(58.27, 116.54, 146.83, 174.61), // Bb
+                doubleArrayOf(49.00, 98.00, 146.83, 174.61)   // Gsus4 -> G
+            )
+            DramaBgmMood.ROMANTIS_EMOSIONAL -> listOf(
+                doubleArrayOf(87.31, 174.61, 220.00, 261.63), // Fmaj7
+                doubleArrayOf(73.42, 146.83, 174.61, 220.00), // Dm7
+                doubleArrayOf(58.27, 116.54, 146.83, 174.61), // Bbmaj7
+                doubleArrayOf(65.41, 130.81, 164.81, 196.00)  // C
+            )
+            DramaBgmMood.KONFLIK_CEO -> listOf(
+                doubleArrayOf(55.00, 110.00, 130.81, 164.81), // Am
+                doubleArrayOf(49.00, 98.00, 123.47, 146.83),  // G/B
+                doubleArrayOf(43.65, 87.31, 130.81, 164.81),  // Fmaj7
+                doubleArrayOf(41.20, 82.41, 123.47, 164.81)   // E tension
+            )
+            DramaBgmMood.CUSTOM_MP3, DramaBgmMood.NONE -> return out
+        }
+
+        val barDurationSamples = sampleRate * 5 // 5s per chord bar
+        val fadeInSamples = (sampleRate * 0.8).toInt().coerceAtLeast(1)
+        val fadeOutSamples = (sampleRate * 1.5).toInt().coerceAtLeast(1)
+        val pulseFreqHz = when (mood) {
+            DramaBgmMood.TEGANG_MISTERI -> 1.0
+            DramaBgmMood.KONFLIK_CEO -> 1.5
+            DramaBgmMood.SEDIH_PENGKHIANATAN -> 0.5
+            else -> 0.65
+        }
+
+        var phase0 = 0.0
+        var phase1 = 0.0
+        var phase2 = 0.0
+        var phase3 = 0.0
+        val twoPiOverSr = (2.0 * PI) / sampleRate.toDouble()
+
+        for (i in 0 until totalSamples) {
+            val chordIdx = (i / barDurationSamples) % chords.size
+            val barPos = (i % barDurationSamples).toDouble() / barDurationSamples.toDouble()
+            val chord = chords[chordIdx]
+            phase0 += chord[0] * twoPiOverSr
+            phase1 += chord[1] * twoPiOverSr
+            phase2 += chord[2] * twoPiOverSr
+            phase3 += chord[3] * twoPiOverSr
+
+            val pad = (sin(phase0) * 0.40) +
+                (sin(phase1) * 0.28) +
+                (sin(phase2) * 0.18) +
+                (sin(phase3) * 0.14)
+
+            // Soft piano/bell emotional pluck every half bar
+            val motifProgress = (barPos * 2.0) % 1.0
+            val pluckEnv = exp(-motifProgress * 5.2)
+            val motifTone = sin(phase3 * 2.0) * 0.22 * pluckEnv
+
+            // Heartbeat tension pulse
+            val tSec = i.toDouble() / sampleRate.toDouble()
+            val pulseLfo = 0.80 + 0.20 * sin(2.0 * PI * pulseFreqHz * tSec)
+
+            // Global smooth envelope + subtle swell in final 20%
+            val fadeIn = if (i < fadeInSamples) i.toDouble() / fadeInSamples else 1.0
+            val distFromEnd = totalSamples - 1 - i
+            val fadeOut = if (distFromEnd < fadeOutSamples) distFromEnd.toDouble() / fadeOutSamples else 1.0
+            val climaxSwell = if (i > (totalSamples * 0.78).toInt()) 1.18 else 1.0
+
+            val sampleVal = (pad * pulseLfo + motifTone) * fadeIn * fadeOut * climaxSwell * 12500.0
+            out[i] = sampleVal.toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+        }
+        return out
+    }
+
+    private fun addClimaxSfxToFloatMix(
+        mix: FloatArray,
+        sampleRate: Int,
+        totalDurationMs: Long
+    ) {
+        if (mix.isEmpty() || totalDurationMs < 12_000L) return
+
+        fun injectImpactAtMs(centerMs: Long, peakAmplitude: Float, riserMs: Long, tailMs: Long) {
+            val centerSample = ((centerMs * sampleRate) / 1000L).toInt().coerceIn(0, mix.lastIndex)
+            val riserSamples = ((riserMs * sampleRate) / 1000L).toInt().coerceAtLeast(1)
+            val tailSamples = ((tailMs * sampleRate) / 1000L).toInt().coerceAtLeast(1)
+
+            // Cinematic reverse whoosh-riser leading into hit
+            val startRiser = (centerSample - riserSamples).coerceAtLeast(0)
+            var riserPhase = 0.0
+            for (idx in startRiser until centerSample) {
+                val p = (idx - startRiser).toDouble() / riserSamples.toDouble()
+                val freq = 80.0 + (260.0 * p * p)
+                riserPhase += (2.0 * PI * freq) / sampleRate.toDouble()
+                val env = (p * p) * 0.45f
+                mix[idx] += (sin(riserPhase).toFloat() * peakAmplitude * env)
+            }
+
+            // Deep sub-bass boom impact + metallic shimmer decay
+            val endTail = (centerSample + tailSamples).coerceAtMost(mix.size)
+            var boomPhase = 0.0
+            var subPhase = 0.0
+            for (idx in centerSample until endTail) {
+                val tSec = (idx - centerSample).toDouble() / sampleRate.toDouble()
+                val tailDurSec = tailSamples.toDouble() / sampleRate.toDouble()
+                val env = exp(-tSec * (4.2 / tailDurSec.coerceAtLeast(0.5))).toFloat()
+                val freq = 95.0 * exp(-tSec * 2.5) + 38.0
+                boomPhase += (2.0 * PI * freq) / sampleRate.toDouble()
+                subPhase += (2.0 * PI * 44.0) / sampleRate.toDouble()
+                val body = (sin(boomPhase) * 0.72 + cos(subPhase) * 0.28).toFloat()
+                mix[idx] += body * peakAmplitude * env
+            }
+        }
+
+        // Climax 1: Scene 6 transition (~50s on 60s video)
+        val firstClimaxMs = if (totalDurationMs >= 52_000L) 50_000L else (totalDurationMs * 0.83).toLong()
+        injectImpactAtMs(centerMs = firstClimaxMs, peakAmplitude = 15_500f, riserMs = 1_100L, tailMs = 1_600L)
+
+        // Climax 2: Cliffhanger shock hit (~58s on 60s video)
+        val secondClimaxMs = if (totalDurationMs >= 58_500L) 58_000L else (totalDurationMs - 2_000L).coerceAtLeast(firstClimaxMs + 2_500L)
+        if (secondClimaxMs < totalDurationMs - 400L) {
+            injectImpactAtMs(centerMs = secondClimaxMs, peakAmplitude = 18_000f, riserMs = 900L, tailMs = 1_800L)
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun createOpeningEpisodeTitleOverlay(
+        episodeNumber: Int,
+        seriesTitle: String,
+        episodeTitle: String,
+        isLandscape: Boolean,
+        transparentBitmap: Bitmap,
+        overlayBitmaps: MutableList<Bitmap>
+    ): BitmapOverlay? {
+        val frameWidth = if (isLandscape) 1920 else 1080
+        val frameHeight = if (isLandscape) 1080 else 1920
+        val cleanSeriesTitle = seriesTitle.trim()
+            .ifBlank { "SERIAL DRAMA EKSKLUSIF" }
+            .uppercase(Locale("id", "ID"))
+            .take(44)
+        val rawEpTitle = episodeTitle.trim()
+            .replace(Regex("^(?:EPISODE|EP)\\s*\\d+\\s*[:\\-–—]?\\s*", RegexOption.IGNORE_CASE), "")
+            .trim()
+            .ifBlank { if (episodeNumber <= 1) "AWAL PERTEMUAN" else "KELANJUTAN KONFLIK" }
+            .uppercase(Locale("id", "ID"))
+            .take(44)
+        val line1Text = cleanSeriesTitle
+        val line2Text = "EPISODE $episodeNumber — $rawEpTitle"
+
+        fun renderTitleBitmap(alphaFraction: Float): Bitmap {
+            val bmp = Bitmap.createBitmap(frameWidth, frameHeight, Bitmap.Config.ARGB_8888)
+            bmp.eraseColor(android.graphics.Color.TRANSPARENT)
+            val canvas = Canvas(bmp)
+            val alphaInt = (255f * alphaFraction).toInt().coerceIn(0, 255)
+
+            val seriesPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = android.graphics.Color.argb(alphaInt, 255, 213, 79) // #FFD54F gold
+                textSize = if (isLandscape) 38f else 40f
+                typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
+                letterSpacing = 0.06f
+                setShadowLayer(10f, 0f, 3f, android.graphics.Color.argb(alphaInt, 0, 0, 0))
+            }
+            val episodePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = android.graphics.Color.argb(alphaInt, 255, 255, 255)
+                textSize = if (isLandscape) 25f else 27f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                letterSpacing = 0.03f
+                setShadowLayer(8f, 0f, 2f, android.graphics.Color.argb(alphaInt, 0, 0, 0))
+            }
+
+            val maxBannerTextWidth = (frameWidth * 0.84f).toInt().coerceAtLeast(320)
+            val line1Layout = StaticLayout.Builder.obtain(line1Text, 0, line1Text.length, seriesPaint, maxBannerTextWidth)
+                .setAlignment(Layout.Alignment.ALIGN_CENTER)
+                .setLineSpacing(4f, 1.05f)
+                .setMaxLines(2)
+                .build()
+            val line2Layout = StaticLayout.Builder.obtain(line2Text, 0, line2Text.length, episodePaint, maxBannerTextWidth)
+                .setAlignment(Layout.Alignment.ALIGN_CENTER)
+                .setLineSpacing(4f, 1.05f)
+                .setMaxLines(2)
+                .build()
+
+            val padX = 36f
+            val padY = 20f
+            val lineGap = 10f
+            val boxW = minOf(frameWidth * 0.90f, maxBannerTextWidth + padX * 2f)
+            val boxH = line1Layout.height + lineGap + line2Layout.height + padY * 2f
+            val left = (frameWidth - boxW) / 2f
+            val top = if (isLandscape) frameHeight * 0.08f else frameHeight * 0.11f
+            val rect = RectF(left, top, left + boxW, top + boxH)
+
+            val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = android.graphics.Color.argb((148 * alphaFraction).toInt().coerceIn(0, 255), 11, 16, 33)
+                style = Paint.Style.FILL
+            }
+            val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = android.graphics.Color.argb((165 * alphaFraction).toInt().coerceIn(0, 255), 255, 213, 79)
+                style = Paint.Style.STROKE
+                strokeWidth = 2f
+            }
+            canvas.drawRoundRect(rect, 20f, 20f, bgPaint)
+            canvas.drawRoundRect(rect, 20f, 20f, borderPaint)
+
+            val textLeftX = (frameWidth - maxBannerTextWidth) / 2f
+            canvas.save()
+            canvas.translate(textLeftX, top + padY)
+            line1Layout.draw(canvas)
+            canvas.restore()
+
+            canvas.save()
+            canvas.translate(textLeftX, top + padY + line1Layout.height + lineGap)
+            line2Layout.draw(canvas)
+            canvas.restore()
+
+            return bmp
+        }
+
+        val bmpFull = renderTitleBitmap(1.0f).also { overlayBitmaps.add(it) }
+        val bmpFade1 = renderTitleBitmap(0.72f).also { overlayBitmaps.add(it) }
+        val bmpFade2 = renderTitleBitmap(0.42f).also { overlayBitmaps.add(it) }
+        val bmpFade3 = renderTitleBitmap(0.16f).also { overlayBitmaps.add(it) }
+        val overlaySettings = OverlaySettings.Builder().build()
+
+        return object : BitmapOverlay() {
+            override fun getBitmap(presentationTimeUs: Long): Bitmap {
+                return when {
+                    presentationTimeUs < 1_850_000L -> bmpFull
+                    presentationTimeUs < 2_250_000L -> bmpFade1
+                    presentationTimeUs < 2_620_000L -> bmpFade2
+                    presentationTimeUs < 2_980_000L -> bmpFade3
+                    else -> transparentBitmap
+                }
+            }
+
+            override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings = overlaySettings
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun createCliffhangerEndCardOverlay(
+        nextEpisodeNumber: Int,
+        cliffStartUs: Long,
+        isLandscape: Boolean,
+        transparentBitmap: Bitmap,
+        overlayBitmaps: MutableList<Bitmap>
+    ): BitmapOverlay? {
+        val frameWidth = if (isLandscape) 1920 else 1080
+        val frameHeight = if (isLandscape) 1080 else 1920
+        val mainText = "BERSAMBUNG KE EPISODE $nextEpisodeNumber..."
+        val subText = "Jangan lewatkan kelanjutan konfliknya!"
+
+        fun renderEndCardBitmap(alphaFraction: Float): Bitmap {
+            val bmp = Bitmap.createBitmap(frameWidth, frameHeight, Bitmap.Config.ARGB_8888)
+            bmp.eraseColor(android.graphics.Color.TRANSPARENT)
+            val canvas = Canvas(bmp)
+
+            // 35% dark cinematic scrim
+            canvas.drawColor(android.graphics.Color.argb((90 * alphaFraction).toInt().coerceIn(0, 255), 0, 0, 0))
+
+            val alphaInt = (255f * alphaFraction).toInt().coerceIn(0, 255)
+            val maxTextWidth = (frameWidth * 0.84f).toInt().coerceAtLeast(320)
+            val boldTypeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+
+            val strokePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = android.graphics.Color.argb(alphaInt, 0, 0, 0)
+                textSize = if (isLandscape) 52f else 54f
+                typeface = boldTypeface
+                style = Paint.Style.STROKE
+                strokeWidth = 10f
+                strokeJoin = Paint.Join.ROUND
+                setShadowLayer(16f, 0f, 6f, android.graphics.Color.argb(alphaInt, 0, 0, 0))
+            }
+            val fillPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = android.graphics.Color.argb(alphaInt, 255, 213, 79)
+                textSize = if (isLandscape) 52f else 54f
+                typeface = boldTypeface
+                style = Paint.Style.FILL
+            }
+            val subPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = android.graphics.Color.argb(alphaInt, 255, 255, 255)
+                textSize = if (isLandscape) 28f else 30f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                setShadowLayer(10f, 0f, 3f, android.graphics.Color.argb(alphaInt, 0, 0, 0))
+            }
+
+            val strokeLayout = StaticLayout.Builder.obtain(mainText, 0, mainText.length, strokePaint, maxTextWidth)
+                .setAlignment(Layout.Alignment.ALIGN_CENTER)
+                .setLineSpacing(8f, 1.12f)
+                .setMaxLines(3)
+                .build()
+            val fillLayout = StaticLayout.Builder.obtain(mainText, 0, mainText.length, fillPaint, maxTextWidth)
+                .setAlignment(Layout.Alignment.ALIGN_CENTER)
+                .setLineSpacing(8f, 1.12f)
+                .setMaxLines(3)
+                .build()
+
+            val leftX = (frameWidth - maxTextWidth) / 2f
+            val topY = (frameHeight - fillLayout.height) / 2f - 20f
+
+            canvas.save()
+            canvas.translate(leftX, topY)
+            strokeLayout.draw(canvas)
+            fillLayout.draw(canvas)
+            canvas.restore()
+
+            val subWidth = subPaint.measureText(subText)
+            canvas.drawText(subText, (frameWidth - subWidth) / 2f, topY + fillLayout.height + 52f, subPaint)
+            return bmp
+        }
+
+        val bmpFadeIn = renderEndCardBitmap(0.55f).also { overlayBitmaps.add(it) }
+        val bmpFull = renderEndCardBitmap(1.0f).also { overlayBitmaps.add(it) }
+        val overlaySettings = OverlaySettings.Builder().build()
+
+        return object : BitmapOverlay() {
+            override fun getBitmap(presentationTimeUs: Long): Bitmap {
+                return when {
+                    presentationTimeUs < cliffStartUs -> transparentBitmap
+                    presentationTimeUs < cliffStartUs + 450_000L -> bmpFadeIn
+                    else -> bmpFull
+                }
+            }
+
+            override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings = overlaySettings
+        }
+    }
+
     @OptIn(UnstableApi::class)
     private fun createSceneSubtitleOverlay(
         clip: DownloadedClip,
         sceneMeta: ScenePrompt?,
         isDramaSeries: Boolean,
+        episodeNumber: Int,
         isLandscape: Boolean,
-        overlayBitmaps: MutableList<Bitmap>
+        overlayBitmaps: MutableList<Bitmap>,
+        hideAfterUs: Long? = null,
+        transparentBitmap: Bitmap? = null
     ): BitmapOverlay? {
         if (sceneMeta == null) return null
 
-        val narasi = sceneMeta.narasiVo.trim()
+        val narasi = if (isDramaSeries && episodeNumber >= 2 && clip.sceneIndex == 1) {
+            ""
+        } else {
+            sceneMeta.narasiVo.trim()
+        }
         val dialog = sceneMeta.dialogAktor.trim().ifBlank { sceneMeta.voiceOverLine.trim() }
+
+        fun wrapWithHideWindow(baseOverlay: BitmapOverlay): BitmapOverlay {
+            if (hideAfterUs == null || transparentBitmap == null) return baseOverlay
+            return object : BitmapOverlay() {
+                override fun getBitmap(presentationTimeUs: Long): Bitmap {
+                    return if (presentationTimeUs >= hideAfterUs) {
+                        transparentBitmap
+                    } else {
+                        baseOverlay.getBitmap(presentationTimeUs)
+                    }
+                }
+
+                override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings {
+                    return baseOverlay.getOverlaySettings(presentationTimeUs)
+                }
+            }
+        }
 
         if (!isDramaSeries) {
             val line = sceneMeta.voiceOverLine.trim().ifBlank { dialog.ifBlank { narasi } }
@@ -1093,7 +2019,7 @@ class VideoProductionManager(private val context: Context) {
                 isLandscape = isLandscape
             ) ?: return null
             overlayBitmaps.add(bmp)
-            return BitmapOverlay.createStaticBitmapOverlay(bmp, OverlaySettings.Builder().build())
+            return wrapWithHideWindow(BitmapOverlay.createStaticBitmapOverlay(bmp, OverlaySettings.Builder().build()))
         }
 
         if (clip.sceneIndex == 1 && narasi.isNotBlank() && dialog.isNotBlank()) {
@@ -1111,19 +2037,21 @@ class VideoProductionManager(private val context: Context) {
                 overlayBitmaps.add(bmpFirstHalf)
                 overlayBitmaps.add(bmpSecondHalf)
                 val overlaySettings = OverlaySettings.Builder().build()
-                return object : BitmapOverlay() {
-                    override fun getBitmap(presentationTimeUs: Long): Bitmap {
-                        return if (presentationTimeUs < 5_000_000L) bmpFirstHalf else bmpSecondHalf
-                    }
+                return wrapWithHideWindow(
+                    object : BitmapOverlay() {
+                        override fun getBitmap(presentationTimeUs: Long): Bitmap {
+                            return if (presentationTimeUs < 5_000_000L) bmpFirstHalf else bmpSecondHalf
+                        }
 
-                    override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings {
-                        return overlaySettings
+                        override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings {
+                            return overlaySettings
+                        }
                     }
-                }
+                )
             }
             val singleFallback = bmpFirstHalf ?: bmpSecondHalf ?: return null
             overlayBitmaps.add(singleFallback)
-            return BitmapOverlay.createStaticBitmapOverlay(singleFallback, OverlaySettings.Builder().build())
+            return wrapWithHideWindow(BitmapOverlay.createStaticBitmapOverlay(singleFallback, OverlaySettings.Builder().build()))
         }
 
         val combinedText = dialog.ifBlank { narasi }
@@ -1140,7 +2068,7 @@ class VideoProductionManager(private val context: Context) {
             isLandscape = isLandscape
         ) ?: return null
         overlayBitmaps.add(bmp)
-        return BitmapOverlay.createStaticBitmapOverlay(bmp, OverlaySettings.Builder().build())
+        return wrapWithHideWindow(BitmapOverlay.createStaticBitmapOverlay(bmp, OverlaySettings.Builder().build()))
     }
 
     private fun parseDramaBoxSubtitleSegments(
@@ -1398,28 +2326,79 @@ class VideoProductionManager(private val context: Context) {
         val modifiedAtMs: Long
     )
 
-    private fun parseClipSceneIndex(fileName: String): Int? {
+    private fun parseClipSceneSlot(
+        fileName: String,
+        activeEpisodeNumber: Int,
+        isDramaSeries: Boolean,
+        allowLegacyScenePrefix: Boolean
+    ): Int? {
         if (!fileName.endsWith(".mp4", ignoreCase = true)) return null
-        if (fileName.startsWith("FINAL_", ignoreCase = true)) return 0
+        val trimmedName = fileName.trim()
+        if (trimmedName.startsWith("FINAL_", ignoreCase = true)) {
+            val epFinalMatch = Regex("""^FINAL_EP(\d+)_""", RegexOption.IGNORE_CASE).find(trimmedName)
+            if (epFinalMatch != null && isDramaSeries) {
+                val finalEp = epFinalMatch.groupValues.getOrNull(1)?.toIntOrNull()
+                if (finalEp != null && finalEp != activeEpisodeNumber) return null
+            }
+            return 0
+        }
+        val epSceneMatch = Regex("""^ep(\d+)_scene_(\d+)(?:-\d+|_flow)?\.mp4$""", RegexOption.IGNORE_CASE)
+            .find(trimmedName)
+        if (epSceneMatch != null) {
+            val epNum = epSceneMatch.groupValues.getOrNull(1)?.toIntOrNull() ?: return null
+            val sceneNum = epSceneMatch.groupValues.getOrNull(2)?.toIntOrNull() ?: return null
+            if (epNum != activeEpisodeNumber) return null
+            val validRange = resolveEpisodeGlobalSceneRange(epNum, 6)
+            return when {
+                sceneNum in validRange -> resolveEpisodeSlotIndex(sceneNum, true)
+                sceneNum in 1..12 -> resolveEpisodeSlotIndex(sceneNum, isDramaSeries)
+                else -> null
+            }
+        }
+        if (isDramaSeries && activeEpisodeNumber >= 2 && !allowLegacyScenePrefix) {
+            return null
+        }
         val sceneMatch = Regex("""^(?:karyaflow_)?scene_(\d+)(?:-\d+|_flow)?\.mp4$""", RegexOption.IGNORE_CASE)
-            .find(fileName.trim())
+            .find(trimmedName)
         return sceneMatch?.groupValues?.getOrNull(1)?.toIntOrNull()?.takeIf { it in 1..12 }
     }
 
-    fun scanMoviesFolderClips(): List<DownloadedClip> {
+    fun scanMoviesFolderClips(
+        activeEpisodeNumber: Int = ProjectStoragePaths.getActiveEpisodeNumber(context),
+        isDramaSeries: Boolean = ProjectStoragePaths.isDramaSeriesActive(context)
+    ): List<DownloadedClip> {
+        val safeEp = activeEpisodeNumber.coerceAtLeast(1)
         val candidates = mutableListOf<ScannedClipCandidate>()
 
-        fun scanDirectory(dir: File, isAppPrivateDir: Boolean) {
+        fun scanDirectory(
+            dir: File,
+            isAppPrivateDir: Boolean,
+            skipProjectsRoot: Boolean = true,
+            allowLegacyScenePrefix: Boolean = false
+        ) {
             if (!dir.exists() || !dir.isDirectory) return
-            val skippedPrivateSubdirs = setOf("databases", "shared_prefs", "no_backup", "code_cache", "app_webview", "webview")
+            val skippedPrivateSubdirs = buildSet {
+                add("databases")
+                add("shared_prefs")
+                add("no_backup")
+                add("code_cache")
+                add("app_webview")
+                add("webview")
+                if (skipProjectsRoot) add("projects")
+            }
             dir.listFiles()?.forEach { file ->
                 if (file.isDirectory) {
                     val lower = file.name.lowercase(Locale.US)
-                    if (!isAppPrivateDir || !skippedPrivateSubdirs.any { lower.contains(it) }) {
-                        scanDirectory(file, isAppPrivateDir)
+                    if (!isAppPrivateDir || !skippedPrivateSubdirs.any { lower == it || lower.contains(it) }) {
+                        scanDirectory(file, isAppPrivateDir, skipProjectsRoot, allowLegacyScenePrefix)
                     }
                 } else if (file.isFile && file.exists() && file.length() > 0L) {
-                    val sceneIndex = parseClipSceneIndex(file.name) ?: return@forEach
+                    val sceneIndex = parseClipSceneSlot(
+                        fileName = file.name,
+                        activeEpisodeNumber = safeEp,
+                        isDramaSeries = isDramaSeries,
+                        allowLegacyScenePrefix = allowLegacyScenePrefix
+                    ) ?: return@forEach
                     candidates.add(
                         ScannedClipCandidate(
                             clip = DownloadedClip(
@@ -1436,11 +2415,17 @@ class VideoProductionManager(private val context: Context) {
         }
 
         runCatching {
-            scanDirectory(context.filesDir, isAppPrivateDir = true)
-            scanDirectory(context.cacheDir, isAppPrivateDir = true)
+            scanDirectory(
+                ProjectStoragePaths.getEpisodeDir(context, episodeNumber = safeEp),
+                isAppPrivateDir = true,
+                skipProjectsRoot = false,
+                allowLegacyScenePrefix = true
+            )
+            scanDirectory(context.filesDir, isAppPrivateDir = true, skipProjectsRoot = true, allowLegacyScenePrefix = !isDramaSeries || safeEp == 1)
+            scanDirectory(context.cacheDir, isAppPrivateDir = true, skipProjectsRoot = true, allowLegacyScenePrefix = !isDramaSeries || safeEp == 1)
             val publicDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
-            scanDirectory(File(publicDir, "KARYAFLOW_AI"), isAppPrivateDir = false)
-            scanDirectory(File(publicDir, "KaryaFlow"), isAppPrivateDir = false)
+            scanDirectory(File(publicDir, "KARYAFLOW_AI"), isAppPrivateDir = false, skipProjectsRoot = false, allowLegacyScenePrefix = !isDramaSeries || safeEp == 1)
+            scanDirectory(File(publicDir, "KaryaFlow"), isAppPrivateDir = false, skipProjectsRoot = false, allowLegacyScenePrefix = !isDramaSeries || safeEp == 1)
         }
 
         val projection = arrayOf(
@@ -1475,7 +2460,12 @@ class VideoProductionManager(private val context: Context) {
                 while (cursor.moveToNext()) {
                     val id = cursor.getLong(idCol)
                     val name = cursor.getString(nameCol) ?: continue
-                    val sceneIndex = parseClipSceneIndex(name) ?: continue
+                    val sceneIndex = parseClipSceneSlot(
+                        fileName = name,
+                        activeEpisodeNumber = safeEp,
+                        isDramaSeries = isDramaSeries,
+                        allowLegacyScenePrefix = !isDramaSeries || safeEp == 1
+                    ) ?: continue
                     val size = if (sizeCol >= 0) cursor.getLong(sizeCol) else 1L
                     if (size <= 0L) continue
                     val path = if (dataCol >= 0) cursor.getString(dataCol) ?: "" else ""

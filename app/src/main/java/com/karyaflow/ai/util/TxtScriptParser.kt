@@ -1,8 +1,10 @@
 package com.karyaflow.ai.util
 
+import com.karyaflow.ai.domain.model.DramaCameraShot
 import com.karyaflow.ai.domain.model.DramaSeriesProfile
 import com.karyaflow.ai.domain.model.ScenePrompt
 import com.karyaflow.ai.domain.model.VideoScript
+import com.karyaflow.ai.domain.model.resolveGlobalSceneNumber
 import java.util.Locale
 
 data class ParsedTxtResult(
@@ -20,7 +22,7 @@ object TxtScriptParser {
         }
 
         // 1. Extract Drama Series Title / Profile metadata if present
-        val titleMatch = Regex("""(?im)^===+\s*([^\n\r=]+?)(?:\s*\((?:EPISODE|EP)?\s*(\d+)\))?\s*===+""").find(trimmed)
+        val titleMatch = Regex("""(?im)^===+\s*([^\n\r=]+?)(?:\s*\((?:EPISODE|EP)?\s*(\d+)[^)\n\r]*\))?\s*===+""").find(trimmed)
             ?: Regex("""(?im)^(?:Judul Serial|Judul Drama|Series Title|Judul|Title)\s*[:=]\s*([^\n\r]+)""").find(trimmed)
         val extractedTitle = titleMatch?.groupValues?.get(1)?.trim().orEmpty()
         val extractedEpNum = titleMatch?.groupValues?.getOrNull(2)?.toIntOrNull() ?: 1
@@ -34,15 +36,14 @@ object TxtScriptParser {
         val bibleStartIdx = trimmed.indexOf("[CHARACTER BIBLE]", ignoreCase = true)
         val extractedBible = if (bibleStartIdx >= 0) {
             val afterBible = trimmed.substring(bibleStartIdx + "[CHARACTER BIBLE]".length)
-            val nextSection = listOf(
-                afterBible.indexOf("[RINGKASAN ALUR", ignoreCase = true),
-                afterBible.indexOf("[MASTER STORY BLUEPRINT", ignoreCase = true),
-                afterBible.indexOf("[ADEGAN", ignoreCase = true),
-                afterBible.indexOf("[SCENE", ignoreCase = true),
-                afterBible.indexOf("ADEGAN 1", ignoreCase = true),
-                afterBible.indexOf("Scene 1", ignoreCase = true),
-                afterBible.indexOf("----")
-            ).filter { it >= 0 }.minOrNull() ?: afterBible.length
+            val nextSection = listOfNotNull(
+                afterBible.indexOf("[RINGKASAN ALUR", ignoreCase = true).takeIf { it >= 0 },
+                afterBible.indexOf("[MASTER STORY BLUEPRINT", ignoreCase = true).takeIf { it >= 0 },
+                afterBible.indexOf("[ADEGAN", ignoreCase = true).takeIf { it >= 0 },
+                afterBible.indexOf("[SCENE", ignoreCase = true).takeIf { it >= 0 },
+                Regex("""(?im)(?:ADEGAN|SCENE)\s*\d+\b""").find(afterBible)?.range?.first,
+                afterBible.indexOf("----").takeIf { it >= 0 }
+            ).minOrNull() ?: afterBible.length
             afterBible.substring(0, nextSection).trim()
         } else {
             ""
@@ -98,12 +99,23 @@ object TxtScriptParser {
             trimmed.contains("9:16", ignoreCase = true) ||
             trimmed.contains("10s", ignoreCase = true) ||
             trimmed.contains("10-second", ignoreCase = true) ||
+            trimmed.contains("adegan", ignoreCase = true) ||
             rawSceneBlocks.size == 6
+
+        val firstRawSceneNum = rawSceneBlocks.firstOrNull()?.first ?: 1
+        val resolvedEpNum = if (extractedEpNum > 1) {
+            extractedEpNum
+        } else if (isDramaText && firstRawSceneNum >= 7) {
+            ((firstRawSceneNum - 1) / 6) + 1
+        } else {
+            1
+        }
 
         val defaultSec = if (isDramaText) 10 else 5
 
         for ((_, block) in rawSceneBlocks) {
             val sceneNumber = parsedScenes.size + 1
+            val globalSceneNum = resolveGlobalSceneNumber(sceneNumber, resolvedEpNum, isDramaText)
 
             // Duration: check if block states "10s", "10 detik", "5s"
             val durMatch = Regex("""(?i)\b(\d+)\s*(?:s|sec|detik)\b""").find(block)
@@ -160,14 +172,15 @@ object TxtScriptParser {
                     visualPrompt = finalVp,
                     voiceOverLine = finalDialog.ifBlank { "Scene $sceneNumber visual action" },
                     durationSec = sceneSec,
-                    roleLabel = "Adegan $sceneNumber",
+                    roleLabel = "Adegan $globalSceneNum",
                     referenceType = if (sceneNumber <= 1) "model" else "last_frame",
                     timeWindow = timeWindow,
                     dialogAktor = finalDialog,
                     narasiVo = "",
                     voEnabled = false,
                     castInScene = sceneCast,
-                    backgroundExtras = ""
+                    backgroundExtras = "",
+                    cameraShotLabel = if (isDramaText) DramaCameraShot.resolveForScene(sceneNumber).badgeLabel else ""
                 )
             )
         }
@@ -193,7 +206,7 @@ object TxtScriptParser {
         val dramaProfile = if (isDramaText || extractedTitle.isNotBlank() || extractedBible.isNotBlank()) {
             DramaSeriesProfile(
                 seriesTitle = extractedTitle.ifBlank { "Drama Series" },
-                episodeNumber = extractedEpNum,
+                episodeNumber = resolvedEpNum,
                 synopsis = hookText,
                 characterBible = extractedBible,
                 lastCliffhangerSummary = ctaText,

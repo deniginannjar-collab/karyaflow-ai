@@ -243,7 +243,16 @@ class MainActivity : ComponentActivity() {
                     onTriggerSlotNow = viewModel::triggerScheduleSlotNow,
                     onShareToPlatform = viewModel::shareToPlatform,
                     onProceedToAnalytics = viewModel::proceedToAnalyticsStep,
-                    onSaveAnalytics = viewModel::saveAnalytics
+                    onSaveAnalytics = viewModel::saveAnalytics,
+                    onLaunchMasterAssetInGoogleFlow = viewModel::launchMasterAssetInGoogleFlow,
+                    onImportMasterAssetImage = viewModel::importMasterVisualAssetImage,
+                    onClearMasterAssetImage = viewModel::clearMasterVisualAssetImage,
+                    onConsumePendingFlowSheetPrompt = viewModel::consumePendingFlowSheetPrompt,
+                    onSelectBgmMood = viewModel::selectDramaBgmMood,
+                    onSelectCustomBgmUri = viewModel::setCustomDramaBgmUri,
+                    onSwitchSavedDramaProject = viewModel::switchSavedDramaProject,
+                    onCreateNewSavedDramaProject = viewModel::createNewSavedDramaProject,
+                    onDeleteSavedDramaProject = viewModel::deleteSavedDramaProject
                 )
             }
         }

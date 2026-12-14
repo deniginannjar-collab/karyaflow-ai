@@ -34,9 +34,11 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Face
@@ -94,15 +96,20 @@ import androidx.compose.ui.unit.sp
 import com.karyaflow.ai.domain.model.AspectRatioOption
 import com.karyaflow.ai.domain.model.AudienceTarget
 import com.karyaflow.ai.domain.model.ContentGoal
+import com.karyaflow.ai.domain.model.DramaBgmMood
 import com.karyaflow.ai.domain.model.GeminiVoiceOption
+import com.karyaflow.ai.domain.model.MasterVisualAsset
 import com.karyaflow.ai.domain.model.NichePreset
 import com.karyaflow.ai.domain.model.SCENE_COUNT_OPTIONS
+import com.karyaflow.ai.domain.model.SavedDramaProjectSummary
 import com.karyaflow.ai.domain.model.ScheduleSlot
 import com.karyaflow.ai.domain.model.SocialPlatform
 import com.karyaflow.ai.domain.model.StoryGenre
 import com.karyaflow.ai.domain.model.VideoIdea
 import com.karyaflow.ai.domain.model.WorkflowStep
+import com.karyaflow.ai.domain.model.resolveGlobalSceneNumber
 import com.karyaflow.ai.ui.components.FinalExportFolderSection
+import com.karyaflow.ai.ui.components.MasterVisualAssetSheetSection
 import com.karyaflow.ai.ui.components.OfficeSimulationCanvas
 import com.karyaflow.ai.ui.components.ProductionWorkspaceSection
 import com.karyaflow.ai.ui.components.ScriptCheckWorkspaceSection
@@ -198,7 +205,16 @@ fun KaryaFlowDashboardScreen(
     onTriggerSlotNow: (ScheduleSlot) -> Unit,
     onShareToPlatform: (ScheduleSlot, SocialPlatform) -> Unit,
     onProceedToAnalytics: () -> Unit,
-    onSaveAnalytics: (Long, Long, String) -> Unit
+    onSaveAnalytics: (Long, Long, String) -> Unit,
+    onLaunchMasterAssetInGoogleFlow: (MasterVisualAsset) -> Unit = {},
+    onImportMasterAssetImage: (String, Uri) -> Unit = { _, _ -> },
+    onClearMasterAssetImage: (String) -> Unit = {},
+    onConsumePendingFlowSheetPrompt: () -> Unit = {},
+    onSelectBgmMood: (DramaBgmMood) -> Unit = {},
+    onSelectCustomBgmUri: (String?) -> Unit = {},
+    onSwitchSavedDramaProject: (String) -> Unit = {},
+    onCreateNewSavedDramaProject: () -> Unit = {},
+    onDeleteSavedDramaProject: (String) -> Unit = {}
 ) {
     var activeFolderIndex by remember { mutableStateOf<Int?>(null) }
     var processingDivisionOverride by remember { mutableStateOf<Int?>(null) }
@@ -268,6 +284,13 @@ fun KaryaFlowDashboardScreen(
 
     LaunchedEffect(state.isMetaAiFullScreen) {
         if (state.isMetaAiFullScreen && activeFolderIndex != 5) {
+            processingDivisionOverride = null
+            activeFolderIndex = 5
+        }
+    }
+
+    LaunchedEffect(state.pendingFlowSheetPrompt) {
+        if (!state.pendingFlowSheetPrompt.isNullOrBlank()) {
             processingDivisionOverride = null
             activeFolderIndex = 5
         }
@@ -351,6 +374,8 @@ fun KaryaFlowDashboardScreen(
 
                 AutoHybridModeSwitchCard(
                     enabled = state.autoHybridMode,
+                    isDramaSeries = state.contentGoal == ContentGoal.DRAMA_SERIES,
+                    episodeNumber = state.dramaSeriesProfile.episodeNumber.coerceAtLeast(1),
                     onToggle = onToggleAutoHybridMode
                 )
             } else {
@@ -484,7 +509,14 @@ fun KaryaFlowDashboardScreen(
                             onClearModelPhoto = onClearModelPhoto,
                             onPickProductPhotos = onPickProductPhotos,
                             onRemoveProductPhoto = onRemoveProductPhoto,
-                            onClearAllProductPhotos = onClearAllProductPhotos
+                            onClearAllProductPhotos = onClearAllProductPhotos,
+                            onCopyPromptText = onCopyPromptText,
+                            onLaunchMasterAssetInGoogleFlow = onLaunchMasterAssetInGoogleFlow,
+                            onImportMasterAssetImage = onImportMasterAssetImage,
+                            onClearMasterAssetImage = onClearMasterAssetImage,
+                            onSwitchSavedDramaProject = onSwitchSavedDramaProject,
+                            onCreateNewSavedDramaProject = onCreateNewSavedDramaProject,
+                            onDeleteSavedDramaProject = onDeleteSavedDramaProject
                         )
 
                     Button(
@@ -611,7 +643,10 @@ fun KaryaFlowDashboardScreen(
                             onOpenReviewFolder = {
                                 onSelectWorkflowStep(WorkflowStep.CEK_NASKAH)
                                 activeFolderIndex = 4
-                            }
+                            },
+                            onLaunchMasterAssetInGoogleFlow = onLaunchMasterAssetInGoogleFlow,
+                            onImportMasterAssetImage = onImportMasterAssetImage,
+                            onClearMasterAssetImage = onClearMasterAssetImage
                         )
                     }
                 }
@@ -668,7 +703,12 @@ fun KaryaFlowDashboardScreen(
                                 activeFolderIndex = 6
                             },
                             onToggleAutoHybridMode = onToggleAutoHybridMode,
-                            onSelectVoiceOption = onSelectVoiceOption
+                            onSelectVoiceOption = onSelectVoiceOption,
+                            onSelectBgmMood = onSelectBgmMood,
+                            onSelectCustomBgmUri = onSelectCustomBgmUri,
+                            onImportMasterAssetImage = onImportMasterAssetImage,
+                            onLaunchMasterAssetInGoogleFlow = onLaunchMasterAssetInGoogleFlow,
+                            onConsumePendingFlowSheetPrompt = onConsumePendingFlowSheetPrompt
                         )
                     }
                 }
@@ -945,8 +985,12 @@ private fun QuickDivisionActionRow(
 @Composable
 private fun AutoHybridModeSwitchCard(
     enabled: Boolean,
+    isDramaSeries: Boolean = false,
+    episodeNumber: Int = 1,
     onToggle: (Boolean) -> Unit
 ) {
+    val flowNums = listOf(1, 5, 6).joinToString(", ") { resolveGlobalSceneNumber(it, episodeNumber, isDramaSeries).toString() }
+    val metaNums = listOf(2, 3, 4).joinToString(", ") { resolveGlobalSceneNumber(it, episodeNumber, isDramaSeries).toString() }
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
@@ -999,7 +1043,11 @@ private fun AutoHybridModeSwitchCard(
                 )
                 Text(
                     text = if (enabled) {
-                        "Aktif · Adegan 1, 5, 6 → Google Flow · Adegan 2, 3, 4 → Meta AI"
+                        if (isDramaSeries) {
+                            "Aktif (Ep $episodeNumber) · Adegan $flowNums → Google Flow · Adegan $metaNums → Meta AI"
+                        } else {
+                            "Aktif · Adegan 1, 5, 6 → Google Flow · Adegan 2, 3, 4 → Meta AI"
+                        }
                     } else {
                         "Nonaktif · Semua adegan diarahkan ke Meta AI"
                     },
@@ -1380,7 +1428,14 @@ private fun StudioSetupCard(
     onClearModelPhoto: () -> Unit,
     onPickProductPhotos: () -> Unit,
     onRemoveProductPhoto: (String) -> Unit,
-    onClearAllProductPhotos: () -> Unit
+    onClearAllProductPhotos: () -> Unit,
+    onCopyPromptText: (String, String) -> Unit = { _, _ -> },
+    onLaunchMasterAssetInGoogleFlow: (MasterVisualAsset) -> Unit = {},
+    onImportMasterAssetImage: (String, Uri) -> Unit = { _, _ -> },
+    onClearMasterAssetImage: (String) -> Unit = {},
+    onSwitchSavedDramaProject: (String) -> Unit = {},
+    onCreateNewSavedDramaProject: () -> Unit = {},
+    onDeleteSavedDramaProject: (String) -> Unit = {}
 ) {
     val aspectOption = AspectRatioOption.fromCode(state.selectedAspectRatio)
     val selectedMode = state.selectedMode
@@ -1462,6 +1517,179 @@ private fun StudioSetupCard(
 
             androidx.compose.animation.AnimatedVisibility(visible = expanded) {
                 Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    if (isDramaMode || state.savedProjects.isNotEmpty()) {
+                        var pendingDeleteProject by remember { mutableStateOf<SavedDramaProjectSummary?>(null) }
+                        pendingDeleteProject?.let { projToDelete ->
+                            AlertDialog(
+                                onDismissRequest = { pendingDeleteProject = null },
+                                containerColor = SlateNavy,
+                                titleContentColor = CrispWhite,
+                                textContentColor = CoolGray,
+                                title = {
+                                    Text(
+                                        text = "Hapus Proyek Serial?",
+                                        fontWeight = FontWeight.Bold,
+                                        color = CrispWhite
+                                    )
+                                },
+                                text = {
+                                    Text(
+                                        text = "Hapus \"${projToDelete.seriesTitle}\" beserta seluruh gambar Master Character/Location dan klip episode terisolasinya? Proyek lain tidak terpengaruh.",
+                                        fontSize = 13.sp,
+                                        color = CoolGray
+                                    )
+                                },
+                                confirmButton = {
+                                    Button(
+                                        onClick = {
+                                            val id = projToDelete.projectId
+                                            pendingDeleteProject = null
+                                            onDeleteSavedDramaProject(id)
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = StudioRed, contentColor = CrispWhite)
+                                    ) {
+                                        Text("Hapus Proyek", fontWeight = FontWeight.Bold)
+                                    }
+                                },
+                                dismissButton = {
+                                    TextButton(onClick = { pendingDeleteProject = null }) {
+                                        Text("Batal", color = CoolGray)
+                                    }
+                                }
+                            )
+                        }
+
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                SectionMiniLabel("PROYEK SERIAL TERSIMPAN (${state.savedProjects.size})")
+                                Surface(
+                                    modifier = Modifier.clickable { onCreateNewSavedDramaProject() },
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = ElevatedIndigo,
+                                    border = BorderStroke(1.dp, CyanGlow.copy(alpha = 0.7f))
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Add,
+                                            contentDescription = null,
+                                            tint = CyanGlow,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Text(
+                                            text = "Proyek Baru",
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = CyanGlow
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (state.savedProjects.isEmpty()) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = StudioInputBg,
+                                    border = BorderStroke(1.dp, CardBorder)
+                                ) {
+                                    Text(
+                                        text = "Belum ada serial tersimpan. Setiap serial memiliki folder Master & Episode terisolasi otomatis.",
+                                        modifier = Modifier.padding(10.dp),
+                                        fontSize = 11.sp,
+                                        color = CoolGray
+                                    )
+                                }
+                            } else {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    state.savedProjects.forEach { proj ->
+                                        val isActiveProj = proj.projectId == state.activeProjectId
+                                        val genreLabel = runCatching {
+                                            StoryGenre.fromName(proj.genreName).label
+                                        }.getOrDefault("Drama")
+                                        Surface(
+                                            modifier = Modifier
+                                                .width(205.dp)
+                                                .clickable {
+                                                    if (!isActiveProj) {
+                                                        onSwitchSavedDramaProject(proj.projectId)
+                                                    }
+                                                },
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = if (isActiveProj) ElevatedIndigo else StudioInputBg,
+                                            border = BorderStroke(
+                                                width = if (isActiveProj) 1.5.dp else 1.dp,
+                                                color = if (isActiveProj) CyanGlow else CardBorder
+                                            )
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.padding(10.dp),
+                                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Surface(
+                                                        shape = RoundedCornerShape(6.dp),
+                                                        color = if (isActiveProj) StudioEmerald.copy(alpha = 0.2f) else ObsidianBg.copy(alpha = 0.6f),
+                                                        border = BorderStroke(
+                                                            1.dp,
+                                                            if (isActiveProj) StudioEmerald else CardBorder
+                                                        )
+                                                    ) {
+                                                        Text(
+                                                            text = if (isActiveProj) "AKTIF · Ep #${proj.activeEpisodeNumber}" else "Ep #${proj.activeEpisodeNumber}",
+                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                            fontSize = 9.sp,
+                                                            fontWeight = FontWeight.ExtraBold,
+                                                            color = if (isActiveProj) StudioEmerald else CoolGray
+                                                        )
+                                                    }
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.DeleteOutline,
+                                                        contentDescription = "Hapus proyek",
+                                                        tint = CoolGray,
+                                                        modifier = Modifier
+                                                            .size(16.dp)
+                                                            .clickable { pendingDeleteProject = proj }
+                                                    )
+                                                }
+                                                Text(
+                                                    text = proj.seriesTitle.ifBlank { "Proyek Drama Baru" },
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = CrispWhite,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = "$genreLabel · ${proj.savedAssetCount}/${proj.totalAssetCount} Master Sheet",
+                                                    fontSize = 10.sp,
+                                                    color = if (proj.savedAssetCount > 0) CyanGlow else CoolGray,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     // 1. Mode Produksi (3 interactive thumb-friendly cards)
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         SectionMiniLabel("MODE PRODUKSI")
@@ -2026,6 +2254,19 @@ private fun StudioSetupCard(
                                     }
                                 }
                             }
+                        }
+                    }
+
+                    androidx.compose.animation.AnimatedVisibility(visible = isDramaMode && state.masterStoryBlueprint != null) {
+                        state.masterStoryBlueprint?.let { bp ->
+                            MasterVisualAssetSheetSection(
+                                blueprint = bp,
+                                mediaRefreshTick = state.localMediaRefreshTick,
+                                onCopyPromptText = onCopyPromptText,
+                                onLaunchMasterAssetInGoogleFlow = onLaunchMasterAssetInGoogleFlow,
+                                onImportMasterAssetImage = onImportMasterAssetImage,
+                                onClearMasterAssetImage = onClearMasterAssetImage
+                            )
                         }
                     }
 

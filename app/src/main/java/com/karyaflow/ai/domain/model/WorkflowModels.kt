@@ -190,6 +190,7 @@ fun resolveDramaActLabel(episodeNumber: Int): String = when (episodeNumber) {
 
 data class DramaEpisodeOutline(
     val episodeNumber: Int,
+    val episodeTitle: String = "",
     val actLabel: String = resolveDramaActLabel(episodeNumber),
     val coreSummary: String = "",
     val cliffhanger: String = "",
@@ -197,12 +198,38 @@ data class DramaEpisodeOutline(
     val generatedScript: VideoScript? = null
 )
 
+enum class MasterVisualAssetType(
+    val label: String,
+    val badge: String
+) {
+    CHARACTER("Master Character Sheet", "KARAKTER"),
+    LOCATION("Master Location Sheet", "LOKASI");
+
+    companion object {
+        fun fromName(name: String?): MasterVisualAssetType =
+            entries.firstOrNull { it.name.equals(name, ignoreCase = true) || it.label.equals(name, ignoreCase = true) }
+                ?: CHARACTER
+    }
+}
+
+data class MasterVisualAsset(
+    val id: String,
+    val assetType: MasterVisualAssetType,
+    val title: String,
+    val subtitle: String = "",
+    val storyboardPrompt: String = "",
+    val localImagePath: String = "",
+    val keywords: List<String> = emptyList()
+)
+
 data class MasterStoryBlueprint(
     val seriesTitle: String = "",
     val mainPremise: String = "",
     val characterBible: String = "",
     val mainLocation: String = "",
+    val locations: List<String> = emptyList(),
     val castMembers: List<String> = emptyList(),
+    val masterVisualAssets: List<MasterVisualAsset> = emptyList(),
     val genreName: String = StoryGenre.DRAMA_ID.name,
     val totalEpisodes: Int = 90,
     val episodes: List<DramaEpisodeOutline> = emptyList(),
@@ -233,7 +260,8 @@ data class VideoScript(
     val scenes: List<ScenePrompt> = emptyList(),
     val masterVisualAnchor: String = "",
     val cliffhangerSummary: String = "",
-    val seriesTitle: String = ""
+    val seriesTitle: String = "",
+    val episodeTitle: String = ""
 ) {
     val title: String
         get() = seriesTitle
@@ -251,7 +279,119 @@ data class ScenePrompt(
     val narasiVo: String = "",
     val voEnabled: Boolean = false,
     val castInScene: List<String> = emptyList(),
-    val backgroundExtras: String = ""
+    val backgroundExtras: String = "",
+    val cameraShotLabel: String = ""
+)
+
+enum class DramaCameraShot(
+    val sceneNumber: Int,
+    val badgeLabel: String,
+    val arcStageLabel: String,
+    val directorDirectiveEn: String
+) {
+    MEDIUM_WIDE_SHOT(
+        sceneNumber = 1,
+        badgeLabel = "MEDIUM-WIDE SHOT",
+        arcStageLabel = "Golden Hook & Establishing (00–10s)",
+        directorDirectiveEn = "MEDIUM-WIDE SHOT (35mm lens): establish lead characters and locked room together jumping straight into the emotional conflict trigger (zero slow door-entry filler), clear spatial blocking and eyeline"
+    ),
+    CLOSE_UP_PORTRAIT(
+        sceneNumber = 2,
+        badgeLabel = "CLOSE-UP PORTRAIT",
+        arcStageLabel = "Shot Tokoh A (10–20s)",
+        directorDirectiveEn = "CLOSE-UP PORTRAIT (50mm-85mm shallow depth of field): crisp sharp focus on Speaker A's face, tears, and raw emotion with soft bokeh background matching exact same room lighting"
+    ),
+    CLOSE_UP_REACTION(
+        sceneNumber = 3,
+        badgeLabel = "REVERSE CLOSE-UP",
+        arcStageLabel = "Reverse-Shot Tokoh B (20–30s)",
+        directorDirectiveEn = "CLOSE-UP REACTION & DIALOGUE REVERSE-SHOT (50mm-85mm shallow bokeh): opposite eyeline framing highlighting Counter-Speaker B reacting and replying intensely in the same room"
+    ),
+    OVER_THE_SHOULDER_TWO_SHOT(
+        sceneNumber = 4,
+        badgeLabel = "OVER-THE-SHOULDER",
+        arcStageLabel = "Eskalasi & Figuran (30–40s)",
+        directorDirectiveEn = "OVER-THE-SHOULDER TWO-SHOT (35mm-50mm): dynamic confrontation across the room showing Speaker, foreground shoulder, and subtle reactions of other cast/extras in the same room"
+    ),
+    TIGHT_CLOSE_UP_INSERT(
+        sceneNumber = 5,
+        badgeLabel = "TIGHT INSERT / REACTION",
+        arcStageLabel = "Plot Twist / Bukti (40–50s)",
+        directorDirectiveEn = "TIGHT CLOSE-UP / INSERT SHOT (85mm macro-cinema): tight framing on the retrieved physical evidence prop (envelope, contract, ultrasound, phone, or ring), stunned facial gasp, or sudden 3rd character entrance"
+    ),
+    DRAMATIC_SLOW_PUSH_IN(
+        sceneNumber = 6,
+        badgeLabel = "DRAMATIC SLOW PUSH-IN",
+        arcStageLabel = "Cliffhanger Gantung (50–60s)",
+        directorDirectiveEn = "DRAMATIC SLOW PUSH-IN CAMERA: steady cinematic dolly push-in tightening onto lead character's shocked/determined face at the climax cliffhanger cut off cleanly at 60s"
+    );
+
+    companion object {
+        fun resolveForScene(sceneIndex: Int): DramaCameraShot {
+            val slotZeroBased = (sceneIndex - 1).coerceAtLeast(0) % entries.size
+            return entries.getOrElse(slotZeroBased) { MEDIUM_WIDE_SHOT }
+        }
+    }
+}
+
+enum class DramaBgmMood(
+    val code: String,
+    val label: String,
+    val description: String
+) {
+    TEGANG_MISTERI(
+        code = "TEGANG_MISTERI",
+        label = "Tegang & Misteri",
+        description = "Drone gelap & ketegangan suspens dramatis"
+    ),
+    SEDIH_PENGKHIANATAN(
+        code = "SEDIH_PENGKHIANATAN",
+        label = "Sedih & Pengkhianatan",
+        description = "Nada minor menyentuh penuh luka batin"
+    ),
+    ROMANTIS_EMOSIONAL(
+        code = "ROMANTIS_EMOSIONAL",
+        label = "Romantis Emosional",
+        description = "Pad hangat & melodi lembut menyayat hati"
+    ),
+    KONFLIK_CEO(
+        code = "KONFLIK_CEO",
+        label = "Konflik Keluarga / CEO",
+        description = "Strum orkestra tegang & wibawa korporat"
+    ),
+    CUSTOM_MP3(
+        code = "CUSTOM_MP3",
+        label = "Pilih File Audio Sendiri (MP3)",
+        description = "Gunakan file audio pilihan dari penyimpanan HP"
+    ),
+    NONE(
+        code = "NONE",
+        label = "Tanpa Musik",
+        description = "Hanya Voice-Over, dialog klip, & SFX klimaks"
+    );
+
+    companion object {
+        fun fromCode(code: String?): DramaBgmMood =
+            entries.firstOrNull {
+                it.code.equals(code, ignoreCase = true) ||
+                    it.name.equals(code, ignoreCase = true) ||
+                    it.label.equals(code, ignoreCase = true)
+            } ?: TEGANG_MISTERI
+    }
+}
+
+data class SavedDramaProjectSummary(
+    val projectId: String,
+    val seriesTitle: String,
+    val genreName: String = StoryGenre.DRAMA_ID.name,
+    val activeEpisodeNumber: Int = 1,
+    val mainPremise: String = "",
+    val mainLocation: String = "",
+    val castMembers: List<String> = emptyList(),
+    val savedAssetCount: Int = 0,
+    val totalAssetCount: Int = 0,
+    val createdAtMillis: Long = 0L,
+    val updatedAtMillis: Long = 0L
 )
 
 data class DownloadedClip(
@@ -346,12 +486,61 @@ enum class VideoRenderEngine(
     )
 }
 
+fun resolveEpisodeSlotIndex(
+    sceneIndex: Int,
+    isDramaSeries: Boolean = true
+): Int {
+    if (!isDramaSeries) return sceneIndex.coerceIn(1, 12)
+    return ((sceneIndex - 1).coerceAtLeast(0) % 6) + 1
+}
+
+fun resolveGlobalSceneNumber(
+    sceneIndex: Int,
+    episodeNumber: Int,
+    isDramaSeries: Boolean
+): Int {
+    if (!isDramaSeries) return sceneIndex.coerceAtLeast(1)
+    val safeEpisode = episodeNumber.coerceAtLeast(1)
+    val slot = resolveEpisodeSlotIndex(sceneIndex, true)
+    return ((safeEpisode - 1) * 6) + slot
+}
+
+fun formatGlobalSceneNumber2(globalNumber: Int): String =
+    globalNumber.coerceAtLeast(1).toString().padStart(2, '0')
+
+fun formatGlobalSceneNumber3(globalNumber: Int): String =
+    globalNumber.coerceAtLeast(1).toString().padStart(3, '0')
+
+fun resolveEpisodeGlobalSceneRange(
+    episodeNumber: Int,
+    sceneCount: Int = 6
+): IntRange {
+    val safeEp = episodeNumber.coerceAtLeast(1)
+    val safeCount = sceneCount.coerceAtLeast(1)
+    val start = ((safeEp - 1) * safeCount) + 1
+    return start..(start + safeCount - 1)
+}
+
+fun buildEpisodeSceneClipFileName(
+    episodeNumber: Int,
+    sceneIndex: Int,
+    isDramaSeries: Boolean = true
+): String {
+    if (!isDramaSeries) {
+        return "karyaflow_scene_${sceneIndex.coerceIn(1, 12)}.mp4"
+    }
+    val safeEp = episodeNumber.coerceAtLeast(1)
+    val globalNum = resolveGlobalSceneNumber(sceneIndex, safeEp, true)
+    return "ep${safeEp}_scene_${formatGlobalSceneNumber3(globalNum)}.mp4"
+}
+
 fun resolveRenderEngineForScene(
     sceneIndex: Int,
     autoHybridMode: Boolean
 ): VideoRenderEngine {
     if (!autoHybridMode) return VideoRenderEngine.META_AI
-    return when (sceneIndex) {
+    val slot = resolveEpisodeSlotIndex(sceneIndex, isDramaSeries = true)
+    return when (slot) {
         1, 5, 6 -> VideoRenderEngine.GOOGLE_FLOW
         else -> VideoRenderEngine.META_AI
     }

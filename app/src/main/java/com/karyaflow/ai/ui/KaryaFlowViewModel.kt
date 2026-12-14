@@ -14,11 +14,14 @@ import com.karyaflow.ai.domain.model.AudienceTarget
 import com.karyaflow.ai.domain.model.CaptionOption
 import com.karyaflow.ai.domain.model.ContentGoal
 import com.karyaflow.ai.domain.model.DownloadedClip
+import com.karyaflow.ai.domain.model.DramaBgmMood
 import com.karyaflow.ai.domain.model.DramaSeriesProfile
 import com.karyaflow.ai.domain.model.EpisodeProductionStatus
 import com.karyaflow.ai.domain.model.GeminiVoiceOption
 import com.karyaflow.ai.domain.model.MasterStoryBlueprint
+import com.karyaflow.ai.domain.model.MasterVisualAsset
 import com.karyaflow.ai.domain.model.NichePreset
+import com.karyaflow.ai.domain.model.SavedDramaProjectSummary
 import com.karyaflow.ai.domain.model.ScenePrompt
 import com.karyaflow.ai.domain.model.ScheduleSlot
 import com.karyaflow.ai.domain.model.ScheduleSlotStatus
@@ -28,6 +31,10 @@ import com.karyaflow.ai.domain.model.TrendingTopic
 import com.karyaflow.ai.domain.model.VideoIdea
 import com.karyaflow.ai.domain.model.VideoScript
 import com.karyaflow.ai.domain.model.WorkflowStep
+import com.karyaflow.ai.domain.model.buildEpisodeSceneClipFileName
+import com.karyaflow.ai.domain.model.formatGlobalSceneNumber2
+import com.karyaflow.ai.domain.model.resolveEpisodeSlotIndex
+import com.karyaflow.ai.domain.model.resolveGlobalSceneNumber
 import com.karyaflow.ai.schedule.DailyScheduleManager
 import com.karyaflow.ai.util.VideoProductionManager
 import kotlinx.coroutines.CancellationException
@@ -116,7 +123,14 @@ data class KaryaFlowUiState(
     val lastFrameUri: String? = null,
     val referenceFrameFile: File? = null,
     val burnSubtitleOverlay: Boolean = true,
-    val autoHybridMode: Boolean = true
+    val autoHybridMode: Boolean = true,
+    val activeProjectId: String = "proj_default",
+    val savedProjects: List<SavedDramaProjectSummary> = emptyList(),
+    val selectedBgmMood: DramaBgmMood = DramaBgmMood.TEGANG_MISTERI,
+    val customBgmUri: String? = null,
+    val pendingFlowSheetPrompt: String? = null,
+    val pendingFlowSheetTitle: String? = null,
+    val pendingFlowSheetAssetId: String? = null
 )
 
 class KaryaFlowViewModel(
@@ -131,12 +145,21 @@ class KaryaFlowViewModel(
     private var activeProductionJob: Job? = null
     private var activeMergeJob: Job? = null
 
+    private val initialHydratedBlueprint: MasterStoryBlueprint? =
+        prefs.masterStoryBlueprint?.let { loaded ->
+            val hydrated = GeminiService.ensureMasterVisualAssets(loaded)
+            if (hydrated != loaded) {
+                prefs.masterStoryBlueprint = hydrated
+            }
+            hydrated
+        }
+
     private val localControlState = MutableStateFlow(
         LocalControlState(
             selectedAspectRatio = prefs.selectedAspectRatio,
             selectedGenre = prefs.selectedGenre,
             dramaSeriesProfile = prefs.dramaSeriesProfile,
-            masterStoryBlueprint = prefs.masterStoryBlueprint,
+            masterStoryBlueprint = initialHydratedBlueprint,
             contentGoal = prefs.contentGoal,
             selectedMode = if (prefs.contentGoal == ContentGoal.DRAMA_SERIES) "Drama Series" else prefs.contentGoal.label,
             audienceTarget = prefs.audienceTarget,
@@ -167,6 +190,10 @@ class KaryaFlowViewModel(
             metaAiLoginPassword = prefs.metaAiLoginPassword,
             burnSubtitleOverlay = prefs.burnSubtitleOverlay,
             autoHybridMode = prefs.autoHybridMode,
+            activeProjectId = prefs.activeProjectId,
+            savedProjects = prefs.listSavedDramaProjects(),
+            selectedBgmMood = prefs.selectedBgmMood,
+            customBgmUri = prefs.customBgmUri,
             referenceFrameFile = videoManager.getScene1ReferenceFrameFile()
         )
     )
@@ -266,7 +293,14 @@ class KaryaFlowViewModel(
             lastFrameUri = local.lastFrameUri,
             referenceFrameFile = local.referenceFrameFile,
             burnSubtitleOverlay = local.burnSubtitleOverlay,
-            autoHybridMode = local.autoHybridMode
+            autoHybridMode = local.autoHybridMode,
+            activeProjectId = local.activeProjectId,
+            savedProjects = local.savedProjects,
+            selectedBgmMood = local.selectedBgmMood,
+            customBgmUri = local.customBgmUri,
+            pendingFlowSheetPrompt = local.pendingFlowSheetPrompt,
+            pendingFlowSheetTitle = local.pendingFlowSheetTitle,
+            pendingFlowSheetAssetId = local.pendingFlowSheetAssetId
         )
     }.stateIn(
         scope = viewModelScope,
@@ -275,7 +309,7 @@ class KaryaFlowViewModel(
             selectedAspectRatio = prefs.selectedAspectRatio,
             selectedGenre = prefs.selectedGenre,
             dramaSeriesProfile = prefs.dramaSeriesProfile,
-            masterStoryBlueprint = prefs.masterStoryBlueprint,
+            masterStoryBlueprint = initialHydratedBlueprint,
             contentGoal = prefs.contentGoal,
             selectedMode = if (prefs.contentGoal == ContentGoal.DRAMA_SERIES) "Drama Series" else prefs.contentGoal.label,
             audienceTarget = prefs.audienceTarget,
@@ -306,7 +340,11 @@ class KaryaFlowViewModel(
             metaAiLoginEmail = prefs.metaAiLoginEmail,
             metaAiLoginPassword = prefs.metaAiLoginPassword,
             burnSubtitleOverlay = prefs.burnSubtitleOverlay,
-            autoHybridMode = prefs.autoHybridMode
+            autoHybridMode = prefs.autoHybridMode,
+            activeProjectId = prefs.activeProjectId,
+            savedProjects = prefs.listSavedDramaProjects(),
+            selectedBgmMood = prefs.selectedBgmMood,
+            customBgmUri = prefs.customBgmUri
         )
     )
 
@@ -356,21 +394,164 @@ class KaryaFlowViewModel(
         val isDrama = prefs.contentGoal == ContentGoal.DRAMA_SERIES
         if (genreChanged && isDrama) {
             prefs.resetDramaStoryToEpisode1()
+            viewModelScope.launch(Dispatchers.IO) {
+                videoManager.deleteMasterVisualAssetFiles()
+            }
         }
         val refreshedProfile = prefs.dramaSeriesProfile
         localControlState.update {
             it.copy(
                 selectedGenre = genre,
+                activeProjectId = prefs.activeProjectId,
+                savedProjects = prefs.listSavedDramaProjects(),
                 dramaSeriesProfile = if (genreChanged && isDrama) refreshedProfile else it.dramaSeriesProfile,
                 masterStoryBlueprint = if (genreChanged && isDrama) null else it.masterStoryBlueprint,
                 lastFrameUri = if (genreChanged && isDrama) null else it.lastFrameUri,
                 referenceFrameFile = if (genreChanged && isDrama) null else it.referenceFrameFile,
                 statusBanner = if (genreChanged && isDrama) {
-                    "Genre diubah ke ${genre.label} — proyek cerita & tokoh lama direset agar siap membuat karakter baru."
+                    "Genre diubah ke ${genre.label} — membuka proyek baru yang bersih agar serial lama tetap aman tersimpan."
                 } else {
                     "Genre Film/Drama dipilih: ${genre.label}."
                 }
             )
+        }
+    }
+
+    fun selectDramaBgmMood(mood: DramaBgmMood) {
+        prefs.selectedBgmMood = mood
+        localControlState.update {
+            it.copy(
+                selectedBgmMood = mood,
+                statusBanner = if (mood == DramaBgmMood.NONE) {
+                    "Musik latar BGM dimatikan — audio final memakai dialog & SFX saja."
+                } else {
+                    "Musik latar DramaBox: ${mood.label} (Auto-Ducking 20% saat dialog + SFX klimaks aktif)."
+                }
+            )
+        }
+    }
+
+    fun setCustomDramaBgmUri(uriString: String?) {
+        prefs.customBgmUri = uriString
+        localControlState.update {
+            it.copy(
+                customBgmUri = uriString,
+                selectedBgmMood = if (!uriString.isNullOrBlank()) DramaBgmMood.CUSTOM_MP3 else it.selectedBgmMood
+            )
+        }
+    }
+
+    fun switchSavedDramaProject(projectId: String) {
+        activeProductionJob?.cancel()
+        activeProductionJob = null
+        activeMergeJob?.cancel()
+        activeMergeJob = null
+
+        val bp = prefs.switchActiveProject(projectId)
+        val switchedProfile = prefs.dramaSeriesProfile
+        val refreshedSaved = prefs.listSavedDramaProjects()
+        lastScannedFileMtimes.clear()
+
+        localControlState.update {
+            it.copy(
+                contentGoal = ContentGoal.DRAMA_SERIES,
+                selectedMode = "Drama Series",
+                selectedSceneCount = 6,
+                sceneDurationSeconds = 10,
+                isGlobalVoEnabled = false,
+                selectedGenre = prefs.selectedGenre,
+                activeProjectId = prefs.activeProjectId,
+                savedProjects = refreshedSaved,
+                dramaSeriesProfile = switchedProfile,
+                masterStoryBlueprint = bp,
+                dramaStoryIdeaInput = "",
+                isLoading = false,
+                loadingMessage = "",
+                isMergingVideo = false,
+                errorMessage = null,
+                isFinalClearedByReset = false,
+                scannedLocalClips = emptyList(),
+                scannedSceneClips = emptyList(),
+                scannedFinalVideoUri = null,
+                scannedFinalVideoFileName = null,
+                exportedVideoFile = null,
+                lastFrameUri = null,
+                referenceFrameFile = videoManager.getScene1ReferenceFrameFile(),
+                localMediaRefreshTick = it.localMediaRefreshTick + 1,
+                manualStepOverride = WorkflowStep.IDE,
+                statusBanner = "Proyek \"${switchedProfile.seriesTitle.ifBlank { "Drama Baru" }}\" (Ep #${switchedProfile.episodeNumber}) dimuat beserta aset Master Sheet-nya!"
+            )
+        }
+
+        viewModelScope.launch {
+            val activeEp = switchedProfile.episodeNumber.coerceAtLeast(1)
+            val epHasScript = bp?.episodes?.firstOrNull { it.episodeNumber == activeEp }?.generatedScript != null
+            if (bp != null && epHasScript) {
+                repository.activateBlueprintEpisode(activeEp, autoApproveForWorkspace = true)
+            } else {
+                repository.insertCleanProjectPlaceholderForSwitch(
+                    niche = prefs.getEffectiveNiche(),
+                    step = if (bp != null) 3 else 1
+                )
+            }
+            refreshLocalVideos()
+        }
+    }
+
+    fun createNewSavedDramaProject() {
+        activeProductionJob?.cancel()
+        activeProductionJob = null
+        activeMergeJob?.cancel()
+        activeMergeJob = null
+
+        prefs.createNewIsolatedProject(keepGenre = true)
+        val refreshedProfile = prefs.dramaSeriesProfile
+        val refreshedSaved = prefs.listSavedDramaProjects()
+        lastScannedFileMtimes.clear()
+
+        localControlState.update {
+            it.copy(
+                contentGoal = ContentGoal.DRAMA_SERIES,
+                selectedMode = "Drama Series",
+                selectedSceneCount = 6,
+                sceneDurationSeconds = 10,
+                isGlobalVoEnabled = false,
+                activeProjectId = prefs.activeProjectId,
+                savedProjects = refreshedSaved,
+                dramaSeriesProfile = refreshedProfile,
+                masterStoryBlueprint = null,
+                dramaStoryIdeaInput = "",
+                isLoading = false,
+                loadingMessage = "",
+                isMergingVideo = false,
+                errorMessage = null,
+                isFinalClearedByReset = true,
+                scannedLocalClips = emptyList(),
+                scannedSceneClips = emptyList(),
+                scannedFinalVideoUri = null,
+                scannedFinalVideoFileName = null,
+                exportedVideoFile = null,
+                lastFrameUri = null,
+                referenceFrameFile = null,
+                localMediaRefreshTick = it.localMediaRefreshTick + 1,
+                manualStepOverride = WorkflowStep.IDE,
+                statusBanner = "Slot proyek baru dibuat! Proyek serial & gambar Master lama tetap aman tersimpan."
+            )
+        }
+
+        viewModelScope.launch {
+            repository.insertCleanProjectPlaceholderForSwitch(
+                niche = prefs.getEffectiveNiche(),
+                step = 1
+            )
+        }
+    }
+
+    fun deleteSavedDramaProject(projectId: String) {
+        val nextProjectId = prefs.deleteSavedProject(projectId)
+        switchSavedDramaProject(nextProjectId)
+        localControlState.update {
+            it.copy(statusBanner = "Proyek drama terisolasi dihapus. Menampilkan proyek aktif berikutnya.")
         }
     }
 
@@ -410,7 +591,13 @@ class KaryaFlowViewModel(
             characterBible = combinedBible
         )
         prefs.dramaSeriesProfile = updated
-        localControlState.update { it.copy(dramaSeriesProfile = updated) }
+        prefs.syncActiveProjectMeta()
+        localControlState.update {
+            it.copy(
+                dramaSeriesProfile = updated,
+                savedProjects = prefs.listSavedDramaProjects()
+            )
+        }
     }
 
     fun toggleIncludeBackgroundExtras(enabled: Boolean) {
@@ -479,6 +666,8 @@ class KaryaFlowViewModel(
                 selectedSceneCount = 6,
                 sceneDurationSeconds = 10,
                 isGlobalVoEnabled = false,
+                activeProjectId = prefs.activeProjectId,
+                savedProjects = prefs.listSavedDramaProjects(),
                 dramaSeriesProfile = resetProfile,
                 masterStoryBlueprint = null,
                 dramaStoryIdeaInput = "",
@@ -496,7 +685,7 @@ class KaryaFlowViewModel(
                 loadingMessage = "",
                 errorMessage = null,
                 manualStepOverride = WorkflowStep.NASKAH,
-                statusBanner = "Mode Episode 1 (Cerita Baru dari Nol) aktif! Buat Master Blueprint 90 Menit atau masukkan ide cerita baru."
+                statusBanner = "Mode Episode 1 (Cerita Baru di Slot Terisolasi) aktif! Proyek lama tetap tersimpan."
             )
         }
         viewModelScope.launch {
@@ -528,11 +717,13 @@ class KaryaFlowViewModel(
         activeProductionJob = null
 
         val scene6 = currentScenes.lastOrNull()
+        val currentEpNum = currentProfile.episodeNumber.coerceAtLeast(1)
         val extractedCliffhanger = currentScript?.cliffhangerSummary?.takeIf { it.isNotBlank() }
             ?: scene6?.let { sc ->
                 val line = sc.dialogAktor.ifBlank { sc.narasiVo.ifBlank { sc.voiceOverLine } }
                 val action = sc.visualPrompt.take(180)
-                if (line.isNotBlank()) "Adegan 6: $line ($action)" else action
+                val globalSceneLabel = "Adegan ${resolveGlobalSceneNumber(sc.sceneIndex, currentEpNum, true)}"
+                if (line.isNotBlank()) "$globalSceneLabel: $line ($action)" else action
             }?.takeIf { it.isNotBlank() }
             ?: currentProfile.lastCliffhangerSummary
 
@@ -671,13 +862,16 @@ class KaryaFlowViewModel(
                             it.copy(
                                 dramaSeriesProfile = finalProfile,
                                 masterStoryBlueprint = prefs.masterStoryBlueprint,
+                                activeProjectId = prefs.activeProjectId,
+                                savedProjects = prefs.listSavedDramaProjects(),
                                 dramaStoryIdeaInput = "",
                                 isLoading = false,
                                 manualStepOverride = WorkflowStep.NASKAH,
                                 errorMessage = null,
-                                statusBanner = "${finalProfile.seriesTitle} — Episode ${finalProfile.episodeNumber} ($sceneCount Adegan × 10 Detik = 60s) siap dicek!"
+                                statusBanner = "${finalProfile.seriesTitle} — Episode ${finalProfile.episodeNumber} (Adegan ${resolveGlobalSceneNumber(1, finalProfile.episodeNumber, true)}–${resolveGlobalSceneNumber(6, finalProfile.episodeNumber, true)}) siap dicek!"
                             )
                         }
+                        refreshLocalVideos()
                     },
                     onFailure = { err ->
                         val msg = formatUserErrorMessage(err.message, "Gagal membuat naskah Drama Series.")
@@ -729,8 +923,10 @@ class KaryaFlowViewModel(
         activeProductionJob = viewModelScope.launch {
             val thisJob = currentCoroutineContext()[Job]
             try {
+                prefs.resetDramaStoryToEpisode1()
                 withContext(Dispatchers.IO) {
                     videoManager.resetProductionFiles(includeFinalOutputs = false)
+                    videoManager.deleteMasterVisualAssetFiles()
                 }
                 refreshLocalVideos()
                 prefs.contentGoal = ContentGoal.DRAMA_SERIES
@@ -747,6 +943,8 @@ class KaryaFlowViewModel(
                         selectedSceneCount = 6,
                         sceneDurationSeconds = 10,
                         isGlobalVoEnabled = false,
+                        activeProjectId = prefs.activeProjectId,
+                        savedProjects = prefs.listSavedDramaProjects(),
                         dramaSeriesProfile = DramaSeriesProfile(includeBackgroundExtras = includeExtras),
                         masterStoryBlueprint = null,
                         lastFrameUri = null,
@@ -769,6 +967,8 @@ class KaryaFlowViewModel(
                             it.copy(
                                 masterStoryBlueprint = blueprint,
                                 dramaSeriesProfile = prefs.dramaSeriesProfile,
+                                activeProjectId = prefs.activeProjectId,
+                                savedProjects = prefs.listSavedDramaProjects(),
                                 dramaStoryIdeaInput = "",
                                 isLoading = false,
                                 manualStepOverride = WorkflowStep.NASKAH,
@@ -801,6 +1001,92 @@ class KaryaFlowViewModel(
                     localControlState.update { it.copy(isLoading = false) }
                 }
             }
+        }
+    }
+
+    fun importMasterVisualAssetImage(assetId: String, sourceUri: Uri) {
+        val currentBp = localControlState.value.masterStoryBlueprint ?: prefs.masterStoryBlueprint ?: return
+        val hydratedBp = GeminiService.ensureMasterVisualAssets(currentBp)
+        val targetAsset = hydratedBp.masterVisualAssets.firstOrNull { it.id == assetId } ?: return
+
+        viewModelScope.launch {
+            val savedFile = withContext(Dispatchers.IO) {
+                videoManager.saveMasterVisualAssetImage(assetId = assetId, sourceUri = sourceUri)
+            }
+            if (savedFile == null) {
+                localControlState.update {
+                    it.copy(errorMessage = "Gagal mengimpor gambar Master untuk ${targetAsset.title}.")
+                }
+                return@launch
+            }
+            val updatedAssets = hydratedBp.masterVisualAssets.map { asset ->
+                if (asset.id == assetId) {
+                    asset.copy(localImagePath = savedFile.absolutePath)
+                } else {
+                    asset
+                }
+            }
+            val updatedBp = hydratedBp.copy(masterVisualAssets = updatedAssets)
+            prefs.masterStoryBlueprint = updatedBp
+            localControlState.update {
+                it.copy(
+                    masterStoryBlueprint = updatedBp,
+                    savedProjects = prefs.listSavedDramaProjects(),
+                    localMediaRefreshTick = it.localMediaRefreshTick + 1,
+                    errorMessage = null,
+                    statusBanner = "Gambar Master ${targetAsset.title} disimpan (${savedFile.name}) & siap dipakai otomatis di Folder 05!"
+                )
+            }
+        }
+    }
+
+    fun clearMasterVisualAssetImage(assetId: String) {
+        val currentBp = localControlState.value.masterStoryBlueprint ?: prefs.masterStoryBlueprint ?: return
+        val hydratedBp = GeminiService.ensureMasterVisualAssets(currentBp)
+        val targetAsset = hydratedBp.masterVisualAssets.firstOrNull { it.id == assetId } ?: return
+        val oldPath = targetAsset.localImagePath
+        val updatedBp = hydratedBp.copy(
+            masterVisualAssets = hydratedBp.masterVisualAssets.map { asset ->
+                if (asset.id == assetId) asset.copy(localImagePath = "") else asset
+            }
+        )
+        prefs.masterStoryBlueprint = updatedBp
+        localControlState.update {
+            it.copy(
+                masterStoryBlueprint = updatedBp,
+                savedProjects = prefs.listSavedDramaProjects(),
+                localMediaRefreshTick = it.localMediaRefreshTick + 1,
+                statusBanner = "Gambar Master ${targetAsset.title} dilepas dari slot."
+            )
+        }
+        if (oldPath.isNotBlank()) {
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching { File(oldPath).delete() }
+            }
+        }
+    }
+
+    fun launchMasterAssetInGoogleFlow(asset: MasterVisualAsset) {
+        videoManager.copyToClipboard(asset.storyboardPrompt)
+        localControlState.update {
+            it.copy(
+                pendingFlowSheetPrompt = asset.storyboardPrompt,
+                pendingFlowSheetTitle = asset.title,
+                pendingFlowSheetAssetId = asset.id,
+                manualStepOverride = WorkflowStep.PRODUKSI,
+                errorMessage = null,
+                statusBanner = "Membuka Google Flow (Mode Gambar / Image) untuk \"${asset.title}\". Pastikan tab Gambar aktif di Flow, klik Generate, unduh hasilnya, lalu klik 'Simpan / Impor Gambar Master'."
+            )
+        }
+    }
+
+    fun consumePendingFlowSheetPrompt() {
+        localControlState.update {
+            it.copy(
+                pendingFlowSheetPrompt = null,
+                pendingFlowSheetTitle = null,
+                pendingFlowSheetAssetId = null
+            )
         }
     }
 
@@ -864,7 +1150,9 @@ class KaryaFlowViewModel(
                         localControlState.update {
                             it.copy(
                                 masterStoryBlueprint = bp,
-                                dramaSeriesProfile = prefs.dramaSeriesProfile
+                                dramaSeriesProfile = prefs.dramaSeriesProfile,
+                                activeProjectId = prefs.activeProjectId,
+                                savedProjects = prefs.listSavedDramaProjects()
                             )
                         }
                     }.onFailure { err ->
@@ -934,6 +1222,8 @@ class KaryaFlowViewModel(
                         isLoading = false,
                         masterStoryBlueprint = prefs.masterStoryBlueprint,
                         dramaSeriesProfile = prefs.dramaSeriesProfile,
+                        activeProjectId = prefs.activeProjectId,
+                        savedProjects = prefs.listSavedDramaProjects(),
                         manualStepOverride = WorkflowStep.NASKAH,
                         errorMessage = null,
                         statusBanner = if (completed > 1) {
@@ -970,6 +1260,8 @@ class KaryaFlowViewModel(
                         it.copy(
                             dramaSeriesProfile = profile,
                             masterStoryBlueprint = prefs.masterStoryBlueprint,
+                            activeProjectId = prefs.activeProjectId,
+                            savedProjects = prefs.listSavedDramaProjects(),
                             manualStepOverride = WorkflowStep.NASKAH,
                             errorMessage = null,
                             statusBanner = "Episode ${profile.episodeNumber} dimuat ke editor aktif (6 Adegan × 10s siap Review/Produksi)."
@@ -1009,11 +1301,13 @@ class KaryaFlowViewModel(
         }
         if (isNextEpisode) {
             val scene6 = currentScenes.lastOrNull()
+            val currentEpNum = currentProfile.episodeNumber.coerceAtLeast(1)
             val cliffhangerFromScript = currentScript?.cliffhangerSummary?.takeIf { it.isNotBlank() }
                 ?: scene6?.let { sc ->
                     val line = sc.dialogAktor.ifBlank { sc.narasiVo.ifBlank { sc.voiceOverLine } }
                     val action = sc.visualPrompt.take(180)
-                    if (line.isNotBlank()) "Adegan 6: $line ($action)" else action
+                    val globalSceneLabel = "Adegan ${resolveGlobalSceneNumber(sc.sceneIndex, currentEpNum, true)}"
+                    if (line.isNotBlank()) "$globalSceneLabel: $line ($action)" else action
                 }?.takeIf { it.isNotBlank() }
                 ?: currentProfile.lastCliffhangerSummary
             val lockedBible = currentProfile.characterBible.ifBlank {
@@ -1031,6 +1325,9 @@ class KaryaFlowViewModel(
         activeProductionJob = viewModelScope.launch {
             val thisJob = currentCoroutineContext()[Job]
             try {
+                if (!isNextEpisode) {
+                    prefs.resetDramaStoryToEpisode1()
+                }
                 withContext(Dispatchers.IO) {
                     videoManager.resetProductionFiles()
                 }
@@ -1048,6 +1345,8 @@ class KaryaFlowViewModel(
                         selectedSceneCount = 6,
                         sceneDurationSeconds = 10,
                         isGlobalVoEnabled = false,
+                        activeProjectId = prefs.activeProjectId,
+                        savedProjects = prefs.listSavedDramaProjects(),
                         dramaSeriesProfile = if (isNextEpisode) it.dramaSeriesProfile else DramaSeriesProfile(includeBackgroundExtras = includeExtras),
                         masterStoryBlueprint = if (isNextEpisode) it.masterStoryBlueprint else null,
                         lastFrameUri = null,
@@ -1090,13 +1389,16 @@ class KaryaFlowViewModel(
                             it.copy(
                                 dramaSeriesProfile = finalProfile,
                                 masterStoryBlueprint = prefs.masterStoryBlueprint,
+                                activeProjectId = prefs.activeProjectId,
+                                savedProjects = prefs.listSavedDramaProjects(),
                                 dramaStoryIdeaInput = "",
                                 isLoading = false,
                                 manualStepOverride = WorkflowStep.NASKAH,
                                 errorMessage = null,
-                                statusBanner = "${finalProfile.seriesTitle} — Episode ${finalProfile.episodeNumber} ($sceneCount Adegan × 10 Detik = 60s) siap dicek di Langkah 3!"
+                                statusBanner = "${finalProfile.seriesTitle} — Episode ${finalProfile.episodeNumber} (Adegan ${resolveGlobalSceneNumber(1, finalProfile.episodeNumber, true)}–${resolveGlobalSceneNumber(6, finalProfile.episodeNumber, true)}) siap dicek di Langkah 3!"
                             )
                         }
+                        refreshLocalVideos()
                     },
                     onFailure = { err ->
                         val msg = formatUserErrorMessage(err.message, "Gagal membuat naskah Drama Series.")
@@ -2094,6 +2396,15 @@ class KaryaFlowViewModel(
     ) {
         val projectId = uiState.value.currentProject?.id ?: 0L
         val driveUri = if (prefs.autoDriveBackup) prefs.driveFolderUri else null
+        val isDrama = localControlState.value.contentGoal == ContentGoal.DRAMA_SERIES
+        val epNum = prefs.dramaSeriesProfile.episodeNumber.coerceAtLeast(1)
+        val safeSlot = resolveEpisodeSlotIndex(sceneIndex, isDrama)
+        val globalSceneNum = resolveGlobalSceneNumber(safeSlot, epNum, isDrama)
+        val sceneDisplayLabel = if (isDrama) {
+            "Adegan ${formatGlobalSceneNumber2(globalSceneNum)}"
+        } else {
+            "Scene $safeSlot"
+        }
 
         val onClipSaved: (DownloadedClip) -> Unit = { downloadedClip ->
             viewModelScope.launch {
@@ -2107,7 +2418,7 @@ class KaryaFlowViewModel(
                             isFinalClearedByReset = false,
                             scanStatusMessage = null,
                             scannedSceneClips = updatedSceneClips,
-                            statusBanner = "Scene ${downloadedClip.sceneIndex} selesai & tersimpan: ${downloadedClip.fileName}"
+                            statusBanner = "$sceneDisplayLabel selesai & tersimpan: ${downloadedClip.fileName}"
                         )
                     }
 
@@ -2120,7 +2431,7 @@ class KaryaFlowViewModel(
                     var extractedScene1Ref: File? = null
                     val clipUri = runCatching { Uri.parse(downloadedClip.localUri) }.getOrNull()
                     val maxScenes = uiState.value.scenes.size.takeIf { it > 0 } ?: localControlState.value.selectedSceneCount
-                    if (sceneIndex == 1) {
+                    if (safeSlot == 1) {
                         extractedScene1Ref = withContext(Dispatchers.IO) {
                             videoManager.extractScene1ReferenceFrame(
                                 clipUri = clipUri,
@@ -2128,9 +2439,14 @@ class KaryaFlowViewModel(
                             )
                         }
                     }
-                    if (sceneIndex in 1 until maxScenes) {
+                    if (safeSlot in 1 until maxScenes) {
                         val frameFile = withContext(Dispatchers.IO) {
-                            videoManager.extractLastFrame(sceneIndex, clipUri)
+                            videoManager.extractLastFrame(
+                                sceneIndex = safeSlot,
+                                fallbackUri = clipUri,
+                                episodeNumber = epNum,
+                                isDramaSeries = isDrama
+                            )
                         }
                         if (frameFile != null) {
                             frameUriStr = videoManager.getLastFrameUri()?.toString()
@@ -2142,6 +2458,11 @@ class KaryaFlowViewModel(
                             state.scannedSceneClips.filterNot { it.sceneIndex == downloadedClip.sceneIndex } +
                                 downloadedClip
                             ).sortedBy { it.sceneIndex }
+                        val refRangeLabel = if (isDrama) {
+                            "Adegan ${formatGlobalSceneNumber2(resolveGlobalSceneNumber(2, epNum, true))}–${formatGlobalSceneNumber2(resolveGlobalSceneNumber(4, epNum, true))}"
+                        } else {
+                            "Scene 2–4"
+                        }
                         state.copy(
                             isFinalClearedByReset = false,
                             scanStatusMessage = null,
@@ -2149,9 +2470,9 @@ class KaryaFlowViewModel(
                             lastFrameUri = frameUriStr ?: state.lastFrameUri,
                             referenceFrameFile = extractedScene1Ref ?: state.referenceFrameFile,
                             statusBanner = buildString {
-                                append("Scene ${downloadedClip.sceneIndex} tersimpan: ${downloadedClip.fileName}")
-                                if (sceneIndex == 1 && extractedScene1Ref != null) {
-                                    append(" · Referensi Visual Scene 1 siap untuk Scene 2–4")
+                                append("$sceneDisplayLabel tersimpan: ${downloadedClip.fileName}")
+                                if (safeSlot == 1 && extractedScene1Ref != null) {
+                                    append(" · Referensi Visual $sceneDisplayLabel siap untuk $refRangeLabel")
                                 }
                                 if (downloadedClip.driveBackedUp) append(" + Backup Google Drive")
                             }
@@ -2161,7 +2482,7 @@ class KaryaFlowViewModel(
                     onFinished?.invoke(true, null)
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e
-                    val errMsg = e.message ?: "Gagal menyimpan klip Scene $sceneIndex ke proyek."
+                    val errMsg = e.message ?: "Gagal menyimpan klip $sceneDisplayLabel ke proyek."
                     localControlState.update {
                         it.copy(
                             errorMessage = errMsg,
@@ -2192,7 +2513,7 @@ class KaryaFlowViewModel(
                         false
                     }
                     val clip = DownloadedClip(
-                        sceneIndex = sceneIndex.coerceIn(1, 12),
+                        sceneIndex = safeSlot,
                         fileName = localFile.name,
                         localUri = fileUri.toString(),
                         localPath = localFile.absolutePath,
@@ -2220,9 +2541,11 @@ class KaryaFlowViewModel(
         if (videoUrl.startsWith("data:")) {
             viewModelScope.launch {
                 val saveRes = videoManager.saveBase64SceneClip(
-                    sceneIndex = sceneIndex,
+                    sceneIndex = safeSlot,
                     dataUrl = videoUrl,
                     driveTreeUri = driveUri,
+                    episodeNumber = epNum,
+                    isDramaSeries = isDrama,
                     onComplete = onClipSaved
                 )
                 saveRes.onFailure { err ->
@@ -2239,14 +2562,16 @@ class KaryaFlowViewModel(
             return
         }
 
-        val sceneDurationSec = if (localControlState.value.contentGoal == ContentGoal.DRAMA_SERIES) 10 else 5
+        val sceneDurationSec = if (isDrama) 10 else 5
         val enqueueResult = videoManager.enqueueMetaAiDownload(
             projectId = projectId,
-            sceneIndex = sceneIndex,
+            sceneIndex = safeSlot,
             videoUrl = videoUrl,
             driveTreeUri = driveUri,
             aspectRatioCode = localControlState.value.selectedAspectRatio,
             sceneDurationSec = sceneDurationSec,
+            episodeNumber = epNum,
+            isDramaSeries = isDrama,
             onComplete = onClipSaved,
             onFailure = { errMsg ->
                 localControlState.update {
@@ -2313,8 +2638,13 @@ class KaryaFlowViewModel(
         viewModelScope.launch {
             val prevState = uiState.value
             val prevLocal = localControlState.value
+            val activeEpNum = prefs.dramaSeriesProfile.episodeNumber.coerceAtLeast(1)
+            val isDrama = prevLocal.contentGoal == ContentGoal.DRAMA_SERIES
             val allScanned = withContext(Dispatchers.IO) {
-                videoManager.scanMoviesFolderClips()
+                videoManager.scanMoviesFolderClips(
+                    activeEpisodeNumber = activeEpNum,
+                    isDramaSeries = isDrama
+                )
             }
             val validClips = allScanned.filter { clip ->
                 clip.localUri.isNotBlank() && (
@@ -2416,9 +2746,12 @@ class KaryaFlowViewModel(
             .distinctBy { it.sceneIndex }
 
         if (combinedClips.size < targetSceneCount) {
+            val activeEpNum = prefs.dramaSeriesProfile.episodeNumber.coerceAtLeast(1)
+            val firstName = buildEpisodeSceneClipFileName(activeEpNum, 1, isDrama)
+            val lastName = buildEpisodeSceneClipFileName(activeEpNum, targetSceneCount, isDrama)
             localControlState.update {
                 it.copy(
-                    errorMessage = "Butuh $targetSceneCount klip (karyaflow_scene_1.mp4 s.d. karyaflow_scene_$targetSceneCount.mp4) sebelum digabungkan menjadi $totalDurationSec detik. Baru tersedia ${combinedClips.size}/$targetSceneCount klip."
+                    errorMessage = "Butuh $targetSceneCount klip ($firstName s.d. $lastName) sebelum digabungkan menjadi $totalDurationSec detik. Baru tersedia ${combinedClips.size}/$targetSceneCount klip."
                 )
             }
             return
@@ -2432,6 +2765,29 @@ class KaryaFlowViewModel(
         val voice = localControlState.value.selectedVoiceOption
         val demoMode = localControlState.value.isDemoMode
         val hasDramaVo = isDrama && currentScenes.any { it.voEnabled && it.narasiVo.isNotBlank() }
+        val seriesTitle = prefs.dramaSeriesProfile.seriesTitle.ifBlank {
+            uiState.value.selectedIdea?.title?.substringBefore("—")?.trim().orEmpty()
+        }
+        val episodeNumber = prefs.dramaSeriesProfile.episodeNumber.coerceAtLeast(1)
+        val blueprintOutline = localControlState.value.masterStoryBlueprint
+            ?.episodes
+            ?.firstOrNull { it.episodeNumber == episodeNumber }
+        val resolvedEpisodeTitle = sequenceOf(
+            blueprintOutline?.episodeTitle,
+            uiState.value.script?.episodeTitle,
+            uiState.value.selectedIdea?.title?.substringAfter(":", ""),
+            blueprintOutline?.coreSummary?.substringBefore(".")?.substringBefore(",")?.take(36),
+            prefs.dramaSeriesProfile.synopsis.substringBefore(".")?.substringBefore(",")?.take(36)
+        )
+            .mapNotNull { it?.trim() }
+            .map { raw ->
+                raw.replace(Regex("^(?:EPISODE|EP)\\s*\\d+\\s*[:\\-–—]?\\s*", RegexOption.IGNORE_CASE), "")
+                    .trim()
+            }
+            .firstOrNull { it.isNotBlank() && !it.equals(seriesTitle, ignoreCase = true) }
+            .orEmpty()
+        val bgmMood = if (isDrama) localControlState.value.selectedBgmMood else DramaBgmMood.NONE
+        val customBgmUri = localControlState.value.customBgmUri
 
         activeMergeJob?.cancel()
         activeMergeJob = viewModelScope.launch {
@@ -2442,10 +2798,11 @@ class KaryaFlowViewModel(
                         isMergingVideo = true,
                         isLoading = true,
                         loadingMessage = if (isDrama) {
-                            "Media3 menggabungkan $targetSceneCount adegan (${totalDurationSec}s · $aspectCode) dengan dialog aktor 100%" +
-                                (if (hasDramaVo) " + VO Gemini selektif (ducking 25%)" else "") +
-                                (if (burnSubOverlay) " + Auto-Subtitle DramaBox" else "") +
-                                "..."
+                            "Media3 merender Episode $episodeNumber (${totalDurationSec}s · $aspectCode): Judul Pembuka + Dialog" +
+                                (if (hasDramaVo) " + VO Gemini" else "") +
+                                (if (bgmMood != DramaBgmMood.NONE) " + BGM ${bgmMood.label} & SFX Klimaks" else "") +
+                                (if (burnSubOverlay) " + Subtitle DramaBox" else "") +
+                                " + Cliffhanger Zoom..."
                         } else {
                             "Media3 menggabungkan $targetSceneCount klip ($totalDurationSec dtk · $aspectCode) + Gemini VO (100%) + Backsound Meta AI (20%)" +
                                 (if (burnSubOverlay) " + Auto-Subtitle DramaBox" else "") +
@@ -2468,7 +2825,12 @@ class KaryaFlowViewModel(
                     storyGenre = storyGenre,
                     geminiService = repository.geminiService,
                     useDemoMode = demoMode,
-                    driveTreeUri = driveUri
+                    driveTreeUri = driveUri,
+                    seriesTitle = seriesTitle,
+                    episodeNumber = episodeNumber,
+                    episodeTitle = resolvedEpisodeTitle,
+                    bgmMood = bgmMood,
+                    customBgmUri = customBgmUri
                 )
                 if (!isActive) return@launch
                 mergeResult.fold(
@@ -2494,6 +2856,7 @@ class KaryaFlowViewModel(
                                 isMergingVideo = false,
                                 isLoading = false,
                                 masterStoryBlueprint = updatedBp,
+                                savedProjects = prefs.listSavedDramaProjects(),
                                 manualStepOverride = WorkflowStep.CEK_VIDEO,
                                 statusBanner = "Video final $totalDurationSec detik selesai digabung: Movies/KARYAFLOW_AI/${finalClip.fileName}" +
                                     if (finalClip.driveBackedUp) " + Backup Google Drive" else ""
@@ -2579,6 +2942,8 @@ class KaryaFlowViewModel(
                 it.copy(
                     dramaSeriesProfile = prefs.dramaSeriesProfile,
                     masterStoryBlueprint = prefs.masterStoryBlueprint,
+                    activeProjectId = prefs.activeProjectId,
+                    savedProjects = prefs.listSavedDramaProjects(),
                     dramaStoryIdeaInput = "",
                     salesProductName = prefs.salesProductName,
                     salesMainBenefitPromo = prefs.salesMainBenefitPromo,
@@ -2927,7 +3292,14 @@ class KaryaFlowViewModel(
         val lastFrameUri: String? = null,
         val referenceFrameFile: File? = null,
         val burnSubtitleOverlay: Boolean = true,
-        val autoHybridMode: Boolean = true
+        val autoHybridMode: Boolean = true,
+        val activeProjectId: String = "proj_default",
+        val savedProjects: List<SavedDramaProjectSummary> = emptyList(),
+        val selectedBgmMood: DramaBgmMood = DramaBgmMood.TEGANG_MISTERI,
+        val customBgmUri: String? = null,
+        val pendingFlowSheetPrompt: String? = null,
+        val pendingFlowSheetTitle: String? = null,
+        val pendingFlowSheetAssetId: String? = null
     )
 
     class Factory(

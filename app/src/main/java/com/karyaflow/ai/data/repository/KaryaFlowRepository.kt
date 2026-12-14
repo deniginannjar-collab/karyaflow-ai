@@ -236,6 +236,7 @@ class KaryaFlowRepository(
             }
             preferencesStore.masterStoryBlueprint = activeBlueprint.copy(episodes = updatedEpList)
         }
+        preferencesStore.syncActiveProjectMeta()
 
         val episodeIdea = VideoIdea(
             id = "drama_ep_${lockedProfile.episodeNumber}",
@@ -302,8 +303,9 @@ class KaryaFlowRepository(
 
         preferencesStore.contentGoal = ContentGoal.DRAMA_SERIES
         preferencesStore.selectedSceneCount = 6
-        preferencesStore.masterStoryBlueprint = blueprint
         preferencesStore.dramaSeriesProfile = initialProfile
+        preferencesStore.masterStoryBlueprint = blueprint
+        preferencesStore.syncActiveProjectMeta()
         preferencesStore.recordDramaCastAndTitleForExclusion(
             seriesTitle = blueprint.seriesTitle,
             castMembers = blueprint.castMembers,
@@ -440,15 +442,30 @@ class KaryaFlowRepository(
             lastCliffhangerSummary = scene6Cliff.ifBlank { outline.cliffhanger }
         )
 
+        val resolvedEpTitle = outline.episodeTitle.trim().ifBlank {
+            script.episodeTitle.trim()
+        }
+        val finalScriptWithTitle = if (resolvedEpTitle.isNotBlank() && script.episodeTitle.isBlank()) {
+            script.copy(episodeTitle = resolvedEpTitle)
+        } else {
+            script
+        }
+        val finalEpisodeIdea = if (resolvedEpTitle.isNotBlank()) {
+            episodeIdea.copy(title = "${currentBlueprint.seriesTitle} — Episode $safeEp: $resolvedEpTitle")
+        } else {
+            episodeIdea
+        }
+
         val updatedEpisodes = currentBlueprint.episodes.map { ep ->
             if (ep.episodeNumber == safeEp) {
                 ep.copy(
+                    episodeTitle = resolvedEpTitle.ifBlank { ep.episodeTitle },
                     status = if (ep.status == EpisodeProductionStatus.SELESAI) {
                         EpisodeProductionStatus.SELESAI
                     } else {
                         EpisodeProductionStatus.NASKAH_SIAP
                     },
-                    generatedScript = script,
+                    generatedScript = finalScriptWithTitle,
                     cliffhanger = scene6Cliff.ifBlank { ep.cliffhanger }
                 )
             } else {
@@ -459,18 +476,19 @@ class KaryaFlowRepository(
 
         preferencesStore.contentGoal = ContentGoal.DRAMA_SERIES
         preferencesStore.selectedSceneCount = 6
-        preferencesStore.masterStoryBlueprint = updatedBlueprint
         preferencesStore.dramaSeriesProfile = lockedProfile
-        preferencesStore.recordRecentIdeas(listOf(episodeIdea))
+        preferencesStore.masterStoryBlueprint = updatedBlueprint
+        preferencesStore.syncActiveProjectMeta()
+        preferencesStore.recordRecentIdeas(listOf(finalEpisodeIdea))
 
         val dateLabel = SimpleDateFormat("dd MMM yyyy, HH:mm", Locale("id", "ID")).format(Date())
         val entity = ContentProjectEntity(
             cycleDateLabel = dateLabel,
             niche = niche,
             currentStep = 3,
-            ideasJson = JsonMapper.ideasToJson(listOf(episodeIdea)),
-            selectedIdeaId = episodeIdea.id,
-            scriptJson = JsonMapper.scriptToJson(script),
+            ideasJson = JsonMapper.ideasToJson(listOf(finalEpisodeIdea)),
+            selectedIdeaId = finalEpisodeIdea.id,
+            scriptJson = JsonMapper.scriptToJson(finalScriptWithTitle),
             isScriptApproved = false
         )
         val id = projectDao.insertProject(entity)
@@ -478,7 +496,8 @@ class KaryaFlowRepository(
     }
 
     suspend fun activateBlueprintEpisode(
-        episodeNumber: Int
+        episodeNumber: Int,
+        autoApproveForWorkspace: Boolean = false
     ): Result<Pair<DramaSeriesProfile, ContentProjectEntity>> {
         val blueprint = preferencesStore.masterStoryBlueprint
             ?: return Result.failure(IllegalStateException("Master Blueprint belum tersedia."))
@@ -511,6 +530,7 @@ class KaryaFlowRepository(
         preferencesStore.contentGoal = ContentGoal.DRAMA_SERIES
         preferencesStore.selectedSceneCount = 6
         preferencesStore.dramaSeriesProfile = activeProfile
+        preferencesStore.syncActiveProjectMeta()
 
         val aspectRatio = AspectRatioOption.fromCode(preferencesStore.selectedAspectRatio)
         val genre = preferencesStore.selectedGenre
@@ -523,18 +543,59 @@ class KaryaFlowRepository(
         )
 
         val dateLabel = SimpleDateFormat("dd MMM yyyy, HH:mm", Locale("id", "ID")).format(Date())
+        val hydratedScenes = if (autoApproveForWorkspace) script.scenes else emptyList()
+        val fullVo = if (autoApproveForWorkspace && hydratedScenes.isNotEmpty()) {
+            hydratedScenes.filter { it.voEnabled && it.narasiVo.isNotBlank() }
+                .joinToString("\n\n") { it.narasiVo.trim() }
+                .ifBlank { hydratedScenes.joinToString("\n\n") { it.dialogAktor.ifBlank { it.voiceOverLine } } }
+        } else {
+            ""
+        }
+        val srt = if (autoApproveForWorkspace && hydratedScenes.isNotEmpty()) {
+            TxtScriptParser.buildSrtFromScenes(hydratedScenes)
+        } else {
+            ""
+        }
         val entity = ContentProjectEntity(
             cycleDateLabel = dateLabel,
             niche = preferencesStore.getEffectiveNiche(),
-            currentStep = 3,
+            currentStep = if (autoApproveForWorkspace && hydratedScenes.isNotEmpty()) 5 else 3,
             ideasJson = JsonMapper.ideasToJson(listOf(epIdea)),
             selectedIdeaId = epIdea.id,
             scriptJson = JsonMapper.scriptToJson(script),
-            scenesJson = "[]",
-            isScriptApproved = false
+            scenesJson = if (hydratedScenes.isNotEmpty()) JsonMapper.scenesToJson(hydratedScenes) else "[]",
+            voiceOverText = fullVo,
+            srtContent = srt,
+            isScriptApproved = autoApproveForWorkspace && hydratedScenes.isNotEmpty()
         )
         val id = projectDao.insertProject(entity)
         return Result.success(activeProfile to entity.copy(id = id))
+    }
+
+    suspend fun insertCleanProjectPlaceholderForSwitch(
+        niche: String = preferencesStore.getEffectiveNiche(),
+        step: Int = 1
+    ): ContentProjectEntity {
+        val dateLabel = SimpleDateFormat("dd MMM yyyy, HH:mm", Locale("id", "ID")).format(Date())
+        val entity = ContentProjectEntity(
+            cycleDateLabel = dateLabel,
+            niche = niche,
+            currentStep = step.coerceIn(1, 8),
+            ideasJson = "[]",
+            selectedIdeaId = null,
+            scriptJson = null,
+            scenesJson = "[]",
+            voiceOverText = "",
+            srtContent = "",
+            downloadedClipsJson = "[]",
+            finalVideoUri = null,
+            finalVideoFileName = null,
+            captionsJson = "[]",
+            isScriptApproved = false,
+            isVideoApproved = false
+        )
+        val id = projectDao.insertProject(entity)
+        return entity.copy(id = id)
     }
 
     fun markBlueprintEpisodeStatus(

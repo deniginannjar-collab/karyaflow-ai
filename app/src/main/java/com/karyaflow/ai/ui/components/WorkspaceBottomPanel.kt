@@ -1,10 +1,16 @@
 package com.karyaflow.ai.ui.components
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.webkit.ValueCallback
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -32,20 +38,25 @@ import androidx.compose.foundation.verticalScroll
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.Alarm
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Face
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.Place
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Send
@@ -78,6 +89,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -85,6 +97,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -95,15 +110,20 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.documentfile.provider.DocumentFile
+import com.karyaflow.ai.data.local.ProjectStoragePaths
 import com.karyaflow.ai.data.remote.GeminiService
 import com.karyaflow.ai.domain.model.AspectRatioOption
 import com.karyaflow.ai.domain.model.AudienceTarget
 import com.karyaflow.ai.domain.model.ContentGoal
+import com.karyaflow.ai.domain.model.DramaBgmMood
+import com.karyaflow.ai.domain.model.DramaCameraShot
 import com.karyaflow.ai.domain.model.DramaEpisodeOutline
 import com.karyaflow.ai.domain.model.DramaSeriesProfile
 import com.karyaflow.ai.domain.model.EpisodeProductionStatus
 import com.karyaflow.ai.domain.model.GeminiVoiceOption
 import com.karyaflow.ai.domain.model.MasterStoryBlueprint
+import com.karyaflow.ai.domain.model.MasterVisualAsset
+import com.karyaflow.ai.domain.model.MasterVisualAssetType
 import com.karyaflow.ai.domain.model.NichePreset
 import com.karyaflow.ai.domain.model.ScheduleSlot
 import com.karyaflow.ai.domain.model.ScheduleSlotStatus
@@ -112,6 +132,10 @@ import com.karyaflow.ai.domain.model.VideoIdea
 import com.karyaflow.ai.domain.model.VideoRenderEngine
 import com.karyaflow.ai.domain.model.VideoScript
 import com.karyaflow.ai.domain.model.WorkflowStep
+import com.karyaflow.ai.domain.model.buildEpisodeSceneClipFileName
+import com.karyaflow.ai.domain.model.formatGlobalSceneNumber2
+import com.karyaflow.ai.domain.model.resolveEpisodeGlobalSceneRange
+import com.karyaflow.ai.domain.model.resolveGlobalSceneNumber
 import com.karyaflow.ai.domain.model.resolveRenderEngineForScene
 import com.karyaflow.ai.schedule.DailyScheduleManager
 import com.karyaflow.ai.ui.KaryaFlowUiState
@@ -127,7 +151,11 @@ import com.karyaflow.ai.ui.theme.StudioAmber
 import com.karyaflow.ai.ui.theme.StudioEmerald
 import com.karyaflow.ai.ui.theme.StudioInputBg
 import com.karyaflow.ai.ui.theme.studioTextFieldColors
+import java.io.File
+import java.io.FileOutputStream
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun WorkspaceBottomPanel(
@@ -674,12 +702,14 @@ fun ScriptCheckWorkspaceSection(
     }
 
     val isDrama = state.contentGoal == ContentGoal.DRAMA_SERIES
+    val currentEp = state.dramaSeriesProfile.episodeNumber.coerceAtLeast(1)
     val aspectOption = AspectRatioOption.fromCode(state.selectedAspectRatio)
     val scCount = if (isDrama) {
         script.scenes.size.takeIf { it > 0 } ?: 6
     } else {
         script.scenes.size.takeIf { it > 0 } ?: state.selectedSceneCount
     }
+    val epRange = resolveEpisodeGlobalSceneRange(currentEp, scCount)
     val perSceneSec = if (isDrama) 10 else 5
     val totalSeconds = scCount * perSceneSec
     val activeNiche = if (state.selectedNichePreset == NichePreset.CUSTOM.label) {
@@ -691,7 +721,7 @@ fun ScriptCheckWorkspaceSection(
 
     Text(
         text = if (isDrama) {
-            "$scCount Adegan × ${perSceneSec}s = ${totalSeconds}s · ${aspectOption.code} · ${state.selectedGenre.label}"
+            "EPISODE $currentEp (Adegan ${epRange.first} - ${epRange.last}) · $scCount Adegan × ${perSceneSec}s = ${totalSeconds}s · ${aspectOption.code} · ${state.selectedGenre.label}"
         } else {
             "$scCount Scene × ${perSceneSec}s = ${totalSeconds}s · ${aspectOption.code} · $activeNiche"
         },
@@ -714,7 +744,7 @@ fun ScriptCheckWorkspaceSection(
             ) {
                 Text(
                     text = if (isDrama) {
-                        "MULTI-CAST & MASTER VISUAL ANCHOR (ADEGAN 1–$scCount)"
+                        "MULTI-CAST & MASTER VISUAL ANCHOR (ADEGAN ${epRange.first}–${epRange.last})"
                     } else {
                         "MASTER VISUAL ANCHOR (SCENE 1–$scCount)"
                     },
@@ -740,13 +770,21 @@ fun ScriptCheckWorkspaceSection(
                 val startSec = (scene.sceneIndex - 1) * durSec
                 val endSec = scene.sceneIndex * durSec
                 val calculatedWindow = String.format("%02d:%02d - %02d:%02d", startSec / 60, startSec % 60, endSec / 60, endSec % 60)
-                val timeLabel = if (isDrama) calculatedWindow else calculatedWindow
-                val roleLabel = scene.roleLabel.ifBlank { "Adegan ${scene.sceneIndex}" }
+                val timeLabel = calculatedWindow
+                val globalNum = resolveGlobalSceneNumber(scene.sceneIndex, currentEp, isDrama)
+                val paddedGlobal = formatGlobalSceneNumber2(globalNum)
+                val roleLabel = scene.roleLabel.ifBlank {
+                    if (isDrama) "Adegan $globalNum" else "Scene ${scene.sceneIndex}"
+                }
                 val refLabel = when (scene.referenceType) {
                     "MODEL" -> "Foto Model"
                     "PRODUCT" -> "Foto Produk"
                     "MODEL_AND_PRODUCT" -> "Model + Produk"
-                    "CONTINUITY_FRAME" -> "Frame Scene ${scene.sceneIndex - 1}"
+                    "CONTINUITY_FRAME" -> if (isDrama) {
+                        "Frame Adegan ${formatGlobalSceneNumber2((globalNum - 1).coerceAtLeast(1))}"
+                    } else {
+                        "Frame Scene ${scene.sceneIndex - 1}"
+                    }
                     else -> if (isDrama) {
                         if (state.selectedGenre.isAnimated3D) "3D CGI" else state.selectedGenre.label
                     } else {
@@ -781,7 +819,7 @@ fun ScriptCheckWorkspaceSection(
                                     border = BorderStroke(1.dp, ElectricIndigo.copy(alpha = 0.5f))
                                 ) {
                                     Text(
-                                        text = scene.sceneIndex.toString().padStart(2, '0'),
+                                        text = if (isDrama) paddedGlobal else scene.sceneIndex.toString().padStart(2, '0'),
                                         modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.ExtraBold,
@@ -804,17 +842,42 @@ fun ScriptCheckWorkspaceSection(
                                     )
                                 }
                             }
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = ElevatedIndigo
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
-                                    text = refLabel,
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = CrispWhite
-                                )
+                                if (isDrama) {
+                                    val shotBadge = scene.cameraShotLabel.ifBlank {
+                                        DramaCameraShot.resolveForScene(scene.sceneIndex).badgeLabel
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = StudioAmber.copy(alpha = 0.16f),
+                                        border = BorderStroke(1.dp, StudioAmber.copy(alpha = 0.55f))
+                                    ) {
+                                        Text(
+                                            text = shotBadge,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = StudioAmber,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = ElevatedIndigo
+                                ) {
+                                    Text(
+                                        text = refLabel,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = CrispWhite
+                                    )
+                                }
                             }
                         }
 
@@ -1276,12 +1339,19 @@ fun ProductionWorkspaceSection(
     onMergeFinal30sVideo: () -> Unit,
     onProceedToVideoCheck: () -> Unit,
     onToggleAutoHybridMode: (Boolean) -> Unit = {},
-    onSelectVoiceOption: (GeminiVoiceOption) -> Unit = {}
+    onSelectVoiceOption: (GeminiVoiceOption) -> Unit = {},
+    onSelectBgmMood: (DramaBgmMood) -> Unit = {},
+    onSelectCustomBgmUri: (String?) -> Unit = {},
+    onImportMasterAssetImage: (String, Uri) -> Unit = { _, _ -> },
+    onLaunchMasterAssetInGoogleFlow: (MasterVisualAsset) -> Unit = {},
+    onConsumePendingFlowSheetPrompt: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val isDrama = state.contentGoal == ContentGoal.DRAMA_SERIES
+    val currentEp = state.dramaSeriesProfile.episodeNumber.coerceAtLeast(1)
     val aspectOption = AspectRatioOption.fromCode(state.selectedAspectRatio)
     val scCount = state.scenes.size.takeIf { it > 0 } ?: if (isDrama) 6 else state.selectedSceneCount
+    val epRange = resolveEpisodeGlobalSceneRange(currentEp, scCount)
     val perSceneSec = if (isDrama) 10 else 5
     val totalSeconds = scCount * perSceneSec
     val activeNiche = if (state.selectedNichePreset == NichePreset.CUSTOM.label) {
@@ -1289,8 +1359,146 @@ fun ProductionWorkspaceSection(
     } else {
         state.selectedNichePreset
     }
+    val masterAssets = remember(state.masterStoryBlueprint, state.localMediaRefreshTick) {
+        state.masterStoryBlueprint?.let { GeminiService.ensureMasterVisualAssets(it).masterVisualAssets }.orEmpty()
+    }
+    var pendingMasterImportAssetId by remember { mutableStateOf<String?>(null) }
+    val importMasterSheetLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { pickedUri ->
+        val targetId = pendingMasterImportAssetId
+        pendingMasterImportAssetId = null
+        if (pickedUri != null && !targetId.isNullOrBlank()) {
+            onImportMasterAssetImage(targetId, pickedUri)
+        }
+    }
 
     if (state.scenes.isEmpty()) {
+        if (masterAssets.isNotEmpty() || !state.pendingFlowSheetPrompt.isNullOrBlank()) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = ElevatedIndigo,
+                    border = BorderStroke(1.dp, CyanGlow.copy(alpha = 0.65f))
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "STUDIO GOOGLE FLOW — MASTER CHARACTER & LOCATION SHEET (MODE GAMBAR)",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = 0.5.sp,
+                            color = CyanGlow
+                        )
+                        Text(
+                            text = if (!state.pendingFlowSheetTitle.isNullOrBlank()) {
+                                "Sedang menyiapkan: ${state.pendingFlowSheetTitle}. Pastikan Google Flow berada di mode Gambar/Image, klik Generate, unduh hasilnya, lalu simpan lewat tombol Impor Gambar Master di bawah."
+                            } else {
+                                "Buat gambar Master Karakter & Lokasi multi-sudut terlebih dahulu di Google Flow (Mode Gambar), lalu simpan hasilnya sebelum menyusun & merender episode."
+                            },
+                            fontSize = 11.5.sp,
+                            lineHeight = 16.sp,
+                            color = CrispWhite
+                        )
+                        if (masterAssets.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                masterAssets.forEach { asset ->
+                                    val saved = asset.localImagePath.isNotBlank() && File(asset.localImagePath).exists()
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = SlateNavy,
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (saved) StudioEmerald.copy(alpha = 0.7f) else CyanGlow.copy(alpha = 0.45f)
+                                        )
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(
+                                                text = "${asset.assetType.badge}: ${asset.title}",
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = CrispWhite,
+                                                maxLines = 1
+                                            )
+                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                OutlinedButton(
+                                                    onClick = { onLaunchMasterAssetInGoogleFlow(asset) },
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    border = BorderStroke(1.dp, CyanGlow),
+                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                                ) {
+                                                    Text("Kirim ke Flow", fontSize = 10.sp, color = CyanGlow, fontWeight = FontWeight.Bold)
+                                                }
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        pendingMasterImportAssetId = asset.id
+                                                        importMasterSheetLauncher.launch(arrayOf("image/*"))
+                                                    },
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    border = BorderStroke(1.dp, if (saved) StudioEmerald else ElectricIndigo),
+                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                                ) {
+                                                    Text(
+                                                        text = if (saved) "Ganti Gambar" else "Impor Gambar",
+                                                        fontSize = 10.sp,
+                                                        color = if (saved) StudioEmerald else CrispWhite,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                MetaAiWebViewPanel(
+                    scenes = state.scenes,
+                    contentGoal = state.contentGoal,
+                    audienceTarget = state.audienceTarget,
+                    selectedAspectRatio = state.selectedAspectRatio,
+                    selectedGenre = state.selectedGenre,
+                    episodeNumber = state.dramaSeriesProfile.episodeNumber,
+                    autoHybridMode = true,
+                    onToggleAutoHybridMode = onToggleAutoHybridMode,
+                    isFullScreen = state.isMetaAiFullScreen,
+                    isAutoPromptRunning = state.autoPromptRunning,
+                    autoStartProduction = false,
+                    modelPhotoUri = state.modelPhotoUri,
+                    productPhotoUris = state.productPhotoUris,
+                    lastFrameUri = state.lastFrameUri,
+                    referenceFrameFile = state.referenceFrameFile,
+                    masterVisualAssets = masterAssets,
+                    pendingFlowSheetPrompt = state.pendingFlowSheetPrompt,
+                    pendingFlowSheetTitle = state.pendingFlowSheetTitle,
+                    onConsumePendingFlowSheetPrompt = onConsumePendingFlowSheetPrompt,
+                    metaAiLoginEmail = state.metaAiLoginEmail,
+                    metaAiLoginPassword = state.metaAiLoginPassword,
+                    onToggleFullScreen = onToggleFullScreenMetaAi,
+                    onConsumeAutoStartProduction = onConsumeAutoStartProduction,
+                    onToggleAutoPrompt = onToggleAutoPrompt,
+                    onResetProduction = onResetProduction,
+                    onVideoReady = onVideoReadyFromWebView,
+                    onOpenManualFilePicker = onOpenManualWebViewFilePicker,
+                    onCopyPromptText = onCopyPromptText
+                )
+            }
+            return
+        }
         Text(
             text = "Setujui naskah pada langkah Review untuk membuka daftar prompt visual (${aspectOption.code}), Voice-Over Gemini, dan studio render.",
             fontSize = 13.sp,
@@ -1304,6 +1512,82 @@ fun ProductionWorkspaceSection(
             .filter { it.sceneIndex in 1..scCount }
             .sortedBy { it.sceneIndex }
             .distinctBy { it.sceneIndex }
+    }
+    val coroutineScope = rememberCoroutineScope()
+    var pendingImportSceneIndex by remember { mutableIntStateOf(1) }
+    val importSceneVideoLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { pickedUri ->
+        if (pickedUri == null) return@rememberLauncherForActivityResult
+        val targetSceneIdx = pendingImportSceneIndex.coerceIn(1, scCount.coerceAtLeast(1))
+        val globalImportNum = resolveGlobalSceneNumber(targetSceneIdx, currentEp, isDrama)
+        val importDisplayLabel = if (isDrama) "Adegan ${formatGlobalSceneNumber2(globalImportNum)}" else "Scene $targetSceneIdx"
+        coroutineScope.launch {
+            val savedFile = withContext(Dispatchers.IO) {
+                runCatching {
+                    val destFile = ProjectStoragePaths.getSceneClipFile(
+                        context = context,
+                        sceneIndex = targetSceneIdx,
+                        episodeNumber = currentEp,
+                        isDramaSeries = isDrama
+                    )
+                    val epDir = (destFile.parentFile ?: context.filesDir).apply { mkdirs() }
+                    val tempFile = File(
+                        epDir,
+                        "scene_${targetSceneIdx}.${System.currentTimeMillis()}.import.tmp"
+                    )
+                    try {
+                        val input = context.contentResolver.openInputStream(pickedUri)
+                            ?: return@runCatching null
+                        input.use { stream ->
+                            FileOutputStream(tempFile).use { out ->
+                                stream.copyTo(out)
+                            }
+                        }
+                        if (!tempFile.exists() || tempFile.length() <= 10_000L) {
+                            tempFile.delete()
+                            return@runCatching null
+                        }
+                        if (destFile.exists()) destFile.delete()
+                        val moved = tempFile.renameTo(destFile)
+                        if (!moved) {
+                            tempFile.inputStream().use { src ->
+                                FileOutputStream(destFile).use { dst ->
+                                    src.copyTo(dst)
+                                }
+                            }
+                            tempFile.delete()
+                        }
+                        destFile.takeIf { it.exists() && it.length() > 10_000L }
+                    } catch (_: Throwable) {
+                        tempFile.delete()
+                        null
+                    }
+                }.getOrNull()
+            }
+            if (savedFile != null) {
+                onVideoReadyFromWebView(
+                    targetSceneIdx,
+                    Uri.fromFile(savedFile).toString()
+                ) { success, errMsg ->
+                    Toast.makeText(
+                        context,
+                        if (success) {
+                            "Video $importDisplayLabel diimpor & tersimpan!"
+                        } else {
+                            errMsg ?: "Gagal menyimpan video $importDisplayLabel."
+                        },
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            } else {
+                Toast.makeText(
+                    context,
+                    "Gagal membaca file MP4 untuk $importDisplayLabel.",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
     }
     var showResetConfirmDialog by remember { mutableStateOf(false) }
 
@@ -1383,7 +1667,7 @@ fun ProductionWorkspaceSection(
                     )
                     Text(
                         text = if (isDrama) {
-                            "$scCount Adegan × ${perSceneSec}s = ${totalSeconds}s · ${aspectOption.code} · ${state.selectedGenre.label}"
+                            "EPISODE $currentEp (Adegan ${epRange.first} - ${epRange.last}) · $scCount Adegan × ${perSceneSec}s = ${totalSeconds}s · ${aspectOption.code}"
                         } else {
                             "$scCount Scene × ${perSceneSec}s = ${totalSeconds}s · ${aspectOption.code} · $activeNiche"
                         },
@@ -1391,8 +1675,14 @@ fun ProductionWorkspaceSection(
                         color = CoolGray
                     )
                     if (state.autoHybridMode) {
+                        val flowNums = listOf(1, 5, 6).joinToString(", ") { resolveGlobalSceneNumber(it, currentEp, true).toString() }
+                        val metaNums = listOf(2, 3, 4).joinToString(", ") { resolveGlobalSceneNumber(it, currentEp, true).toString() }
                         Text(
-                            text = "Auto Hybrid: Adegan 1, 5, 6 → Google Flow · Adegan 2, 3, 4 → Meta AI",
+                            text = if (isDrama) {
+                                "Auto Hybrid: Adegan $flowNums → Google Flow · Adegan $metaNums → Meta AI"
+                            } else {
+                                "Auto Hybrid: Adegan 1, 5, 6 → Google Flow · Adegan 2, 3, 4 → Meta AI"
+                            },
                             fontSize = 10.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = CyanGlow
@@ -1444,6 +1734,10 @@ fun ProductionWorkspaceSection(
                     val sceneEngine = resolveRenderEngineForScene(idx, state.autoHybridMode)
                     val isFlowEngine = sceneEngine == VideoRenderEngine.GOOGLE_FLOW
                     val engineBadgeColor = if (isFlowEngine) CyanGlow else Color(0xFFA78BFA)
+                    val globalNum = resolveGlobalSceneNumber(idx, currentEp, isDrama)
+                    val paddedGlobal = formatGlobalSceneNumber2(globalNum)
+                    val cardDisplayLabel = if (isDrama) "Adegan $paddedGlobal" else "Scene $idx"
+                    val expectedFileName = buildEpisodeSceneClipFileName(currentEp, idx, isDrama)
 
                     Surface(
                         shape = RoundedCornerShape(12.dp),
@@ -1476,7 +1770,7 @@ fun ProductionWorkspaceSection(
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
-                                        text = idx.toString().padStart(2, '0'),
+                                        text = if (isDrama) paddedGlobal else idx.toString().padStart(2, '0'),
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.ExtraBold,
                                         color = statusColor
@@ -1488,7 +1782,7 @@ fun ProductionWorkspaceSection(
                                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
                                         Text(
-                                            text = if (isDrama) "Adegan $idx (${dur}s)" else "Scene $idx (${dur}s)",
+                                            text = "$cardDisplayLabel (${dur}s)",
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.Bold,
                                             color = CrispWhite,
@@ -1515,19 +1809,34 @@ fun ProductionWorkspaceSection(
                                         text = clip?.let { savedClip ->
                                             val locationPrefix = if (
                                                 savedClip.localPath.contains("/files/") ||
-                                                savedClip.fileName.startsWith("scene_", ignoreCase = true)
+                                                savedClip.fileName.startsWith("scene_", ignoreCase = true) ||
+                                                savedClip.fileName.startsWith("ep", ignoreCase = true)
                                             ) {
                                                 savedClip.fileName
                                             } else {
                                                 "Movies/KARYAFLOW_AI/${savedClip.fileName}"
                                             }
                                             "$timeWindow · $locationPrefix" + if (savedClip.driveBackedUp) " · Drive" else ""
-                                        } ?: "$timeWindow · karyaflow_scene_$idx.mp4 (${dur}s)",
+                                        } ?: "$timeWindow · $expectedFileName (${dur}s)",
                                         fontSize = 10.sp,
                                         color = CoolGray,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
+                                    if (isDrama) {
+                                        val shotLabel = state.scenes.firstOrNull { it.sceneIndex == idx }
+                                            ?.cameraShotLabel
+                                            ?.ifBlank { DramaCameraShot.resolveForScene(idx).badgeLabel }
+                                            ?: DramaCameraShot.resolveForScene(idx).badgeLabel
+                                        Text(
+                                            text = "Kamera: $shotLabel",
+                                            fontSize = 9.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = StudioAmber,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
                                 Surface(
                                     shape = RoundedCornerShape(8.dp),
@@ -1577,6 +1886,104 @@ fun ProductionWorkspaceSection(
                                     color = if (clip != null) StudioEmerald else CardBorder,
                                     trackColor = CardBorder
                                 )
+                            }
+
+                            val scenePromptObj = state.scenes.firstOrNull { it.sceneIndex == idx }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        val promptToCopy = scenePromptObj?.let { sc ->
+                                            buildFinalMetaAiPrompt(
+                                                scene = sc,
+                                                refPrefix = "",
+                                                aspectRatio = aspectOption,
+                                                storyGenre = state.selectedGenre,
+                                                contentGoal = state.contentGoal,
+                                                audienceTarget = state.audienceTarget,
+                                                episodeNumber = state.dramaSeriesProfile.episodeNumber,
+                                                engine = sceneEngine
+                                            )
+                                        }.orEmpty().ifBlank { scenePromptObj?.visualPrompt.orEmpty() }
+
+                                        if (promptToCopy.isBlank()) {
+                                            Toast.makeText(
+                                                context,
+                                                "Prompt $cardDisplayLabel belum tersedia.",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        } else {
+                                            runCatching {
+                                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                                clipboard?.setPrimaryClip(
+                                                    ClipData.newPlainText("Prompt $cardDisplayLabel", promptToCopy)
+                                                )
+                                            }
+                                            onCopyPromptText("Prompt $cardDisplayLabel", promptToCopy)
+                                            Toast.makeText(
+                                                context,
+                                                "Prompt $cardDisplayLabel disalin!",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .defaultMinSize(minHeight = 36.dp),
+                                    shape = RoundedCornerShape(8.dp),
+                                    border = BorderStroke(1.dp, CardBorder),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ContentCopy,
+                                        contentDescription = null,
+                                        tint = CyanGlow,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = "Salin Prompt",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = CrispWhite,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+
+                                OutlinedButton(
+                                    onClick = {
+                                        pendingImportSceneIndex = idx
+                                        importSceneVideoLauncher.launch(arrayOf("video/*"))
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .defaultMinSize(minHeight = 36.dp),
+                                    shape = RoundedCornerShape(8.dp),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (clip != null) StudioEmerald.copy(alpha = 0.65f) else CyanGlow.copy(alpha = 0.7f)
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.FileUpload,
+                                        contentDescription = null,
+                                        tint = if (clip != null) StudioEmerald else CyanGlow,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = "Save / Impor MP4",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (clip != null) StudioEmerald else CyanGlow,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
                             }
                         }
                     }
@@ -1634,6 +2041,31 @@ fun ProductionWorkspaceSection(
         onClearCredentials = onClearMetaAiLoginCredentials
     )
 
+    val savedCharCount = masterAssets.count {
+        it.assetType == MasterVisualAssetType.CHARACTER &&
+            it.localImagePath.isNotBlank() && File(it.localImagePath).exists()
+    }
+    val savedLocCount = masterAssets.count {
+        it.assetType == MasterVisualAssetType.LOCATION &&
+            it.localImagePath.isNotBlank() && File(it.localImagePath).exists()
+    }
+    if (savedCharCount > 0 || savedLocCount > 0) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(10.dp),
+            color = StudioEmerald.copy(alpha = 0.12f),
+            border = BorderStroke(1.dp, StudioEmerald.copy(alpha = 0.5f))
+        ) {
+            Text(
+                text = "Referensi Master Visual Aktif: $savedCharCount Gambar Karakter · $savedLocCount Gambar Lokasi otomatis disuntikkan ke Google Flow & Meta AI bersama frame kontinuitas.",
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = StudioEmerald
+            )
+        }
+    }
+
     MetaAiWebViewPanel(
         scenes = state.scenes,
         contentGoal = state.contentGoal,
@@ -1650,6 +2082,10 @@ fun ProductionWorkspaceSection(
         productPhotoUris = state.productPhotoUris,
         lastFrameUri = state.lastFrameUri,
         referenceFrameFile = state.referenceFrameFile,
+        masterVisualAssets = masterAssets,
+        pendingFlowSheetPrompt = state.pendingFlowSheetPrompt,
+        pendingFlowSheetTitle = state.pendingFlowSheetTitle,
+        onConsumePendingFlowSheetPrompt = onConsumePendingFlowSheetPrompt,
         metaAiLoginEmail = state.metaAiLoginEmail,
         metaAiLoginPassword = state.metaAiLoginPassword,
         onToggleFullScreen = onToggleFullScreenMetaAi,
@@ -1760,6 +2196,155 @@ fun ProductionWorkspaceSection(
         }
     }
 
+    val customBgmPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { pickedUri ->
+        if (pickedUri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    pickedUri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            onSelectCustomBgmUri(pickedUri.toString())
+            onSelectBgmMood(DramaBgmMood.CUSTOM_MP3)
+            Toast.makeText(context, "Audio BGM kustom dipilih!", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    if (isDrama) {
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = StudioInputBg,
+            border = BorderStroke(1.dp, ElectricIndigo.copy(alpha = 0.55f))
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MusicNote,
+                            contentDescription = null,
+                            tint = StudioAmber,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "MUSIK LATAR DRAMA (BGM + DUCKING) & SFX",
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.5.sp,
+                            color = StudioAmber
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = ElevatedIndigo,
+                        border = BorderStroke(1.dp, CyanGlow.copy(alpha = 0.5f))
+                    ) {
+                        Text(
+                            text = if (state.selectedBgmMood == DramaBgmMood.NONE) "OFF" else "AUTO 0–60s",
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = if (state.selectedBgmMood == DramaBgmMood.NONE) CoolGray else CyanGlow
+                        )
+                    }
+                }
+
+                Text(
+                    text = "BGM mengalun kontinu sepanjang 60s (Auto-Ducking 20% saat dialog/VO · 45% saat jeda) + Boom SFX klimaks di 50s & 58s.",
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp,
+                    color = CoolGray
+                )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    DramaBgmMood.entries.forEach { mood ->
+                        val isSelected = state.selectedBgmMood == mood
+                        Surface(
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 36.dp)
+                                .clickable {
+                                    if (mood == DramaBgmMood.CUSTOM_MP3 && state.customBgmUri.isNullOrBlank()) {
+                                        customBgmPickerLauncher.launch(arrayOf("audio/*"))
+                                    } else {
+                                        onSelectBgmMood(mood)
+                                    }
+                                },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (isSelected) ElevatedIndigo else ObsidianBg.copy(alpha = 0.55f),
+                            border = BorderStroke(
+                                width = if (isSelected) 1.5.dp else 1.dp,
+                                color = if (isSelected) StudioAmber else CardBorder
+                            )
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = mood.label,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
+                                    color = if (isSelected) CrispWhite else CoolGray,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (state.selectedBgmMood == DramaBgmMood.CUSTOM_MP3) {
+                    val customAudioLabel = remember(state.customBgmUri) {
+                        state.customBgmUri?.let { uriStr ->
+                            DocumentFile.fromSingleUri(context, Uri.parse(uriStr))?.name ?: "File audio kustom terpilih"
+                        } ?: "Belum memilih file MP3/M4A/WAV"
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = customAudioLabel,
+                            modifier = Modifier.weight(1f),
+                            fontSize = 11.sp,
+                            color = if (state.customBgmUri.isNullOrBlank()) StudioAmber else StudioEmerald,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        OutlinedButton(
+                            onClick = { customBgmPickerLauncher.launch(arrayOf("audio/*")) },
+                            shape = RoundedCornerShape(9.dp),
+                            border = BorderStroke(1.dp, CyanGlow),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp)
+                        ) {
+                            Icon(Icons.Rounded.FolderOpen, contentDescription = null, tint = CyanGlow, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Pilih Audio MP3", fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = CyanGlow)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // Prompt Cards
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -1767,7 +2352,11 @@ fun ProductionWorkspaceSection(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
-            text = "DAFTAR PROMPT ($scCount SCENE)",
+            text = if (isDrama) {
+                "DAFTAR PROMPT (EP $currentEp · Adegan ${epRange.first}–${epRange.last})"
+            } else {
+                "DAFTAR PROMPT ($scCount SCENE)"
+            },
             fontSize = 11.sp,
             fontWeight = FontWeight.Bold,
             letterSpacing = 0.6.sp,
@@ -1782,6 +2371,7 @@ fun ProductionWorkspaceSection(
                     val timeLabel = String.format("%02d:%02d - %02d:%02d", startSec / 60, startSec % 60, endSec / 60, endSec % 60)
                     val roleText = if (scene.roleLabel.isNotBlank()) " — ${scene.roleLabel}" else ""
                     val engine = resolveRenderEngineForScene(scene.sceneIndex, state.autoHybridMode)
+                    val globalNum = resolveGlobalSceneNumber(scene.sceneIndex, currentEp, isDrama)
                     val formattedPrompt = buildFinalMetaAiPrompt(
                         scene = scene,
                         refPrefix = "",
@@ -1789,18 +2379,23 @@ fun ProductionWorkspaceSection(
                         storyGenre = state.selectedGenre,
                         contentGoal = state.contentGoal,
                         audienceTarget = state.audienceTarget,
-                        episodeNumber = state.dramaSeriesProfile.episodeNumber,
+                        episodeNumber = currentEp,
                         engine = engine
                     )
                     if (isDrama) {
                         val dlg = scene.dialogAktor.ifBlank { scene.voiceOverLine }
                         val voPart = if (scene.voEnabled && scene.narasiVo.isNotBlank()) "\n[Narasi VO]: ${scene.narasiVo}" else "\n[Narasi VO]: (Tanpa VO — Fokus Dialog Aktor)"
-                        "Adegan ${scene.sceneIndex} ($timeLabel · 10s) ${engine.badgeLabel}$roleText\n[Dialog Aktor]: $dlg$voPart\n[Prompt ${engine.shortName}]: $formattedPrompt"
+                        "Adegan ${formatGlobalSceneNumber2(globalNum)} ($timeLabel · 10s) ${engine.badgeLabel}$roleText\n[Dialog Aktor]: $dlg$voPart\n[Prompt ${engine.shortName}]: $formattedPrompt"
                     } else {
                         "Scene ${scene.sceneIndex} ($timeLabel · ${durSec}s) ${engine.badgeLabel}$roleText\n[VO]: ${scene.voiceOverLine}\n[Prompt ${engine.shortName}]: $formattedPrompt"
                     }
                 }
-                onCopyPromptText("Semua Prompt ($scCount Scene)", allText)
+                val copyLabel = if (isDrama) {
+                    "Semua Prompt (Ep $currentEp · Adegan ${epRange.first}–${epRange.last})"
+                } else {
+                    "Semua Prompt ($scCount Scene)"
+                }
+                onCopyPromptText(copyLabel, allText)
             },
             modifier = Modifier.defaultMinSize(minHeight = 40.dp),
             shape = RoundedCornerShape(10.dp),
@@ -1822,6 +2417,8 @@ fun ProductionWorkspaceSection(
             val sceneEngine = resolveRenderEngineForScene(scene.sceneIndex, state.autoHybridMode)
             val isFlowEngine = sceneEngine == VideoRenderEngine.GOOGLE_FLOW
             val engineBadgeColor = if (isFlowEngine) CyanGlow else Color(0xFFA78BFA)
+            val globalNum = resolveGlobalSceneNumber(scene.sceneIndex, currentEp, isDrama)
+            val paddedGlobal = formatGlobalSceneNumber2(globalNum)
             val formattedMetaPrompt = buildFinalMetaAiPrompt(
                 scene = scene,
                 refPrefix = "",
@@ -1829,7 +2426,7 @@ fun ProductionWorkspaceSection(
                 storyGenre = state.selectedGenre,
                 contentGoal = state.contentGoal,
                 audienceTarget = state.audienceTarget,
-                episodeNumber = state.dramaSeriesProfile.episodeNumber,
+                episodeNumber = currentEp,
                 engine = sceneEngine
             )
             Surface(
@@ -1854,7 +2451,7 @@ fun ProductionWorkspaceSection(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Text(
-                                text = if (isDrama) "Adegan ${scene.sceneIndex} · $timeLabel" else "Scene ${scene.sceneIndex} · $timeLabel",
+                                text = if (isDrama) "Adegan $paddedGlobal · $timeLabel" else "Scene ${scene.sceneIndex} · $timeLabel",
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = CyanGlow,
@@ -1875,10 +2472,33 @@ fun ProductionWorkspaceSection(
                                     softWrap = false
                                 )
                             }
+                            if (isDrama) {
+                                val shotLabel = scene.cameraShotLabel.ifBlank {
+                                    DramaCameraShot.resolveForScene(scene.sceneIndex).badgeLabel
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = StudioAmber.copy(alpha = 0.14f),
+                                    border = BorderStroke(1.dp, StudioAmber.copy(alpha = 0.5f))
+                                ) {
+                                    Text(
+                                        text = shotLabel,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                                        fontSize = 8.5.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = StudioAmber,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
                         }
                         Surface(
                             modifier = Modifier.clickable {
-                                onCopyPromptText("Prompt Scene ${scene.sceneIndex}", formattedMetaPrompt)
+                                onCopyPromptText(
+                                    if (isDrama) "Prompt Adegan $paddedGlobal" else "Prompt Scene ${scene.sceneIndex}",
+                                    formattedMetaPrompt
+                                )
                             },
                             shape = RoundedCornerShape(8.dp),
                             color = ElevatedIndigo,
@@ -2310,8 +2930,10 @@ private fun VideoCheckWorkspaceSection(
     onRepeatProduction: () -> Unit
 ) {
     val isDrama = state.contentGoal == ContentGoal.DRAMA_SERIES
+    val currentEp = state.dramaSeriesProfile.episodeNumber.coerceAtLeast(1)
     val aspectOption = AspectRatioOption.fromCode(state.selectedAspectRatio)
     val scCount = if (isDrama) 6 else (state.scenes.size.takeIf { it > 0 } ?: state.selectedSceneCount)
+    val epRange = resolveEpisodeGlobalSceneRange(currentEp, scCount)
     val perSceneSec = if (isDrama) 10 else (state.scenes.firstOrNull()?.durationSec?.coerceAtLeast(5) ?: 5)
     val totalSeconds = if (isDrama) scCount * 10 else (state.scenes.sumOf { it.durationSec.coerceAtLeast(5) }.takeIf { it > 0 } ?: (scCount * perSceneSec))
     val sceneClips = remember(state.downloadedClips, scCount) {
@@ -2349,7 +2971,11 @@ private fun VideoCheckWorkspaceSection(
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = "PRATINJAU TIMELINE (${totalSeconds}s · ${aspectOption.code})",
+                text = if (isDrama) {
+                    "PRATINJAU TIMELINE EP $currentEp (Adegan ${epRange.first}–${epRange.last} · ${totalSeconds}s · ${aspectOption.code})"
+                } else {
+                    "PRATINJAU TIMELINE (${totalSeconds}s · ${aspectOption.code})"
+                },
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
                 letterSpacing = 0.6.sp,
@@ -2423,7 +3049,11 @@ private fun VideoCheckWorkspaceSection(
                         )
                         Column {
                             Text(
-                                text = if (clip.sceneIndex == 0) "Final ${totalSeconds}s" else "Scene ${clip.sceneIndex}",
+                                text = when {
+                                    clip.sceneIndex == 0 -> "Final ${totalSeconds}s"
+                                    isDrama -> "Adegan ${formatGlobalSceneNumber2(resolveGlobalSceneNumber(clip.sceneIndex, currentEp, true))}"
+                                    else -> "Scene ${clip.sceneIndex}"
+                                },
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = CrispWhite
@@ -3401,6 +4031,18 @@ fun buildMasterBlueprintExportText(
             appendLine("[CHARACTER BIBLE]")
             appendLine(blueprint.characterBible)
         }
+        val hydrated = GeminiService.ensureMasterVisualAssets(blueprint)
+        if (hydrated.masterVisualAssets.isNotEmpty()) {
+            appendLine()
+            appendLine("[MASTER STORYBOARD SHEET — KARAKTER & LOKASI (GOOGLE FLOW)]")
+            hydrated.masterVisualAssets.forEach { asset ->
+                appendLine("- ${asset.assetType.label} | ${asset.title}")
+                if (asset.localImagePath.isNotBlank()) {
+                    appendLine("  File Tersimpan: ${asset.localImagePath}")
+                }
+                appendLine("  Prompt Sheet: ${asset.storyboardPrompt}")
+            }
+        }
         appendLine()
         appendLine("[RINGKASAN ALUR 90 EPISODE]")
         var lastAct = ""
@@ -3418,6 +4060,393 @@ fun buildMasterBlueprintExportText(
     }
 }
 
+@Composable
+fun MasterVisualAssetSheetSection(
+    blueprint: MasterStoryBlueprint,
+    mediaRefreshTick: Int = 0,
+    onCopyPromptText: (String, String) -> Unit,
+    onLaunchMasterAssetInGoogleFlow: (MasterVisualAsset) -> Unit,
+    onImportMasterAssetImage: (String, Uri) -> Unit,
+    onClearMasterAssetImage: (String) -> Unit
+) {
+    val effectiveAssets = remember(blueprint, mediaRefreshTick) {
+        GeminiService.ensureMasterVisualAssets(blueprint).masterVisualAssets
+    }
+    if (effectiveAssets.isEmpty()) return
+
+    var pendingAssetId by remember { mutableStateOf<String?>(null) }
+    val imagePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { pickedUri ->
+        val targetId = pendingAssetId
+        pendingAssetId = null
+        if (pickedUri != null && !targetId.isNullOrBlank()) {
+            onImportMasterAssetImage(targetId, pickedUri)
+        }
+    }
+
+    val charAssets = remember(effectiveAssets) {
+        effectiveAssets.filter { it.assetType == MasterVisualAssetType.CHARACTER }
+    }
+    val locAssets = remember(effectiveAssets) {
+        effectiveAssets.filter { it.assetType == MasterVisualAssetType.LOCATION }
+    }
+    val savedCount = effectiveAssets.count {
+        it.localImagePath.isNotBlank() && File(it.localImagePath).exists()
+    }
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = ElevatedIndigo,
+        border = BorderStroke(1.dp, CyanGlow.copy(alpha = 0.55f))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "KARTU ASET MASTER VISUAL (STORYBOARD SHEET)",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = 0.5.sp,
+                        color = CyanGlow
+                    )
+                    Text(
+                        text = "Referensi Multi-Angle Karakter & Lokasi untuk Google Flow",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = CrispWhite
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (savedCount == effectiveAssets.size) StudioEmerald.copy(alpha = 0.18f) else SlateNavy,
+                    border = BorderStroke(
+                        1.dp,
+                        if (savedCount == effectiveAssets.size) StudioEmerald else CyanGlow.copy(alpha = 0.45f)
+                    )
+                ) {
+                    Text(
+                        text = "$savedCount/${effectiveAssets.size} Gambar",
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (savedCount == effectiveAssets.size) StudioEmerald else CyanGlow
+                    )
+                }
+            }
+
+            Text(
+                text = "Buat gambar Character Sheet & Location Sheet di Google Flow (Mode Gambar), lalu simpan hasilnya di tiap kartu agar Folder 05 otomatis mengunci wajah, pakaian & ruangan di seluruh episode.",
+                fontSize = 11.sp,
+                lineHeight = 15.sp,
+                color = CoolGray
+            )
+
+            if (charAssets.isNotEmpty()) {
+                Text(
+                    text = "PEMERAN UTAMA (${charAssets.size} CHARACTER SHEET)",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.5.sp,
+                    color = StudioAmber
+                )
+                charAssets.forEach { asset ->
+                    MasterVisualAssetCard(
+                        asset = asset,
+                        mediaRefreshTick = mediaRefreshTick,
+                        onCopyPromptText = onCopyPromptText,
+                        onLaunchGoogleFlow = { onLaunchMasterAssetInGoogleFlow(asset) },
+                        onPickImage = {
+                            pendingAssetId = asset.id
+                            imagePickerLauncher.launch(arrayOf("image/*"))
+                        },
+                        onClearImage = { onClearMasterAssetImage(asset.id) }
+                    )
+                }
+            }
+
+            if (locAssets.isNotEmpty()) {
+                Text(
+                    text = "LOKASI UTAMA (${locAssets.size} LOCATION SHEET)",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.5.sp,
+                    color = CyanGlow
+                )
+                locAssets.forEach { asset ->
+                    MasterVisualAssetCard(
+                        asset = asset,
+                        mediaRefreshTick = mediaRefreshTick,
+                        onCopyPromptText = onCopyPromptText,
+                        onLaunchGoogleFlow = { onLaunchMasterAssetInGoogleFlow(asset) },
+                        onPickImage = {
+                            pendingAssetId = asset.id
+                            imagePickerLauncher.launch(arrayOf("image/*"))
+                        },
+                        onClearImage = { onClearMasterAssetImage(asset.id) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MasterVisualAssetCard(
+    asset: MasterVisualAsset,
+    mediaRefreshTick: Int,
+    onCopyPromptText: (String, String) -> Unit,
+    onLaunchGoogleFlow: () -> Unit,
+    onPickImage: () -> Unit,
+    onClearImage: () -> Unit
+) {
+    var showFullPrompt by remember(asset.id) { mutableStateOf(false) }
+    val imageFile = remember(asset.localImagePath, mediaRefreshTick) {
+        asset.localImagePath.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
+    }
+    val thumbnailBitmap by produceState<ImageBitmap?>(initialValue = null, key1 = imageFile?.absolutePath, key2 = mediaRefreshTick) {
+        value = withContext(Dispatchers.IO) {
+            if (imageFile == null) return@withContext null
+            runCatching {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(imageFile.absolutePath, bounds)
+                var sample = 1
+                val maxSide = maxOf(bounds.outWidth, bounds.outHeight)
+                while (maxSide / sample > 768) {
+                    sample *= 2
+                }
+                val opts = BitmapFactory.Options().apply { inSampleSize = sample.coerceAtLeast(1) }
+                BitmapFactory.decodeFile(imageFile.absolutePath, opts)?.asImageBitmap()
+            }.getOrNull()
+        }
+    }
+    val isChar = asset.assetType == MasterVisualAssetType.CHARACTER
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        color = SlateNavy,
+        border = BorderStroke(
+            width = if (imageFile != null) 1.5.dp else 1.dp,
+            color = if (imageFile != null) StudioEmerald.copy(alpha = 0.7f) else CardBorder
+        )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = if (isChar) Icons.Rounded.Face else Icons.Rounded.Place,
+                        contentDescription = null,
+                        tint = if (isChar) StudioAmber else CyanGlow,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = asset.title,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = CrispWhite,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (asset.subtitle.isNotBlank()) {
+                            Text(
+                                text = asset.subtitle,
+                                fontSize = 10.sp,
+                                color = CoolGray,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = if (imageFile != null) StudioEmerald.copy(alpha = 0.16f) else StudioInputBg,
+                    border = BorderStroke(1.dp, if (imageFile != null) StudioEmerald.copy(alpha = 0.55f) else CardBorder)
+                ) {
+                    Text(
+                        text = if (imageFile != null) "Tersimpan" else "Belum Diimpor",
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (imageFile != null) StudioEmerald else CoolGray
+                    )
+                }
+            }
+
+            if (thumbnailBitmap != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(152.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(ObsidianBg)
+                        .border(1.dp, StudioEmerald.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+                ) {
+                    Image(
+                        bitmap = thumbnailBitmap!!,
+                        contentDescription = asset.title,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(152.dp),
+                        contentScale = ContentScale.Fit
+                    )
+                    Surface(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(6.dp)
+                            .clickable { onClearImage() },
+                        shape = CircleShape,
+                        color = ObsidianBg.copy(alpha = 0.85f),
+                        border = BorderStroke(1.dp, CardBorder)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Hapus gambar",
+                            tint = CrispWhite,
+                            modifier = Modifier
+                                .padding(4.dp)
+                                .size(14.dp)
+                        )
+                    }
+                }
+            }
+
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { showFullPrompt = !showFullPrompt },
+                shape = RoundedCornerShape(8.dp),
+                color = StudioInputBg,
+                border = BorderStroke(1.dp, CardBorder)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (showFullPrompt) "Prompt Storyboard Sheet ▲" else "Lihat Prompt Storyboard Sheet ▼",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = CyanGlow
+                        )
+                        Surface(
+                            modifier = Modifier.clickable {
+                                onCopyPromptText("Prompt ${asset.title}", asset.storyboardPrompt)
+                            },
+                            shape = RoundedCornerShape(6.dp),
+                            color = ElevatedIndigo,
+                            border = BorderStroke(1.dp, CardBorder)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(Icons.Rounded.ContentCopy, contentDescription = null, tint = CyanGlow, modifier = Modifier.size(11.dp))
+                                Text("Salin", fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = CrispWhite)
+                            }
+                        }
+                    }
+                    Text(
+                        text = asset.storyboardPrompt,
+                        fontSize = 10.sp,
+                        lineHeight = 14.sp,
+                        color = CoolGray,
+                        maxLines = if (showFullPrompt) 18 else 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = onLaunchGoogleFlow,
+                    modifier = Modifier
+                        .weight(1f)
+                        .defaultMinSize(minHeight = 42.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = ElectricIndigo,
+                        contentColor = CrispWhite
+                    )
+                ) {
+                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(14.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = "Buat di Google Flow",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = onPickImage,
+                    modifier = Modifier
+                        .weight(1f)
+                        .defaultMinSize(minHeight = 42.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, if (imageFile != null) StudioEmerald else CyanGlow),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AddPhotoAlternate,
+                        contentDescription = null,
+                        tint = if (imageFile != null) StudioEmerald else CyanGlow,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = "Simpan / Impor Gambar Master",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (imageFile != null) StudioEmerald else CyanGlow,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
 fun buildFullScriptExportText(
     script: VideoScript,
     profile: DramaSeriesProfile,
@@ -3428,7 +4457,8 @@ fun buildFullScriptExportText(
 ): String {
     return buildString {
         if (isDrama && profile.seriesTitle.isNotBlank()) {
-            appendLine("=== ${profile.seriesTitle.uppercase()} (EPISODE ${profile.episodeNumber}) ===")
+            val epRange = resolveEpisodeGlobalSceneRange(profile.episodeNumber, script.scenes.size.coerceAtLeast(6))
+            appendLine("=== ${profile.seriesTitle.uppercase()} (EPISODE ${profile.episodeNumber} · Adegan ${epRange.first} - ${epRange.last}) ===")
             if (profile.mainLocation.isNotBlank()) {
                 appendLine("Lokasi Utama: ${profile.mainLocation}")
             }
@@ -3466,8 +4496,10 @@ fun buildFullScriptExportText(
             val startSec = (scene.sceneIndex - 1) * perSceneSec
             val endSec = scene.sceneIndex * perSceneSec
             val timeWindow = String.format("%02d:%02d - %02d:%02d", startSec / 60, startSec % 60, endSec / 60, endSec % 60)
+            val globalNum = resolveGlobalSceneNumber(scene.sceneIndex, profile.episodeNumber, isDrama)
+            val sceneTag = if (isDrama) "ADEGAN ${formatGlobalSceneNumber2(globalNum)}" else "ADEGAN ${scene.sceneIndex}"
             appendLine("--------------------------------------------------")
-            appendLine("[ADEGAN ${scene.sceneIndex}] (${scene.roleLabel.ifBlank { "Adegan" }} · $timeWindow · ${perSceneSec}s)")
+            appendLine("[$sceneTag] (${scene.roleLabel.ifBlank { "Adegan" }} · $timeWindow · ${perSceneSec}s)")
             if (scene.castInScene.isNotEmpty()) {
                 appendLine("Karakter: ${scene.castInScene.joinToString(", ")}")
             }
@@ -3503,7 +4535,10 @@ fun ScriptWriterFolderSection(
     onActivateBlueprintEpisode: (Int) -> Unit = {},
     onCopyPromptText: (String, String) -> Unit,
     onOpenConceptFolder: () -> Unit,
-    onOpenReviewFolder: () -> Unit
+    onOpenReviewFolder: () -> Unit,
+    onLaunchMasterAssetInGoogleFlow: (MasterVisualAsset) -> Unit = {},
+    onImportMasterAssetImage: (String, Uri) -> Unit = { _, _ -> },
+    onClearMasterAssetImage: (String) -> Unit = {}
 ) {
     val isDrama = state.contentGoal == ContentGoal.DRAMA_SERIES
     val aspectOption = AspectRatioOption.fromCode(state.selectedAspectRatio)
@@ -3513,6 +4548,7 @@ fun ScriptWriterFolderSection(
     val currentEp = profile.episodeNumber.coerceAtLeast(1)
     val isContinuation = currentEp >= 2
     val scCount = script?.scenes?.size?.takeIf { it > 0 } ?: if (isDrama) 6 else state.selectedSceneCount
+    val epRange = resolveEpisodeGlobalSceneRange(currentEp, scCount)
     val perSceneSec = if (isDrama) 10 else 5
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -3546,9 +4582,9 @@ fun ScriptWriterFolderSection(
                     ) {
                         Text(
                             text = if (isContinuation) {
-                                "MODE: EPISODE $currentEp • LANJUTAN EPISODE ${currentEp - 1}"
+                                "MODE: EPISODE $currentEp (Adegan ${epRange.first}–${epRange.last}) • LANJUT EP ${currentEp - 1}"
                             } else {
-                                "MODE: EPISODE 1 • BARU DARI NOL"
+                                "MODE: EPISODE 1 (Adegan 1–6) • BARU DARI NOL"
                             },
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                             fontSize = 11.sp,
@@ -3582,9 +4618,9 @@ fun ScriptWriterFolderSection(
 
                 Text(
                     text = if (isContinuation) {
-                        "Adegan 1 (0–5 detik) langsung melanjutkan aksi fisik & cliffhanger Episode ${currentEp - 1} dengan nama tokoh, wajah, baju, dan rambut yang sama persis."
+                        "Adegan ${formatGlobalSceneNumber2(epRange.first)} (0–5 detik) langsung melanjutkan aksi fisik & cliffhanger Episode ${currentEp - 1} dengan nama tokoh, wajah, baju, dan rambut yang sama persis."
                     } else {
-                        "Episode 1 wajib dibuka dengan Narrator Hook / pengenalan situasi & hubungan tokoh (0–5 detik) sebelum masuk konflik."
+                        "Episode 1 (Adegan 1–6) wajib dibuka dengan Narrator Hook / pengenalan situasi & hubungan tokoh (0–5 detik) sebelum masuk konflik."
                     },
                     fontSize = 11.sp,
                     lineHeight = 16.sp,
@@ -4085,6 +5121,16 @@ fun ScriptWriterFolderSection(
                     }
                 }
             }
+            if (blueprint != null) {
+                MasterVisualAssetSheetSection(
+                    blueprint = blueprint,
+                    mediaRefreshTick = state.localMediaRefreshTick,
+                    onCopyPromptText = onCopyPromptText,
+                    onLaunchMasterAssetInGoogleFlow = onLaunchMasterAssetInGoogleFlow,
+                    onImportMasterAssetImage = onImportMasterAssetImage,
+                    onClearMasterAssetImage = onClearMasterAssetImage
+                )
+            }
         }
 
         // Character Bible / Master Visual Anchor Card
@@ -4222,7 +5268,7 @@ fun ScriptWriterFolderSection(
                     Text(
                         text = if (isDrama) {
                             if (isContinuation) {
-                                "Adegan 1 akan otomatis melanjutkan akhir Episode ${currentEp - 1} tanpa mengulang perkenalan tokoh dari nol."
+                                "Adegan ${formatGlobalSceneNumber2(epRange.first)} akan otomatis melanjutkan akhir Episode ${currentEp - 1} tanpa mengulang perkenalan tokoh dari nol."
                             } else {
                                 "Masukkan premis atau ide cerita baru di bawah, lalu tekan Generate untuk membuat Character Bible & 6 adegan Episode 1."
                             }
@@ -4321,7 +5367,11 @@ fun ScriptWriterFolderSection(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "SKENARIO LENGKAP ($scCount ADEGAN · ${scCount * perSceneSec}s · ${aspectOption.code})",
+                    text = if (isDrama) {
+                        "EPISODE $currentEp (Adegan ${epRange.first} - ${epRange.last}) · ${scCount * perSceneSec}s · ${aspectOption.code}"
+                    } else {
+                        "SKENARIO LENGKAP ($scCount ADEGAN · ${scCount * perSceneSec}s · ${aspectOption.code})"
+                    },
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
                     color = CyanGlow,
@@ -4356,6 +5406,8 @@ fun ScriptWriterFolderSection(
                 } else {
                     scene.voiceOverLine
                 }
+                val globalNum = resolveGlobalSceneNumber(scene.sceneIndex, currentEp, isDrama)
+                val paddedGlobal = formatGlobalSceneNumber2(globalNum)
 
                 Surface(
                     shape = RoundedCornerShape(14.dp),
@@ -4374,7 +5426,11 @@ fun ScriptWriterFolderSection(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "Scene ${scene.sceneIndex} · ${scene.roleLabel.ifBlank { "Adegan" }} ($timeWindow · ${perSceneSec}s)",
+                                text = if (isDrama) {
+                                    "Adegan $paddedGlobal · ${scene.roleLabel.ifBlank { "Adegan" }} ($timeWindow · ${perSceneSec}s)"
+                                } else {
+                                    "Scene ${scene.sceneIndex} · ${scene.roleLabel.ifBlank { "Adegan" }} ($timeWindow · ${perSceneSec}s)"
+                                },
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = CyanGlow,
@@ -4382,7 +5438,10 @@ fun ScriptWriterFolderSection(
                             )
                             Surface(
                                 modifier = Modifier.clickable {
-                                    onCopyPromptText("Prompt Scene ${scene.sceneIndex}", scene.visualPrompt)
+                                    onCopyPromptText(
+                                        if (isDrama) "Prompt Adegan $paddedGlobal" else "Prompt Scene ${scene.sceneIndex}",
+                                        scene.visualPrompt
+                                    )
                                 },
                                 shape = RoundedCornerShape(8.dp),
                                 color = ElevatedIndigo,
@@ -4396,6 +5455,24 @@ fun ScriptWriterFolderSection(
                                     Icon(Icons.Rounded.ContentCopy, contentDescription = null, tint = CyanGlow, modifier = Modifier.size(12.dp))
                                     Text("Salin Prompt", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = CrispWhite)
                                 }
+                            }
+                        }
+
+                        if (isDrama) {
+                            val shotSpec = DramaCameraShot.resolveForScene(scene.sceneIndex)
+                            val shotBadge = scene.cameraShotLabel.ifBlank { shotSpec.badgeLabel }
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = StudioAmber.copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, StudioAmber.copy(alpha = 0.5f))
+                            ) {
+                                Text(
+                                    text = "$shotBadge · ${shotSpec.arcStageLabel}",
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = StudioAmber
+                                )
                             }
                         }
 
