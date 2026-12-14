@@ -1527,7 +1527,7 @@ fun ProductionWorkspaceSection(
                 runCatching {
                     val destFile = ProjectStoragePaths.getSceneClipFile(
                         context = context,
-                        sceneIndex = targetSceneIdx,
+                        slotOneBased = targetSceneIdx,
                         episodeNumber = currentEp,
                         isDramaSeries = isDrama
                     )

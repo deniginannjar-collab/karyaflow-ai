@@ -1384,7 +1384,7 @@ class VideoProductionManager(private val context: Context) {
                     for (i in 0 until copyLen) {
                         val s = clipPcm[i].toFloat()
                         clipTrack[cursorSample + i] = s * clipGain
-                        speechMaskTrack[cursorSample + i] += s * clipGain
+                        speechMaskTrack[cursorSample + i] = speechMaskTrack[cursorSample + i] + (s * clipGain)
                     }
                 }
                 cursorSample = endSample
@@ -1396,8 +1396,8 @@ class VideoProductionManager(private val context: Context) {
                 val copyLen = minOf(voShorts.size, totalSamples)
                 for (i in 0 until copyLen) {
                     val v = voShorts[i].toFloat()
-                    clipTrack[i] += v
-                    speechMaskTrack[i] += v * 1.25f
+                    clipTrack[i] = clipTrack[i] + v
+                    speechMaskTrack[i] = speechMaskTrack[i] + (v * 1.25f)
                 }
             }
 
@@ -1430,7 +1430,7 @@ class VideoProductionManager(private val context: Context) {
                     val coeff = if (targetGain < currentDuckGain) attackCoeff else releaseCoeff
                     currentDuckGain += (targetGain - currentDuckGain) * coeff
                     for (i in windowIdx until winEnd) {
-                        clipTrack[i] += bgmTrack[i].toFloat() * currentDuckGain
+                        clipTrack[i] = clipTrack[i] + (bgmTrack[i].toFloat() * currentDuckGain)
                     }
                     windowIdx = winEnd
                 }
@@ -1741,8 +1741,8 @@ class VideoProductionManager(private val context: Context) {
                 val p = (idx - startRiser).toDouble() / riserSamples.toDouble()
                 val freq = 80.0 + (260.0 * p * p)
                 riserPhase += (2.0 * PI * freq) / sampleRate.toDouble()
-                val env = (p * p) * 0.45f
-                mix[idx] += (sin(riserPhase).toFloat() * peakAmplitude * env)
+                val env = ((p * p) * 0.45).toFloat()
+                mix[idx] = mix[idx] + (sin(riserPhase).toFloat() * peakAmplitude * env)
             }
 
             // Deep sub-bass boom impact + metallic shimmer decay
@@ -1757,7 +1757,7 @@ class VideoProductionManager(private val context: Context) {
                 boomPhase += (2.0 * PI * freq) / sampleRate.toDouble()
                 subPhase += (2.0 * PI * 44.0) / sampleRate.toDouble()
                 val body = (sin(boomPhase) * 0.72 + cos(subPhase) * 0.28).toFloat()
-                mix[idx] += body * peakAmplitude * env
+                mix[idx] = mix[idx] + (body * peakAmplitude * env)
             }
         }
 

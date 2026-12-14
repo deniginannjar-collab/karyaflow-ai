@@ -302,7 +302,7 @@ private fun copyUriToInternalSceneFile(
 ): File? {
     val outFile = ProjectStoragePaths.getSceneClipFile(
         context = context,
-        sceneIndex = slotOneBased,
+        slotOneBased = slotOneBased,
         episodeNumber = episodeNumber,
         isDramaSeries = isDramaSeries
     )
@@ -2434,7 +2434,7 @@ fun MetaAiAutoWebView(
                     try {
                         val fallbackOut = ProjectStoragePaths.getSceneClipFile(
                             context = appContext,
-                            sceneIndex = pending.sceneSlot,
+                            slotOneBased = pending.sceneSlot,
                             episodeNumber = pending.episodeNumber,
                             isDramaSeries = pending.isDramaSeries
                         )
@@ -2564,7 +2564,7 @@ fun MetaAiAutoWebView(
                             }
                             val outFile = ProjectStoragePaths.getSceneClipFile(
                                 context = context,
-                                sceneIndex = slotOneBased,
+                                slotOneBased = slotOneBased,
                                 episodeNumber = activeEp,
                                 isDramaSeries = isDramaMode
                             )
@@ -2600,7 +2600,7 @@ fun MetaAiAutoWebView(
                         try {
                             val outFile = ProjectStoragePaths.getSceneClipFile(
                                 context = context,
-                                sceneIndex = slotOneBased,
+                                slotOneBased = slotOneBased,
                                 episodeNumber = activeEp,
                                 isDramaSeries = isDramaMode
                             )
