@@ -643,14 +643,15 @@ class VideoProductionManager(private val context: Context) {
         geminiService: GeminiService? = null,
         useDemoMode: Boolean = false
     ): File? {
-        if (voiceOverText.isBlank()) return null
+        val cleanedVoText = cleanNarrationForTts(voiceOverText)
+        if (cleanedVoText.isBlank()) return null
         val outFile = File(context.cacheDir, "karyaflow_vo_${System.currentTimeMillis()}.wav")
         if (outFile.exists()) outFile.delete()
 
         if (!useDemoMode && geminiService != null && geminiService.hasApiKey) {
             val geminiRes = withTimeoutOrNull(45_000L) {
                 geminiService.synthesizeGeminiTtsWav(
-                    voiceOverText = voiceOverText,
+                    voiceOverText = cleanedVoText,
                     audienceTarget = audienceTarget,
                     voiceOption = voiceOption,
                     outFile = outFile,
@@ -869,12 +870,14 @@ class VideoProductionManager(private val context: Context) {
             scenes
                 .filter { scene ->
                     val allowSceneVo = !(safeEpisodeNum >= 2 && scene.sceneIndex == 1)
-                    allowSceneVo && scene.voEnabled && scene.narasiVo.isNotBlank()
+                    val clipForScene = orderedClips.find { it.sceneIndex == scene.sceneIndex }
+                    val hasExistingAudio = clipForScene != null && clipHasAudioTrack(clipForScene)
+                    allowSceneVo && scene.voEnabled && scene.narasiVo.isNotBlank() && !hasExistingAudio
                 }
                 .map { it.sceneIndex }
                 .toSet()
         } else {
-            emptySet()
+            emptyList()
         }
 
         val voWavFile: File? = if (isDramaSeries) {
@@ -961,7 +964,7 @@ class VideoProductionManager(private val context: Context) {
                         val clipDurMs = clipDurationsMs.getOrElse(clipIdx) { safeDurationPerScene * 1000L }
                         val isFirstClip = clipIdx == 0
                         val isLastClip = clipIdx == orderedClips.lastIndex
-                        val cliffStartUs = ((clipDurMs - 3_000L).coerceAtLeast(clipDurMs / 2L)) * 1000L
+                        val cliffStartUs = ((clipDurMs - 2_500L).coerceAtLeast(clipDurMs / 2L)) * 1000L
                         val sceneMeta = scenes.firstOrNull { it.sceneIndex == clip.sceneIndex }
                         val clipHasVo = if (isDramaSeries) {
                             clip.sceneIndex in activeVoSceneSet && effectiveAudioTrackFile != null
@@ -2011,26 +2014,44 @@ class VideoProductionManager(private val context: Context) {
             }
         }
 
+        val sceneSpeakerRaw = sceneMeta.castInScene.getOrNull(((clip.sceneIndex - 1)).coerceAtLeast(0) % sceneMeta.castInScene.size)?.takeIf { it.isNotBlank() }
+            ?: sceneMeta.castInScene.firstOrNull()?.takeIf { it.isNotBlank() }
+        val sceneSpeaker = sceneSpeakerRaw?.replace(Regex("\\s*\\([^)]*\\)"), "")?.trim()
+
         if (!isDramaSeries) {
             val line = sceneMeta.voiceOverLine.trim().ifBlank { dialog.ifBlank { narasi } }
             val bmp = createDramaBoxSubtitleBitmap(
                 rawText = line,
-                defaultSpeaker = null,
+                defaultSpeaker = sceneSpeaker,
                 isLandscape = isLandscape
             ) ?: return null
             overlayBitmaps.add(bmp)
             return wrapWithHideWindow(BitmapOverlay.createStaticBitmapOverlay(bmp, OverlaySettings.Builder().build()))
         }
 
-        if (clip.sceneIndex == 1 && narasi.isNotBlank() && dialog.isNotBlank()) {
+        val fullTextForScene = if (clip.sceneIndex == 1 && narasi.isNotBlank() && dialog.isNotBlank()) {
+            "$narasi $dialog"
+        } else {
+            dialog.ifBlank { narasi }
+        }
+        if (fullTextForScene.isBlank()) return null
+
+        val speakerForScene = if (clip.sceneIndex == 1 && narasi.isNotBlank() && dialog.isBlank()) {
+            "Narator"
+        } else {
+            sceneSpeaker
+        }
+
+        val (part1, part2) = splitDialogueIntoHalves(fullTextForScene)
+        if (isDramaSeries && part2.isNotBlank()) {
             val bmpFirstHalf = createDramaBoxSubtitleBitmap(
-                rawText = narasi,
-                defaultSpeaker = "Narator",
+                rawText = part1,
+                defaultSpeaker = speakerForScene,
                 isLandscape = isLandscape
             )
             val bmpSecondHalf = createDramaBoxSubtitleBitmap(
-                rawText = dialog,
-                defaultSpeaker = sceneMeta.castInScene.firstOrNull()?.takeIf { it.isNotBlank() },
+                rawText = part2,
+                defaultSpeaker = speakerForScene,
                 isLandscape = isLandscape
             )
             if (bmpFirstHalf != null && bmpSecondHalf != null) {
@@ -2040,7 +2061,7 @@ class VideoProductionManager(private val context: Context) {
                 return wrapWithHideWindow(
                     object : BitmapOverlay() {
                         override fun getBitmap(presentationTimeUs: Long): Bitmap {
-                            return if (presentationTimeUs < 5_000_000L) bmpFirstHalf else bmpSecondHalf
+                            return if (presentationTimeUs < 4_800_000L) bmpFirstHalf else bmpSecondHalf
                         }
 
                         override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings {
@@ -2049,26 +2070,67 @@ class VideoProductionManager(private val context: Context) {
                     }
                 )
             }
-            val singleFallback = bmpFirstHalf ?: bmpSecondHalf ?: return null
-            overlayBitmaps.add(singleFallback)
-            return wrapWithHideWindow(BitmapOverlay.createStaticBitmapOverlay(singleFallback, OverlaySettings.Builder().build()))
         }
 
-        val combinedText = dialog.ifBlank { narasi }
-        if (combinedText.isBlank()) return null
-
-        val speakerFallback = if (dialog.isBlank() && narasi.isNotBlank()) {
-            "Narator"
-        } else {
-            sceneMeta.castInScene.firstOrNull()?.takeIf { it.isNotBlank() }
-        }
-        val bmp = createDramaBoxSubtitleBitmap(
-            rawText = combinedText,
-            defaultSpeaker = speakerFallback,
+        val singleBmp = createDramaBoxSubtitleBitmap(
+            rawText = fullTextForScene,
+            defaultSpeaker = speakerForScene,
             isLandscape = isLandscape
         ) ?: return null
-        overlayBitmaps.add(bmp)
-        return wrapWithHideWindow(BitmapOverlay.createStaticBitmapOverlay(bmp, OverlaySettings.Builder().build()))
+        overlayBitmaps.add(singleBmp)
+        return wrapWithHideWindow(BitmapOverlay.createStaticBitmapOverlay(singleBmp, OverlaySettings.Builder().build()))
+    }
+
+    private fun splitDialogueIntoHalves(fullText: String): Pair<String, String> {
+        val trimmed = fullText.trim()
+        if (trimmed.length <= 48) return trimmed to ""
+        val mid = trimmed.length / 2
+        val bestSplitIdx = listOf('.', '!', '?', ',', ';', ' ').map { punct ->
+            trimmed.lastIndexOf(punct, mid + 16).takeIf { it > 10 } ?: -1
+        }.maxOrNull()?.takeIf { it > 0 } ?: mid
+        val first = trimmed.substring(0, bestSplitIdx).trim()
+        val second = trimmed.substring(bestSplitIdx).trim().removePrefix(",").trim()
+        if (second.isBlank()) {
+            val words = trimmed.split(" ")
+            val midWord = words.size / 2
+            return words.take(midWord).joinToString(" ") to words.drop(midWord).joinToString(" ")
+        }
+        return first to second
+    }
+
+    private fun cleanNarrationForTts(text: String): String {
+        return text
+            .replace(Regex("(?i)^(?:Bacakan|Narasi|Voice Over|Tuliskan|Buatlah)[^:\\n]*[:\\-]\\s*"), "")
+            .replace(Regex("(?i)\\(.*?(?:suara|narasi|instruksi|tone|emosi|bahasa).*?\\)"), "")
+            .trim()
+    }
+
+    private fun clipHasAudioTrack(clip: DownloadedClip): Boolean {
+        val extractor = MediaExtractor()
+        return try {
+            val path = clip.localPath.takeIf { it.isNotBlank() }
+            if (path != null && File(path).exists()) {
+                extractor.setDataSource(path)
+            } else if (clip.localUri.isNotBlank()) {
+                extractor.setDataSource(context, Uri.parse(clip.localUri), null)
+            } else {
+                return false
+            }
+            var hasAudio = false
+            for (i in 0 until extractor.trackCount) {
+                val fmt = extractor.getTrackFormat(i)
+                val mime = fmt.getString(MediaFormat.KEY_MIME).orEmpty()
+                if (mime.startsWith("audio/")) {
+                    hasAudio = true
+                    break
+                }
+            }
+            hasAudio
+        } catch (_: Throwable) {
+            false
+        } finally {
+            runCatching { extractor.release() }
+        }
     }
 
     private fun parseDramaBoxSubtitleSegments(
@@ -2087,7 +2149,8 @@ class VideoProductionManager(private val context: Context) {
         if (matches.isNotEmpty()) {
             val segments = mutableListOf<Pair<String?, String>>()
             matches.forEachIndexed { idx, match ->
-                val speaker = match.groupValues[1].trim()
+                val rawSpeaker = match.groupValues[1].trim()
+                val speaker = rawSpeaker.replace(Regex("\\s*\\([^)]*\\)"), "").trim()
                 val bodyStart = match.range.last + 1
                 val bodyEnd = if (idx + 1 < matches.size) matches[idx + 1].range.first else cleaned.length
                 val rawBody = cleaned.substring(bodyStart, bodyEnd)
@@ -2107,7 +2170,8 @@ class VideoProductionManager(private val context: Context) {
             .removeSurrounding("'")
             .trim()
         if (cleanBody.isBlank()) return emptyList()
-        val fallbackSpeaker = defaultSpeaker?.trim()?.takeIf { it.isNotBlank() }
+        val rawFallback = defaultSpeaker?.trim()?.takeIf { it.isNotBlank() }
+        val fallbackSpeaker = rawFallback?.replace(Regex("\\s*\\([^)]*\\)"), "")?.trim()
         return listOf(fallbackSpeaker to cleanBody)
     }
 

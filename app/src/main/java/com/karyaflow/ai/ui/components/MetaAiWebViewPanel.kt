@@ -942,6 +942,7 @@ fun MetaAiWebViewPanel(
 
     var queuedFlowSheetPrompt by remember { mutableStateOf<String?>(null) }
     var queuedFlowSheetTitle by remember { mutableStateOf<String?>(null) }
+    var isMasterSheetSessionActive by remember { mutableStateOf(false) }
 
     val latestAutoPromptRunning by rememberUpdatedState(isAutoPromptRunning)
     val latestAutoHybridMode by rememberUpdatedState(autoHybridMode)
@@ -1066,6 +1067,7 @@ fun MetaAiWebViewPanel(
     }
 
     fun sendSceneAt(sceneIdx: Int, generationId: Int) {
+        isMasterSheetSessionActive = false
         if (generationId != queueGenAtomic.get()) return
         val sceneList = latestScenes
         val targetWebView = webViewRef
@@ -1167,6 +1169,7 @@ fun MetaAiWebViewPanel(
     }
 
     val startAutoPromptSequence: () -> Unit = {
+        isMasterSheetSessionActive = false
         val targetWebView = webViewRef
         if (targetWebView != null && latestScenes.isNotEmpty()) {
             if (!latestAutoPromptRunning && !isSceneBusyAtomic.get()) {
@@ -1369,6 +1372,7 @@ fun MetaAiWebViewPanel(
     LaunchedEffect(pendingFlowSheetPrompt, webViewRef) {
         val sheetPrompt = pendingFlowSheetPrompt?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
         val sheetTitle = pendingFlowSheetTitle?.takeIf { it.isNotBlank() } ?: "Master Visual Sheet"
+        isMasterSheetSessionActive = true
         copyPromptToSystemClipboard(
             context = context,
             label = "Master Sheet: $sheetTitle",
@@ -1384,7 +1388,7 @@ fun MetaAiWebViewPanel(
                 null
             )
             wv.evaluateJavascript(buildPasteFlowImageSheetJs(sheetPrompt), null)
-            currentAutomationStatus = "Master Sheet \"$sheetTitle\" ditempel ke Google Flow (Mode Gambar). Klik Generate, unduh hasilnya, lalu klik 'Simpan / Impor Gambar Master'."
+            currentAutomationStatus = "Master Sheet \"$sheetTitle\" ditempel ke Google Flow (Mode Gambar). Klik Generate, unduh hasilnya, lalu klik 'Simpan / Impor Gambar'."
             onConsumePendingFlowSheetPrompt()
         } else {
             queuedFlowSheetPrompt = sheetPrompt
@@ -1662,6 +1666,7 @@ fun MetaAiWebViewPanel(
                     masterVisualAssets = masterVisualAssets,
                     scenes = scenes,
                     isSheetImageMode = !queuedFlowSheetPrompt.isNullOrBlank(),
+                    isMasterSheetSessionActive = isMasterSheetSessionActive,
                     onFlowPageReadyForSheet = {
                         val pendingPrompt = queuedFlowSheetPrompt
                         val pendingTitle = queuedFlowSheetTitle ?: "Master Visual Sheet"
@@ -1669,7 +1674,7 @@ fun MetaAiWebViewPanel(
                             queuedFlowSheetPrompt = null
                             queuedFlowSheetTitle = null
                             webViewRef?.evaluateJavascript(buildPasteFlowImageSheetJs(pendingPrompt), null)
-                            currentAutomationStatus = "Master Sheet \"$pendingTitle\" siap di Google Flow (Mode Gambar). Klik Generate, unduh hasilnya, lalu simpan via 'Simpan / Impor Gambar Master'."
+                            currentAutomationStatus = "Master Sheet \"$pendingTitle\" siap di Google Flow (Mode Gambar). Klik Generate, unduh hasilnya, lalu simpan via 'Simpan / Impor Gambar'."
                         }
                     },
                     autoHybridMode = autoHybridMode,
@@ -2204,6 +2209,7 @@ fun MetaAiWebViewPanel(
                         masterVisualAssets = masterVisualAssets,
                         scenes = scenes,
                         isSheetImageMode = !queuedFlowSheetPrompt.isNullOrBlank(),
+                        isMasterSheetSessionActive = isMasterSheetSessionActive,
                         onFlowPageReadyForSheet = {
                             val pendingPrompt = queuedFlowSheetPrompt
                             val pendingTitle = queuedFlowSheetTitle ?: "Master Visual Sheet"
@@ -2211,7 +2217,7 @@ fun MetaAiWebViewPanel(
                                 queuedFlowSheetPrompt = null
                                 queuedFlowSheetTitle = null
                                 webViewRef?.evaluateJavascript(buildPasteFlowImageSheetJs(pendingPrompt), null)
-                                currentAutomationStatus = "Master Sheet \"$pendingTitle\" siap di Google Flow (Mode Gambar). Klik Generate, unduh hasilnya, lalu simpan via 'Simpan / Impor Gambar Master'."
+                                currentAutomationStatus = "Master Sheet \"$pendingTitle\" siap di Google Flow (Mode Gambar). Klik Generate, unduh hasilnya, lalu simpan via 'Simpan / Impor Gambar'."
                             }
                         },
                         autoHybridMode = autoHybridMode,
@@ -2312,6 +2318,7 @@ fun MetaAiAutoWebView(
     masterVisualAssets: List<MasterVisualAsset> = emptyList(),
     scenes: List<ScenePrompt> = emptyList(),
     isSheetImageMode: Boolean = false,
+    isMasterSheetSessionActive: Boolean = false,
     onFlowPageReadyForSheet: () -> Unit = {},
     autoHybridMode: Boolean = true,
     metaAiLoginEmail: String,
@@ -2345,6 +2352,7 @@ fun MetaAiAutoWebView(
     val latestMasterVisualAssets by rememberUpdatedState(masterVisualAssets)
     val latestScenes by rememberUpdatedState(scenes)
     val latestIsSheetImageMode by rememberUpdatedState(isSheetImageMode)
+    val latestIsMasterSheetSessionActive by rememberUpdatedState(isMasterSheetSessionActive)
     val latestOnFlowPageReadyForSheet by rememberUpdatedState(onFlowPageReadyForSheet)
     val latestAutoHybridMode by rememberUpdatedState(autoHybridMode)
     val latestMetaLoginEmail by rememberUpdatedState(metaAiLoginEmail)
@@ -2802,8 +2810,10 @@ fun MetaAiAutoWebView(
                             targetEngine = targetEngine
                         )
 
+                        val hasMasterRefs = resolveMasterReferenceFilesForScene(targetScene, latestMasterVisualAssets).isNotEmpty()
                         val shouldAutoInject = combinedUris.isNotEmpty() && (
                             latestAutoPromptRunning ||
+                                (!latestIsSheetImageMode && !latestIsMasterSheetSessionActive && latestScenes.isNotEmpty() && hasMasterRefs) ||
                                 (sceneIndex in 2..4 && targetEngine == VideoRenderEngine.META_AI && pendingRefFile != null)
                             )
 
@@ -3065,6 +3075,9 @@ private fun buildSequentialSceneAndPollJs(
             window.__karyaflowSceneIdx = cfg.sceneIndex;
             window.__karyaflowActiveSlot = cfg.sceneIndex;
             window.__karyaflowToken = cfg.token;
+            window.__karyaflowFlowVideoModeClicked = false;
+            window.__karyaflowFlowAspectSet = false;
+            window.__karyaflowFlowAspectMenuOpened = false;
             if (window.__karyaflowPrepareTimer) {
                 clearInterval(window.__karyaflowPrepareTimer);
                 window.__karyaflowPrepareTimer = null;

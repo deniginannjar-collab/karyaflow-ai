@@ -1005,8 +1005,12 @@ class KaryaFlowViewModel(
     }
 
     fun importMasterVisualAssetImage(assetId: String, sourceUri: Uri) {
-        val currentBp = localControlState.value.masterStoryBlueprint ?: prefs.masterStoryBlueprint ?: return
-        val hydratedBp = GeminiService.ensureMasterVisualAssets(currentBp)
+        val stateSnap = localControlState.value
+        val hydratedBp = GeminiService.ensureMasterVisualAssetsFromState(
+            blueprint = stateSnap.masterStoryBlueprint ?: prefs.masterStoryBlueprint,
+            profile = stateSnap.dramaSeriesProfile,
+            storyGenre = stateSnap.selectedGenre
+        ) ?: return
         val targetAsset = hydratedBp.masterVisualAssets.firstOrNull { it.id == assetId } ?: return
 
         viewModelScope.launch {
@@ -1041,8 +1045,12 @@ class KaryaFlowViewModel(
     }
 
     fun clearMasterVisualAssetImage(assetId: String) {
-        val currentBp = localControlState.value.masterStoryBlueprint ?: prefs.masterStoryBlueprint ?: return
-        val hydratedBp = GeminiService.ensureMasterVisualAssets(currentBp)
+        val stateSnap = localControlState.value
+        val hydratedBp = GeminiService.ensureMasterVisualAssetsFromState(
+            blueprint = stateSnap.masterStoryBlueprint ?: prefs.masterStoryBlueprint,
+            profile = stateSnap.dramaSeriesProfile,
+            storyGenre = stateSnap.selectedGenre
+        ) ?: return
         val targetAsset = hydratedBp.masterVisualAssets.firstOrNull { it.id == assetId } ?: return
         val oldPath = targetAsset.localImagePath
         val updatedBp = hydratedBp.copy(
@@ -1075,7 +1083,7 @@ class KaryaFlowViewModel(
                 pendingFlowSheetAssetId = asset.id,
                 manualStepOverride = WorkflowStep.PRODUKSI,
                 errorMessage = null,
-                statusBanner = "Membuka Google Flow (Mode Gambar / Image) untuk \"${asset.title}\". Pastikan tab Gambar aktif di Flow, klik Generate, unduh hasilnya, lalu klik 'Simpan / Impor Gambar Master'."
+                statusBanner = "Prompt \"${asset.title}\" disalin! Membuka Google Flow (labs.google/fx/tools/flow) Mode Gambar — tinggal tempel & klik Generate."
             )
         }
     }

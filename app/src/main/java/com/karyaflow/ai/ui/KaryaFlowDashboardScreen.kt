@@ -378,6 +378,69 @@ fun KaryaFlowDashboardScreen(
                     episodeNumber = state.dramaSeriesProfile.episodeNumber.coerceAtLeast(1),
                     onToggle = onToggleAutoHybridMode
                 )
+
+                val homeMasterBlueprint = remember(
+                    state.masterStoryBlueprint,
+                    state.dramaSeriesProfile,
+                    state.selectedGenre,
+                    state.localMediaRefreshTick
+                ) {
+                    com.karyaflow.ai.data.remote.GeminiService.ensureMasterVisualAssetsFromState(
+                        blueprint = state.masterStoryBlueprint,
+                        profile = state.dramaSeriesProfile,
+                        storyGenre = state.selectedGenre
+                    )
+                }
+                if (homeMasterBlueprint != null) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        color = SlateNavy,
+                        border = BorderStroke(1.dp, CardBorder)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "RINGKASAN CERITA AKTIF (${homeMasterBlueprint.seriesTitle.uppercase()})",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = CyanGlow
+                            )
+                            if (homeMasterBlueprint.mainPremise.isNotBlank()) {
+                                Text(
+                                    text = homeMasterBlueprint.mainPremise,
+                                    fontSize = 11.5.sp,
+                                    lineHeight = 16.sp,
+                                    color = CrispWhite,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (homeMasterBlueprint.mainLocation.isNotBlank()) {
+                                Text(
+                                    text = "Lokasi Utama: ${homeMasterBlueprint.mainLocation}",
+                                    fontSize = 10.5.sp,
+                                    color = CoolGray,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+
+                    MasterVisualAssetSheetSection(
+                        blueprint = homeMasterBlueprint,
+                        mediaRefreshTick = state.localMediaRefreshTick,
+                        onCopyPromptText = onCopyPromptText,
+                        onLaunchMasterAssetInGoogleFlow = onLaunchMasterAssetInGoogleFlow,
+                        onImportMasterAssetImage = onImportMasterAssetImage,
+                        onClearMasterAssetImage = onClearMasterAssetImage
+                    )
+                }
             } else {
                 state.errorMessage?.let { error ->
                     Surface(
@@ -575,6 +638,29 @@ fun KaryaFlowDashboardScreen(
                             )
                         }
                     }
+
+                    val folder01MasterBlueprint = remember(
+                        state.masterStoryBlueprint,
+                        state.dramaSeriesProfile,
+                        state.selectedGenre,
+                        state.localMediaRefreshTick
+                    ) {
+                        com.karyaflow.ai.data.remote.GeminiService.ensureMasterVisualAssetsFromState(
+                            blueprint = state.masterStoryBlueprint,
+                            profile = state.dramaSeriesProfile,
+                            storyGenre = state.selectedGenre
+                        )
+                    }
+                    if (folder01MasterBlueprint != null) {
+                        MasterVisualAssetSheetSection(
+                            blueprint = folder01MasterBlueprint,
+                            mediaRefreshTick = state.localMediaRefreshTick,
+                            onCopyPromptText = onCopyPromptText,
+                            onLaunchMasterAssetInGoogleFlow = onLaunchMasterAssetInGoogleFlow,
+                            onImportMasterAssetImage = onImportMasterAssetImage,
+                            onClearMasterAssetImage = onClearMasterAssetImage
+                        )
+                    }
                 }
 
                 2 -> {
@@ -602,7 +688,10 @@ fun KaryaFlowDashboardScreen(
                                 returnToLiveOfficeOnProcess(3)
                                 onSelectIdea(idea)
                             },
-                            onCopyPromptText = onCopyPromptText
+                            onCopyPromptText = onCopyPromptText,
+                            onLaunchMasterAssetInGoogleFlow = onLaunchMasterAssetInGoogleFlow,
+                            onImportMasterAssetImage = onImportMasterAssetImage,
+                            onClearMasterAssetImage = onClearMasterAssetImage
                         )
                     }
                 }
@@ -707,6 +796,7 @@ fun KaryaFlowDashboardScreen(
                             onSelectBgmMood = onSelectBgmMood,
                             onSelectCustomBgmUri = onSelectCustomBgmUri,
                             onImportMasterAssetImage = onImportMasterAssetImage,
+                            onClearMasterAssetImage = onClearMasterAssetImage,
                             onLaunchMasterAssetInGoogleFlow = onLaunchMasterAssetInGoogleFlow,
                             onConsumePendingFlowSheetPrompt = onConsumePendingFlowSheetPrompt
                         )
@@ -2257,18 +2347,7 @@ private fun StudioSetupCard(
                         }
                     }
 
-                    androidx.compose.animation.AnimatedVisibility(visible = isDramaMode && state.masterStoryBlueprint != null) {
-                        state.masterStoryBlueprint?.let { bp ->
-                            MasterVisualAssetSheetSection(
-                                blueprint = bp,
-                                mediaRefreshTick = state.localMediaRefreshTick,
-                                onCopyPromptText = onCopyPromptText,
-                                onLaunchMasterAssetInGoogleFlow = onLaunchMasterAssetInGoogleFlow,
-                                onImportMasterAssetImage = onImportMasterAssetImage,
-                                onClearMasterAssetImage = onClearMasterAssetImage
-                            )
-                        }
-                    }
+                    // MasterVisualAssetSheetSection ditampilkan terpisah tepat di bawah ringkasan konsep & konfigurasi Folder 01
 
                     // 8. Brief Produk (HANYA Konten Jualan / Affiliate)
                     androidx.compose.animation.AnimatedVisibility(visible = !isDramaMode && state.contentGoal == ContentGoal.SALES_AFFILIATE) {

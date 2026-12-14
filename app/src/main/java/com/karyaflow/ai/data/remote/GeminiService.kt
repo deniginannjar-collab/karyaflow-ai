@@ -355,7 +355,7 @@ class GeminiService(
             } else {
                 "Ultra-photorealistic 4K live-action film production character photography, natural human skin texture with realistic pores, sharp 50mm lens"
             }
-            return "AI Character Reference Sheet - Full Body & Multi Angle collage layout for drama \"$seriesTitle\", character \"$charName\" ($visualSpec). Strictly organized clean grid composition with crisp white thin dividers on a neutral light-grey studio background (#E5E7EB) under bright even softbox studio lighting: Left large full-height panel showing Tampak Depan (Full Body Front View from head to shoes in neutral standing pose); 3 upper-right panels showing Tampak Samping Depan (3/4 Front-Side View), Tampak Samping (Full Side Profile View), and Tampak Belakang (Full Back View showing back of hair and outfit); 3 lower-right panels showing Close Up Wajah (Facial Portrait Detail with neutral expression), Detail Atasan / Pakaian (Collar, fabric weave, sleeve cuff, accessories texture detail), and Detail Postur / Sepatu (Lower outfit silhouette and footwear detail). $styleDirective. 100% identical face, eye shape, hairstyle, body proportions, outfit cut, and exact colors across all 7 panels. Strictly no text labels, no letters, no numbers, no watermarks."
+            return "AI Character Reference Sheet - Full Body & Multi Angle collage layout for drama \"$seriesTitle\", character \"$charName\" ($visualSpec). Strictly organized clean grid composition with crisp thin dividers on a neutral light-grey studio background (#E5E7EB) under bright even softbox studio lighting: Left large full-height panel showing Tampak Depan (Full Body Front View from head to shoes in neutral standing pose); 3 upper-right panels showing Tampak Samping Depan (3/4 Front-Side View), Tampak Samping (Full Side Profile View), and Tampak Belakang (Full Back View showing back of hair and outfit); 3 lower-right panels showing Close Up Wajah (Facial Portrait Detail with neutral expression), Detail Atasan / Pakaian (Collar, fabric weave, sleeve cuff, accessories texture detail), and Detail Body / Postur (Body proportions, posture stance, lower outfit silhouette, and footwear detail); plus a neat bottom character specification box bar along the bottom edge showing visual color swatches and clean silhouette reference markers. $styleDirective. 100% identical face, eye shape, hairstyle, body proportions, outfit cut, and exact colors across all 7 panels. Strictly no garbled text, no random letters, no watermarks."
         }
 
         fun buildLocationSheetPrompt(
@@ -465,6 +465,45 @@ class GeminiService(
                 buildMasterVisualAssetsForBlueprint(populated)
             }
             return populated.copy(masterVisualAssets = assets)
+        }
+
+        fun ensureMasterVisualAssetsFromState(
+            blueprint: MasterStoryBlueprint?,
+            profile: DramaSeriesProfile,
+            storyGenre: StoryGenre
+        ): MasterStoryBlueprint? {
+            if (blueprint != null) {
+                return ensureMasterVisualAssets(blueprint)
+            }
+            val hasStoryProfile = profile.seriesTitle.isNotBlank() ||
+                profile.castMembers.any { it.isNotBlank() } ||
+                profile.mainLocation.isNotBlank() ||
+                profile.characterBible.isNotBlank()
+            if (!hasStoryProfile) return null
+            val fallbackCast = profile.castMembers
+                .filter { it.isNotBlank() }
+                .ifEmpty {
+                    listOf(
+                        profile.characterBible.takeIf { it.isNotBlank() }
+                            ?: "${profile.seriesTitle.ifBlank { "Tokoh Utama" }} (Lead protagonist in signature story outfit)"
+                    )
+                }
+            val draft = MasterStoryBlueprint(
+                seriesTitle = profile.seriesTitle.ifBlank { "Serial DramaBox" },
+                genreName = storyGenre.name,
+                mainPremise = profile.synopsis,
+                mainLocation = profile.mainLocation,
+                locations = resolveBlueprintLocations(
+                    mainLocation = profile.mainLocation,
+                    explicitLocations = emptyList(),
+                    storyGenre = storyGenre,
+                    isEnglish = false
+                ),
+                castMembers = fallbackCast,
+                characterBible = profile.characterBible,
+                totalEpisodes = 90
+            )
+            return ensureMasterVisualAssets(draft)
         }
     }
 

@@ -1343,6 +1343,7 @@ fun ProductionWorkspaceSection(
     onSelectBgmMood: (DramaBgmMood) -> Unit = {},
     onSelectCustomBgmUri: (String?) -> Unit = {},
     onImportMasterAssetImage: (String, Uri) -> Unit = { _, _ -> },
+    onClearMasterAssetImage: (String) -> Unit = {},
     onLaunchMasterAssetInGoogleFlow: (MasterVisualAsset) -> Unit = {},
     onConsumePendingFlowSheetPrompt: () -> Unit = {}
 ) {
@@ -1359,9 +1360,22 @@ fun ProductionWorkspaceSection(
     } else {
         state.selectedNichePreset
     }
-    val masterAssets = remember(state.masterStoryBlueprint, state.localMediaRefreshTick) {
-        state.masterStoryBlueprint?.let { GeminiService.ensureMasterVisualAssets(it).masterVisualAssets }.orEmpty()
+    val effectiveMasterBlueprint = remember(
+        state.masterStoryBlueprint,
+        state.dramaSeriesProfile,
+        state.selectedGenre,
+        state.localMediaRefreshTick
+    ) {
+        GeminiService.ensureMasterVisualAssetsFromState(
+            blueprint = state.masterStoryBlueprint,
+            profile = state.dramaSeriesProfile,
+            storyGenre = state.selectedGenre
+        )
     }
+    val masterAssets = remember(effectiveMasterBlueprint, state.localMediaRefreshTick) {
+        effectiveMasterBlueprint?.masterVisualAssets.orEmpty()
+    }
+    var showInlineMasterManager by remember { mutableStateOf(false) }
     var pendingMasterImportAssetId by remember { mutableStateOf<String?>(null) }
     val importMasterSheetLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -1370,6 +1384,25 @@ fun ProductionWorkspaceSection(
         pendingMasterImportAssetId = null
         if (pickedUri != null && !targetId.isNullOrBlank()) {
             onImportMasterAssetImage(targetId, pickedUri)
+        }
+    }
+
+    if (masterAssets.isNotEmpty() || isDrama) {
+        MasterVisualProductionStatusCard(
+            masterAssets = masterAssets,
+            mediaRefreshTick = state.localMediaRefreshTick,
+            isExpanded = showInlineMasterManager,
+            onToggleExpanded = { showInlineMasterManager = !showInlineMasterManager }
+        )
+        if (showInlineMasterManager && effectiveMasterBlueprint != null) {
+            MasterVisualAssetSheetSection(
+                blueprint = effectiveMasterBlueprint,
+                mediaRefreshTick = state.localMediaRefreshTick,
+                onCopyPromptText = onCopyPromptText,
+                onLaunchMasterAssetInGoogleFlow = onLaunchMasterAssetInGoogleFlow,
+                onImportMasterAssetImage = onImportMasterAssetImage,
+                onClearMasterAssetImage = onClearMasterAssetImage
+            )
         }
     }
 
@@ -1396,7 +1429,7 @@ fun ProductionWorkspaceSection(
                         )
                         Text(
                             text = if (!state.pendingFlowSheetTitle.isNullOrBlank()) {
-                                "Sedang menyiapkan: ${state.pendingFlowSheetTitle}. Pastikan Google Flow berada di mode Gambar/Image, klik Generate, unduh hasilnya, lalu simpan lewat tombol Impor Gambar Master di bawah."
+                                "Sedang menyiapkan: ${state.pendingFlowSheetTitle}. Pastikan Google Flow berada di mode Gambar/Image, klik Generate, unduh hasilnya, lalu simpan lewat tombol Simpan / Impor Gambar di bawah."
                             } else {
                                 "Buat gambar Master Karakter & Lokasi multi-sudut terlebih dahulu di Google Flow (Mode Gambar), lalu simpan hasilnya sebelum menyusun & merender episode."
                             },
@@ -1439,7 +1472,15 @@ fun ProductionWorkspaceSection(
                                                     border = BorderStroke(1.dp, CyanGlow),
                                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
                                                 ) {
-                                                    Text("Kirim ke Flow", fontSize = 10.sp, color = CyanGlow, fontWeight = FontWeight.Bold)
+                                                    Text("Buat di Google Flow", fontSize = 10.sp, color = CyanGlow, fontWeight = FontWeight.Bold)
+                                                }
+                                                OutlinedButton(
+                                                    onClick = { onCopyPromptText("Prompt ${asset.title}", asset.storyboardPrompt) },
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    border = BorderStroke(1.dp, CardBorder),
+                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                                ) {
+                                                    Text("Salin Prompt", fontSize = 10.sp, color = CrispWhite, fontWeight = FontWeight.Bold)
                                                 }
                                                 OutlinedButton(
                                                     onClick = {
@@ -1451,7 +1492,7 @@ fun ProductionWorkspaceSection(
                                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
                                                 ) {
                                                     Text(
-                                                        text = if (saved) "Ganti Gambar" else "Impor Gambar",
+                                                        text = if (saved) "Ganti Gambar" else "Simpan / Impor Gambar",
                                                         fontSize = 10.sp,
                                                         color = if (saved) StudioEmerald else CrispWhite,
                                                         fontWeight = FontWeight.Bold
@@ -3622,7 +3663,10 @@ fun TrendAnalysisFolderSection(
     onGenerateDramaEpisode: (Boolean) -> Unit,
     onGenerateMasterBlueprint90: () -> Unit = {},
     onSelectIdea: (VideoIdea) -> Unit,
-    onCopyPromptText: (String, String) -> Unit
+    onCopyPromptText: (String, String) -> Unit,
+    onLaunchMasterAssetInGoogleFlow: (MasterVisualAsset) -> Unit = {},
+    onImportMasterAssetImage: (String, Uri) -> Unit = { _, _ -> },
+    onClearMasterAssetImage: (String) -> Unit = {}
 ) {
     val activeNiche = if (state.selectedNichePreset == NichePreset.CUSTOM.label) {
         state.customNicheText.ifBlank { NichePreset.TECH.label }
@@ -3912,6 +3956,29 @@ fun TrendAnalysisFolderSection(
                     }
                 }
             }
+
+            val trendMasterBlueprint = remember(
+                state.masterStoryBlueprint,
+                state.dramaSeriesProfile,
+                state.selectedGenre,
+                state.localMediaRefreshTick
+            ) {
+                GeminiService.ensureMasterVisualAssetsFromState(
+                    blueprint = state.masterStoryBlueprint,
+                    profile = state.dramaSeriesProfile,
+                    storyGenre = state.selectedGenre
+                )
+            }
+            if (trendMasterBlueprint != null) {
+                MasterVisualAssetSheetSection(
+                    blueprint = trendMasterBlueprint,
+                    mediaRefreshTick = state.localMediaRefreshTick,
+                    onCopyPromptText = onCopyPromptText,
+                    onLaunchMasterAssetInGoogleFlow = onLaunchMasterAssetInGoogleFlow,
+                    onImportMasterAssetImage = onImportMasterAssetImage,
+                    onClearMasterAssetImage = onClearMasterAssetImage
+                )
+            }
         }
 
         if (state.ideas.isEmpty()) {
@@ -4061,6 +4128,218 @@ fun buildMasterBlueprintExportText(
 }
 
 @Composable
+fun MasterVisualProductionStatusCard(
+    masterAssets: List<MasterVisualAsset>,
+    mediaRefreshTick: Int = 0,
+    isExpanded: Boolean = false,
+    onToggleExpanded: () -> Unit = {}
+) {
+    val charAssets = remember(masterAssets) {
+        masterAssets.filter { it.assetType == MasterVisualAssetType.CHARACTER }
+    }
+    val locAssets = remember(masterAssets) {
+        masterAssets.filter { it.assetType == MasterVisualAssetType.LOCATION }
+    }
+    val savedChars = remember(charAssets, mediaRefreshTick) {
+        charAssets.filter { it.localImagePath.isNotBlank() && File(it.localImagePath).exists() }
+    }
+    val savedLocs = remember(locAssets, mediaRefreshTick) {
+        locAssets.filter { it.localImagePath.isNotBlank() && File(it.localImagePath).exists() }
+    }
+    val charReady = savedChars.isNotEmpty()
+    val locReady = savedLocs.isNotEmpty()
+    val charPreviewFile = remember(savedChars, mediaRefreshTick) {
+        savedChars.firstOrNull()?.localImagePath?.let { File(it) }?.takeIf { it.exists() }
+    }
+    val locPreviewFile = remember(savedLocs, mediaRefreshTick) {
+        savedLocs.firstOrNull()?.localImagePath?.let { File(it) }?.takeIf { it.exists() }
+    }
+    val charThumb by produceState<ImageBitmap?>(initialValue = null, key1 = charPreviewFile?.absolutePath, key2 = mediaRefreshTick) {
+        value = withContext(Dispatchers.IO) {
+            if (charPreviewFile == null) return@withContext null
+            runCatching {
+                val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
+                BitmapFactory.decodeFile(charPreviewFile.absolutePath, opts)?.asImageBitmap()
+            }.getOrNull()
+        }
+    }
+    val locThumb by produceState<ImageBitmap?>(initialValue = null, key1 = locPreviewFile?.absolutePath, key2 = mediaRefreshTick) {
+        value = withContext(Dispatchers.IO) {
+            if (locPreviewFile == null) return@withContext null
+            runCatching {
+                val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
+                BitmapFactory.decodeFile(locPreviewFile.absolutePath, opts)?.asImageBitmap()
+            }.getOrNull()
+        }
+    }
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = ElevatedIndigo,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (charReady && locReady) StudioEmerald.copy(alpha = 0.65f) else CyanGlow.copy(alpha = 0.55f)
+        )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(11.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "ASET MASTER VISUAL (KARAKTER & LOKASI)",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = 0.5.sp,
+                    color = CyanGlow,
+                    modifier = Modifier.weight(1f)
+                )
+                Surface(
+                    modifier = Modifier.clickable { onToggleExpanded() },
+                    shape = RoundedCornerShape(8.dp),
+                    color = SlateNavy,
+                    border = BorderStroke(1.dp, CyanGlow.copy(alpha = 0.6f))
+                ) {
+                    Text(
+                        text = if (isExpanded) "Tutup Sheet ▲" else "Kelola / Impor ▼",
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = CyanGlow
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                // Status thumbnail Master Karakter
+                Surface(
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(10.dp),
+                    color = SlateNavy,
+                    border = BorderStroke(
+                        1.dp,
+                        if (charReady) StudioEmerald.copy(alpha = 0.6f) else StudioAmber.copy(alpha = 0.5f)
+                    )
+                ) {
+                    Row(
+                        modifier = Modifier.padding(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(ObsidianBg)
+                                .border(1.dp, if (charReady) StudioEmerald else CardBorder, RoundedCornerShape(8.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (charThumb != null) {
+                                Image(
+                                    bitmap = charThumb!!,
+                                    contentDescription = "Thumbnail Master Karakter",
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentScale = ContentScale.Crop
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.Face,
+                                    contentDescription = null,
+                                    tint = StudioAmber,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Master Karakter: ${if (charReady) "Siap" else "Belum"}",
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (charReady) StudioEmerald else StudioAmber,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${savedChars.size}/${charAssets.size.coerceAtLeast(1)} gambar",
+                                fontSize = 9.5.sp,
+                                color = CoolGray
+                            )
+                        }
+                    }
+                }
+
+                // Status thumbnail Master Lokasi
+                Surface(
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(10.dp),
+                    color = SlateNavy,
+                    border = BorderStroke(
+                        1.dp,
+                        if (locReady) StudioEmerald.copy(alpha = 0.6f) else StudioAmber.copy(alpha = 0.5f)
+                    )
+                ) {
+                    Row(
+                        modifier = Modifier.padding(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(ObsidianBg)
+                                .border(1.dp, if (locReady) StudioEmerald else CardBorder, RoundedCornerShape(8.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (locThumb != null) {
+                                Image(
+                                    bitmap = locThumb!!,
+                                    contentDescription = "Thumbnail Master Lokasi",
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentScale = ContentScale.Crop
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.Place,
+                                    contentDescription = null,
+                                    tint = CyanGlow,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Master Lokasi: ${if (locReady) "Siap" else "Belum"}",
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (locReady) StudioEmerald else StudioAmber,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${savedLocs.size}/${locAssets.size.coerceAtLeast(1)} gambar",
+                                fontSize = 9.5.sp,
+                                color = CoolGray
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun MasterVisualAssetSheetSection(
     blueprint: MasterStoryBlueprint,
     mediaRefreshTick: Int = 0,
@@ -4114,14 +4393,14 @@ fun MasterVisualAssetSheetSection(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "KARTU ASET MASTER VISUAL (STORYBOARD SHEET)",
+                        text = "ASET MASTER VISUAL (KARAKTER & LOKASI)",
                         fontSize = 10.sp,
                         fontWeight = FontWeight.ExtraBold,
                         letterSpacing = 0.5.sp,
                         color = CyanGlow
                     )
                     Text(
-                        text = "Referensi Multi-Angle Karakter & Lokasi untuk Google Flow",
+                        text = "MASTER KARAKTER & MASTER LOKASI (WAJIB SEBELUM RENDER VIDEO)",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                         color = CrispWhite
@@ -4146,7 +4425,7 @@ fun MasterVisualAssetSheetSection(
             }
 
             Text(
-                text = "Buat gambar Character Sheet & Location Sheet di Google Flow (Mode Gambar), lalu simpan hasilnya di tiap kartu agar Folder 05 otomatis mengunci wajah, pakaian & ruangan di seluruh episode.",
+                text = "Buat gambar Character Sheet & Location Sheet di Google Flow (Mode Gambar), lalu simpan hasilnya di tiap kartu agar Folder 05 otomatis mengunci wajah, pakaian & ruangan di seluruh adegan.",
                 fontSize = 11.sp,
                 lineHeight = 15.sp,
                 color = CoolGray
@@ -4154,7 +4433,7 @@ fun MasterVisualAssetSheetSection(
 
             if (charAssets.isNotEmpty()) {
                 Text(
-                    text = "PEMERAN UTAMA (${charAssets.size} CHARACTER SHEET)",
+                    text = "MASTER KARAKTER (${charAssets.size} SHEET FULL BODY & MULTI-ANGLE)",
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Bold,
                     letterSpacing = 0.5.sp,
@@ -4177,7 +4456,7 @@ fun MasterVisualAssetSheetSection(
 
             if (locAssets.isNotEmpty()) {
                 Text(
-                    text = "LOKASI UTAMA (${locAssets.size} LOCATION SHEET)",
+                    text = "MASTER LOKASI (${locAssets.size} SHEET MULTI-ANGLE RUANGAN)",
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Bold,
                     letterSpacing = 0.5.sp,
@@ -4336,6 +4615,17 @@ private fun MasterVisualAssetCard(
                 }
             }
 
+            Text(
+                text = if (isChar) {
+                    "Tata Letak Kolase: Panel Kiri (Full Body Depan) · 3 Panel Atas (Samping Depan, Samping, Belakang) · 3 Panel Bawah (Close Up Wajah, Detail Pakaian, Detail Body/Postur) + Kotak Spesifikasi"
+                } else {
+                    "Tata Letak Kolase: 1 Panel Besar (Wide Establishing Shot) · 3 Sudut Ruangan (Kiri, Kanan, Sebaliknya) · 3 Detail Properti & Pencahayaan"
+                },
+                fontSize = 9.5.sp,
+                lineHeight = 13.sp,
+                color = if (isChar) StudioAmber.copy(alpha = 0.9f) else CyanGlow.copy(alpha = 0.9f)
+            )
+
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -4350,35 +4640,12 @@ private fun MasterVisualAssetCard(
                         .padding(8.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = if (showFullPrompt) "Prompt Storyboard Sheet ▲" else "Lihat Prompt Storyboard Sheet ▼",
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = CyanGlow
-                        )
-                        Surface(
-                            modifier = Modifier.clickable {
-                                onCopyPromptText("Prompt ${asset.title}", asset.storyboardPrompt)
-                            },
-                            shape = RoundedCornerShape(6.dp),
-                            color = ElevatedIndigo,
-                            border = BorderStroke(1.dp, CardBorder)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp)
-                            ) {
-                                Icon(Icons.Rounded.ContentCopy, contentDescription = null, tint = CyanGlow, modifier = Modifier.size(11.dp))
-                                Text("Salin", fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = CrispWhite)
-                            }
-                        }
-                    }
+                    Text(
+                        text = if (showFullPrompt) "Prompt Storyboard Sheet ▲" else "Lihat Prompt Storyboard Sheet ▼",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = CyanGlow
+                    )
                     Text(
                         text = asset.storyboardPrompt,
                         fontSize = 10.sp,
@@ -4390,41 +4657,69 @@ private fun MasterVisualAssetCard(
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Button(
-                    onClick = onLaunchGoogleFlow,
-                    modifier = Modifier
-                        .weight(1f)
-                        .defaultMinSize(minHeight = 42.dp),
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = ElectricIndigo,
-                        contentColor = CrispWhite
-                    )
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(14.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = "Buat di Google Flow",
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Button(
+                        onClick = onLaunchGoogleFlow,
+                        modifier = Modifier
+                            .weight(1.35f)
+                            .defaultMinSize(minHeight = 40.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = ElectricIndigo,
+                            contentColor = CrispWhite
+                        )
+                    ) {
+                        Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "Buat di Google Flow",
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    OutlinedButton(
+                        onClick = { onCopyPromptText("Prompt ${asset.title}", asset.storyboardPrompt) },
+                        modifier = Modifier
+                            .weight(0.95f)
+                            .defaultMinSize(minHeight = 40.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, CardBorder),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ContentCopy,
+                            contentDescription = null,
+                            tint = CyanGlow,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "Salin Prompt",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = CrispWhite,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
 
                 OutlinedButton(
                     onClick = onPickImage,
                     modifier = Modifier
-                        .weight(1f)
-                        .defaultMinSize(minHeight = 42.dp),
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 40.dp),
                     shape = RoundedCornerShape(10.dp),
                     border = BorderStroke(1.dp, if (imageFile != null) StudioEmerald else CyanGlow),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.AddPhotoAlternate,
@@ -4432,10 +4727,10 @@ private fun MasterVisualAssetCard(
                         tint = if (imageFile != null) StudioEmerald else CyanGlow,
                         modifier = Modifier.size(14.dp)
                     )
-                    Spacer(modifier = Modifier.width(4.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "Simpan / Impor Gambar Master",
-                        fontSize = 10.sp,
+                        text = if (imageFile != null) "Ganti / Simpan Gambar Master" else "Simpan / Impor Gambar",
+                        fontSize = 10.5.sp,
                         fontWeight = FontWeight.Bold,
                         color = if (imageFile != null) StudioEmerald else CyanGlow,
                         maxLines = 1,

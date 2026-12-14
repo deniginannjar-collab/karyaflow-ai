@@ -234,7 +234,31 @@ class KaryaFlowRepository(
                     ep
                 }
             }
-            preferencesStore.masterStoryBlueprint = activeBlueprint.copy(episodes = updatedEpList)
+            preferencesStore.masterStoryBlueprint = GeminiService.ensureMasterVisualAssets(
+                activeBlueprint.copy(episodes = updatedEpList)
+            )
+        } else if (activeBlueprint == null) {
+            val quickBlueprint = GeminiService.ensureMasterVisualAssetsFromState(
+                blueprint = null,
+                profile = lockedProfile,
+                storyGenre = genre
+            )?.let { hydratedBp ->
+                hydratedBp.copy(
+                    episodes = listOf(
+                        DramaEpisodeOutline(
+                            episodeNumber = lockedProfile.episodeNumber.coerceAtLeast(1),
+                            actLabel = resolveDramaActLabel(lockedProfile.episodeNumber.coerceAtLeast(1)),
+                            coreSummary = lockedProfile.synopsis,
+                            cliffhanger = scene6Cliff,
+                            status = EpisodeProductionStatus.NASKAH_SIAP,
+                            generatedScript = script
+                        )
+                    )
+                )
+            }
+            if (quickBlueprint != null) {
+                preferencesStore.masterStoryBlueprint = quickBlueprint
+            }
         }
         preferencesStore.syncActiveProjectMeta()
 
