@@ -798,7 +798,8 @@ fun KaryaFlowDashboardScreen(
                             onImportMasterAssetImage = onImportMasterAssetImage,
                             onClearMasterAssetImage = onClearMasterAssetImage,
                             onLaunchMasterAssetInGoogleFlow = onLaunchMasterAssetInGoogleFlow,
-                            onConsumePendingFlowSheetPrompt = onConsumePendingFlowSheetPrompt
+                            onConsumePendingFlowSheetPrompt = onConsumePendingFlowSheetPrompt,
+                            onRefreshLocalVideos = onRefreshLocalClips
                         )
                     }
                 }

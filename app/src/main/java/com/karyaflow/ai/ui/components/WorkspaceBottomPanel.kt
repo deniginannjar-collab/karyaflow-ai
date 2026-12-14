@@ -4,8 +4,10 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
 import android.webkit.ValueCallback
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
@@ -36,6 +38,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.Icons
@@ -1346,9 +1351,22 @@ fun ProductionWorkspaceSection(
     onImportMasterAssetImage: (String, Uri) -> Unit = { _, _ -> },
     onClearMasterAssetImage: (String) -> Unit = {},
     onLaunchMasterAssetInGoogleFlow: (MasterVisualAsset) -> Unit = {},
-    onConsumePendingFlowSheetPrompt: () -> Unit = {}
+    onConsumePendingFlowSheetPrompt: () -> Unit = {},
+    onRefreshLocalVideos: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                onRefreshLocalVideos()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
     val isDrama = state.contentGoal == ContentGoal.DRAMA_SERIES
     val currentEp = state.dramaSeriesProfile.episodeNumber.coerceAtLeast(1)
     val aspectOption = AspectRatioOption.fromCode(state.selectedAspectRatio)
@@ -1468,7 +1486,10 @@ fun ProductionWorkspaceSection(
                                             )
                                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                                 OutlinedButton(
-                                                    onClick = { onLaunchMasterAssetInGoogleFlow(asset) },
+                                                    onClick = {
+                                                        onLaunchMasterAssetInGoogleFlow(asset)
+                                                        openGoogleFlowApp(context, asset.storyboardPrompt)
+                                                    },
                                                     shape = RoundedCornerShape(8.dp),
                                                     border = BorderStroke(1.dp, CyanGlow),
                                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
@@ -1992,6 +2013,47 @@ fun ProductionWorkspaceSection(
                                         color = CrispWhite,
                                         maxLines = 1,
                                         softWrap = false
+                                    )
+                                }
+
+                                OutlinedButton(
+                                    onClick = {
+                                        val promptToCopy = scenePromptObj?.let { sc ->
+                                            buildFinalMetaAiPrompt(
+                                                scene = sc,
+                                                refPrefix = "",
+                                                aspectRatio = aspectOption,
+                                                storyGenre = state.selectedGenre,
+                                                contentGoal = state.contentGoal,
+                                                audienceTarget = state.audienceTarget,
+                                                episodeNumber = state.dramaSeriesProfile.episodeNumber,
+                                                engine = sceneEngine
+                                            )
+                                        }.orEmpty().ifBlank { scenePromptObj?.visualPrompt.orEmpty() }
+                                        openGoogleFlowApp(context, promptToCopy)
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .defaultMinSize(minHeight = 36.dp),
+                                    shape = RoundedCornerShape(8.dp),
+                                    border = BorderStroke(1.dp, CyanGlow.copy(alpha = 0.7f)),
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.AutoAwesome,
+                                        contentDescription = null,
+                                        tint = CyanGlow,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(3.dp))
+                                    Text(
+                                        text = "Buka di Aplikasi Flow",
+                                        fontSize = 8.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = CyanGlow,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
 
@@ -4490,6 +4552,7 @@ private fun MasterVisualAssetCard(
     onPickImage: () -> Unit,
     onClearImage: () -> Unit
 ) {
+    val context = LocalContext.current
     var showFullPrompt by remember(asset.id) { mutableStateOf(false) }
     val imageFile = remember(asset.localImagePath, mediaRefreshTick) {
         asset.localImagePath.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
@@ -4664,7 +4727,10 @@ private fun MasterVisualAssetCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Button(
-                        onClick = onLaunchGoogleFlow,
+                        onClick = {
+                            onLaunchGoogleFlow()
+                            openGoogleFlowApp(context, asset.storyboardPrompt)
+                        },
                         modifier = Modifier
                             .weight(1.35f)
                             .defaultMinSize(minHeight = 40.dp),
@@ -6109,3 +6175,109 @@ fun FinalExportFolderSection(
         )
     }
 }
+
+fun openGoogleFlowApp(context: Context, promptToCopy: String) {
+    if (promptToCopy.isNotBlank()) {
+        runCatching {
+            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            val clip = ClipData.newPlainText("Flow Prompt", promptToCopy)
+            clipboard?.setPrimaryClip(clip)
+            Toast.makeText(context, "Prompt disalin! Tempel di aplikasi Flow", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val flowUri = Uri.parse("https://labs.google/fx/tools/flow")
+    val pm = context.packageManager
+    val flowCandidatePackages = listOf(
+        "com.google.android.apps.labs.flow",
+        "com.google.labs.flow",
+        "com.google.android.apps.flow",
+        "com.google.flow",
+        "com.google.android.apps.ai.flow",
+        "com.google.android.flow"
+    )
+
+    var launchIntent: Intent? = null
+
+    // 1. Cek package aplikasi native Flow yang terpasang di perangkat
+    for (pkg in flowCandidatePackages) {
+        val intent = runCatching { pm.getLaunchIntentForPackage(pkg) }.getOrNull()
+        if (intent != null) {
+            launchIntent = intent.apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            break
+        }
+    }
+
+    // 2. Cek apakah ada aplikasi terpasang dengan package name yang berkaitan dengan Google Flow
+    if (launchIntent == null) {
+        val installedApps = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getInstalledApplications(PackageManager.ApplicationInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getInstalledApplications(0)
+            }
+        }.getOrDefault(emptyList())
+
+        val matchedPkg = installedApps.firstOrNull { app ->
+            val name = app.packageName.lowercase()
+            name.contains("labs.flow") || name == "com.google.flow" || (name.startsWith("com.google.") && name.endsWith(".flow"))
+        }?.packageName
+
+        if (matchedPkg != null) {
+            launchIntent = runCatching { pm.getLaunchIntentForPackage(matchedPkg) }
+                .getOrNull()
+                ?.apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+        }
+    }
+
+    // 3. Jika belum terdeteksi lewat nama package, buat Intent ACTION_VIEW URL https://labs.google/fx/tools/flow agar Android App Link langsung membukanya di aplikasi Flow
+    if (launchIntent == null) {
+        val appLinkIntent = Intent(Intent.ACTION_VIEW, flowUri).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val resolveInfo = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.resolveActivity(appLinkIntent, PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong()))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.resolveActivity(appLinkIntent, PackageManager.MATCH_DEFAULT_ONLY)
+            }
+        }.getOrNull()
+
+        val resolvedPkg = resolveInfo?.activityInfo?.packageName
+        if (!resolvedPkg.isNullOrBlank() &&
+            !resolvedPkg.contains("resolver") &&
+            !resolvedPkg.contains("browser") &&
+            resolvedPkg != "android"
+        ) {
+            appLinkIntent.setPackage(resolvedPkg)
+        }
+        launchIntent = appLinkIntent
+    }
+
+    // 4. Jalankan Intent dengan fallback browser Chrome / sistem
+    try {
+        context.startActivity(launchIntent)
+    } catch (_: Exception) {
+        try {
+            val chromeIntent = Intent(Intent.ACTION_VIEW, flowUri).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                setPackage("com.android.chrome")
+            }
+            context.startActivity(chromeIntent)
+        } catch (_: Exception) {
+            try {
+                val fallbackIntent = Intent(Intent.ACTION_VIEW, flowUri).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(fallbackIntent)
+            } catch (e: Exception) {
+                Toast.makeText(context, "Tidak dapat membuka aplikasi Flow: ${e.message}", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+}
+
