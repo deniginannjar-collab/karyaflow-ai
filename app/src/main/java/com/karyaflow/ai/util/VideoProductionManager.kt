@@ -877,7 +877,7 @@ class VideoProductionManager(private val context: Context) {
                 .map { it.sceneIndex }
                 .toSet()
         } else {
-            emptyList()
+            emptySet()
         }
 
         val voWavFile: File? = if (isDramaSeries) {
